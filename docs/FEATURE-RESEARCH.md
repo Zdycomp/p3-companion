@@ -227,6 +227,10 @@ timers and alarms, self-timer, burst super-resolution, SupRevolt scans, Wi-Fi to
 
 ## (b) Top 25 our hardware fully supports and the app doesn't do yet
 
+**Status (4.2.0):** built: 1-12, 15-18, 20-25 (17 without the left-behind alert, which needs background location; 11 with the weather through Gemini with Google
+Search). Not built yet: 13 "Save that" clip (needs an H.264 ring and MediaMuxer inside the live pipeline), 14 live
+captions on the phone, 19 walk/run coach (needs location in the background). See CHANGELOG 4.2.0.
+
 Ranked by value to a phone-only owner, then by effort. "Taps" means a mapping in Settings › Glasses buttons; every
 feature also gets a voice phrase and a Gemini function (SIMPLE-COMMANDS §2) so it can be asked in plain words. Each
 item lists the new permission it needs, if any.

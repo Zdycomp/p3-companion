@@ -1,5 +1,77 @@
 # Changelog
 
+## 4.2.0 (versionCode 18)
+
+Goal: the owner's ask, *"find every possible use for the glasses, add as many useful features to the app … don't stop
+until all options are tried and tested."* Built from docs/FEATURE-RESEARCH.md §b (ranked top 25) and
+docs/PROTOCOL-RESEARCH.md (§4 safe tests, §5 the A2DP/AVRCP tap finding). Framework only, no libraries. All 423 earlier
+tests pass unchanged; 53 new tests (476 in all).
+
+**Taps as media keys** (`MediaKeys.kt`, `HardwareKeys`)
+- A `MediaSession` is held whenever the glasses are connected (and kept with the app in the background when the link
+  is kept), and a 300 ms silent clip (`AudioTrack`, usage media) makes Android route media buttons to it. It is handed
+  back while another app plays music (`AudioPlaybackCallback`), and retaken with a silent clip when that music stops.
+- `MediaKeyMapper`: play/pause once = `MEDIA_PLAY_PAUSE` (talk), twice within 400 ms = `MEDIA_DOUBLE` (take a photo),
+  held 600 ms (or Android's long-press flag) = `MEDIA_LONG` (what am I looking at); next/previous/voice as before.
+  Headsets that send only key-downs are judged on the down. Every key is logged with down/up, hold time and the gap.
+- Settings › Glasses buttons › Glasses taps control: P3 Companion / My music app (`Prefs.tapsControl`). In the
+  background only screen-free actions run (photo, burst, flashlight, volume).
+
+**Features** (each: voice command(s), a Gemini function, a Features-screen entry, spoken output through the glasses)
+1. Remember this / ask my memory: app-private JSON-lines store (`MemoryStore`), photo + one-line caption + place;
+   recall sends the newest 200 entries as text with "Answer only from these memory entries…"; offline word match
+   without a key; list, delete, "Forget all memories" (spoken yes or a confirm dialog).
+2. Where did I park / mark this spot: GPS up to 10 s for ≤20 m, address, optional photo; distance and o'clock
+   direction from the compass (`Geo`); walking directions in Maps.
+3. Spoken reminders: offline time grammar (in 20 minutes, at 5, at 5:30 pm, tomorrow at 9), `AlarmManager` (exact
+   when allowed), spoken + notification, "what's coming up", rescheduled after a restart.
+4. Look with me: live view + voice chat; each turn attaches the newest live frame with the look prompt; ends after 2
+   idle minutes or "stop looking".
+5. Notification reader with a VIP filter: `NotificationListenerService` (`BIND_NOTIFICATION_LISTENER_SERVICE`), only
+   chosen apps (and people), quiet hours, pause; queued during calls and voice turns; read only.
+6. Meeting recorder: spoken consent question, spoken notice, a foreground notification as the indicator, 5-minute AAC
+   parts in app storage; Gemini transcript with speakers and a summary with decisions and action items.
+7. Step-by-step task guide: Gemini steps as JSON, tap = next, double tap = repeat, back, steps left, timers, "does this
+   look right" (photo with the step), kept if the app closes.
+8. Find it in view (clock direction, distance, landmark; live frame when open), "again".
+9. Label reader (name, ingredients, allergens, expiry, directions; short version spoken).
+10. Multi-page document reader: framing check per page, all pages transcribed in order, read, summarise, ask.
+11. Daily briefing: time, optional weather (Gemini with Google Search), batteries, next event, VIP messages, reminders.
+12. Live web answers: questions about current facts get Google Search grounding instead of the app's functions; the
+    chat lists the cited sites.
+13. Sound alerts: Goertzel filters on the phone mic; smoke (T3) and CO (T4) temporal patterns, sweeping sirens,
+    repeated beeps; vibration, notification and speech; not a certified safety device.
+14. Inspection log: photo + note + place + a five-word Gemini tag into named logs; CSV report and photos to share.
+15. Find my glasses: a loud repeating tone through them until tapped; otherwise where and when they last disconnected.
+16. SOS and check-in: 5-second cancellable countdown, then the messages app opens with a text and a map link (you press
+    Send); a check-in unanswered for 2 minutes offers the same.
+17. Calendar: "what's next", "what's on today" (`READ_CALENDAR`, read only).
+18. Where am I (street address, also added to "where am I") and "take me to …" (Maps walking navigation).
+19. Money identifier and an offline colour identifier (median of the centre 20%, ~30 plain names).
+20. Detailed-description mode and people ahead (offline face count with `android.media.FaceDetector`, positions only).
+21. Translation reply helper: two short replies with pronunciation; "say the first one" speaks it.
+22. Bystander privacy: blur faces before a photo goes to the AI (unless the question is about a person), announce
+    recording for memos, video and meetings.
+- Skipped: "Save that" clip (#13, needs an H.264 ring and `MediaMuxer` inside the live pipeline), live captions on the
+  phone (#14) and the walk/run coach (#19, needs location in the background). See docs/FEATURE-RESEARCH.md.
+- Voice: 59 new rules (`VoiceCommands.featureEarly/featureLate`, docs/VOICE-COMMANDS.md §2.11); state words for meetings,
+  guides and page scans; long notes and reminders still match. Gemini: 17 functions in a second tool (`FeatureFns`), so
+  the 15 of SIMPLE-COMMANDS stay one list; deleting all memories, recording a meeting and SOS are never offered to the model.
+- Permissions (all asked when first used): `ACCESS_COARSE/FINE_LOCATION` (already declared; when in use only, no
+  background location), `READ_CALENDAR`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`, Notification access (Android's
+  own screen). New services: `NotificationReader`, `MeetingService`, `SoundWatchService` (microphone); `ReminderReceiver`.
+
+**Diagnostics › Full glasses test** (`FullTest.kt`, `FullTestScreen`)
+- One guided pass: tap, double tap, long press, swipes, photo button, rear button (media keys and link pushes captured
+  with timing instead of running their actions), the media-key test (five taps), the safe reads 1017, 5712, 5770,
+  1007, 2600, 4110, a count of every 0x2B command id (never answered), listening for 5410/5210/5220/C101/C107/5760,
+  Gemini and the glasses' Ogg Opus (T4), echo and barge-in, photo timing; opt-in, asked first: the 2420 prompt-language
+  round trip (read, set to the same or English, read back, restore) and Find device 5110/5120 (the glasses may ring).
+- `XkGlasses.testRequest` sends only what `SafeNodes.allowed` permits; unbind/power, dials, media delete, OTA, reboot,
+  reset and unknown nodes are refused before the link. One shareable report at the end, keys masked, also saved on the phone.
+
+Also: `typecheck/gradle.properties` gives the type-check compile's Kotlin daemon 3 GB (the app outgrew the default heap).
+
 ## 4.1.2 (versionCode 17)
 
 Goal: the owner's 4.1.1 quality test on the E13C-5 (fw 1.0.0): `5720/3 [01]` 320×240 30.0 fps 378 kbps (≈12.6

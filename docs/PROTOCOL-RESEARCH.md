@@ -188,6 +188,10 @@ existing T13 setup reads**, before anything else.
 
 Never in this pass: `0x2B` answers, `102E` types 3/4/5, `3100`-`3300`, `7400`, OTA nodes, reboot or reset guesses.
 
+**4.2:** this pass is built as Diagnostics › Full glasses test (`FullTest.kt`, `FullTestScreen`), together with T1, T4,
+echo and photo timing. `XkGlasses.testRequest` sends only what `SafeNodes.allowed` permits (the R1-R3 reads; W1 and W2
+only when chosen on the screen), so nothing above can be sent from it.
+
 ---
 
 ## 5. The 3-second A2DP play bursts (~30 in Rick's latest log, SPP up, no touch pushes)

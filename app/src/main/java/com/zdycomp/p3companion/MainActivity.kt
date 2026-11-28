@@ -539,8 +539,13 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    /** 4.2: watches the link while the app is in the background with the media keys kept. */
+    private var bgKeys: XkGlasses.Listener? = null
+
     override fun onStart() {
         super.onStart()
+        bgKeys?.let { glasses.removeListener(it) }
+        bgKeys = null
         GlassesEvents.foreground = WeakReference(this)
         glasses.addListener(glassesListener)
         // Tapping the glasses starts a voice question while the app is on screen.
@@ -587,6 +592,9 @@ class MainActivity : Activity() {
             if (keep) {
                 val app = applicationContext
                 HardwareKeys.onGesture = { g -> backgroundGesture(app, g) }
+                // The keys go back to the music app if the glasses disconnect while the app is in the background.
+                bgKeys?.let { glasses.removeListener(it) }
+                bgKeys = XkGlasses.Listener { main.post { HardwareKeys.refresh(app, false, Prefs(app).mediaKeysAlways) } }.also { glasses.addListener(it) }
             } else HardwareKeys.setActive(this, false)
         }
         assistant.onVoiceChatChanged = null
@@ -693,6 +701,7 @@ class MainActivity : Activity() {
     }
 
     private fun openVoice() {
+        if (features.lookOn && current == SCREEN_LIVE) return
         val screen = screens[TAB_ASSISTANT] as? AssistantScreen
         if (current != TAB_ASSISTANT || screen?.section != AssistantScreen.SECTION_VOICE) {
             screen?.section = AssistantScreen.SECTION_VOICE
@@ -740,7 +749,8 @@ class MainActivity : Activity() {
             return
         }
         val screen = screens[TAB_ASSISTANT] as? AssistantScreen
-        if (current != TAB_ASSISTANT || screen?.section != AssistantScreen.SECTION_VOICE) {
+        // 4.2: look with me keeps live view on screen (its pictures ride on each question).
+        if (!features.lookOn && (current != TAB_ASSISTANT || screen?.section != AssistantScreen.SECTION_VOICE)) {
             screen?.section = AssistantScreen.SECTION_VOICE
             show(TAB_ASSISTANT)
         }

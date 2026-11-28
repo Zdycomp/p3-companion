@@ -175,6 +175,70 @@ In `Mode.TRANSLATE` only a stop word is a command, so "scan this" said while tra
 
 **Count: 47 new commands, plus `sys.help`, which makes 48.** That clears the owner's minimum of 34 by 14.
 
+### 2.11 4.2 features (59 new rules, 114 in all; docs/FEATURE-RESEARCH.md §b)
+
+Added in 4.2 (`VoiceCommands.featureEarly` / `featureLate`, run by `FeatureRunner`). Every one is also a Gemini function
+in a second tool (`FeatureFns`, 17 functions next to the 15 of SIMPLE-COMMANDS §2.2), so it can be asked in plain words,
+and every one has a button on the **Features** screen (Assistant tab › Features, Settings › Features, or "open features").
+Results are spoken through the glasses and shown in the chat. "Net" = needs the AI key.
+
+| id | Example phrasings | What it does | Net | Confirm |
+|---|---|---|---|---|
+| `mem.save` | "remember that my room is 412", "note that …", "remember this" (photo) | Saves a note (or a glasses photo with a one-line caption) with time and place in the app-private memory | photo caption only | no |
+| `mem.ask` | "where did I put my keys", "ask my memory …", "do you remember …", "what did I tell you about …" | Answers only from the newest 200 memories (text, never photos); offline: the best word match | yes (offline fallback) | no |
+| `mem.list` | "what do you remember", "show my memories" | Opens the memory list | no | no |
+| `mem.forget_last` | "forget that", "forget the last one" | Deletes the newest memory | no | no |
+| `mem.forget_all` | "forget all memories", "delete my memories" | Deletes every memory (also a button) | no | **yes** |
+| `park.save` | "I parked here", "remember where I parked", "mark this spot" | Phone GPS (up to 10 s for ≤20 m), address, optional glasses photo | no | no |
+| `park.find` | "where did I park", "find my car", "how far is my car" | "Your car is 240 metres away, at 10 o'clock." (compass) | no | no |
+| `park.directions` | "take me to my car" | Maps walking directions | no | no |
+| `loc.where` | "what's my location", "what street am I on" | The street address (and `acc.where_am_i` adds it when location is allowed) | no | no |
+| `nav.to` | "take me to the library", "navigate to …", "directions to …" | Maps walking navigation (after `nav.tab`, so "take me to settings" still opens Settings) | no | no |
+| `rem.set` | "remind me in 20 minutes to check the oven", "remind me at 5 to call Alex", "remind me to … tomorrow at 9 am" | AlarmManager reminder, spoken through the glasses with a notification | no | no |
+| `rem.upcoming` | "what's coming up", "what are my reminders" | The next three | no | no |
+| `rem.cancel` | "cancel the last reminder" | | no | no |
+| `checkin.set` | "check on me in 30 minutes" | "Are you OK?" then, 2 minutes unanswered, a notification that opens the SOS text | no | no |
+| `checkin.ok` | "I'm OK", "I'm fine" | Answers the check-in | no | no |
+| `sos.start` | "SOS", "send an SOS", "emergency" | 5-second countdown (tap or "stop" cancels), then the messages app opens with a text and a map link; **you press Send** | no | countdown |
+| `look.start` / `look.stop` | "look with me" / "stop looking" | Live view plus voice chat; each question carries the newest live picture; ends after 2 idle minutes | yes | no |
+| `notif.read` / `notif.who` | "read my notifications" / "who messaged me" | VIP messages waiting (read only; never replies) | no | no |
+| `notif.pause` / `notif.resume` | "pause notifications" / "resume notifications" | | no | no |
+| `meet.start` | "record this meeting", "start a meeting recording" | Phone mic, 5-minute AAC parts in app storage, a notification while recording, spoken "Recording started" | no | **yes (everyone agreed)** |
+| `meet.stop` | "stop the meeting", "stop recording" (while a meeting records) | Stops; Gemini writes a transcript (speakers labelled) and a summary with decisions and action items | yes | no |
+| `meet.summary` | "summarize the meeting", "what were the action items" | Reads the last summary | no | no |
+| `guide.start` | "walk me through making pizza dough", "guide me through …", "how to … step by step" | Gemini splits it into spoken steps (timers start reminders) | yes | no |
+| `guide.next` / `guide.back` / `guide.repeat` / `guide.left` / `guide.stop` | "next step" (or a tap, or "next"), "go back a step", "repeat the step" (or a double tap), "how many steps left", "stop the guide" | | no | no |
+| `guide.check` | "does this look right" | A photo checked against the current step | yes | no |
+| `ai.find` | "find the door", "look for the exit sign", "is there a bench nearby" | Clock direction, distance and a landmark (the live picture when live view is open) | yes | no |
+| `ai.label` | "read the label", "when does this expire", "what are the ingredients" | Name, ingredients, allergens, expiry, directions; the short version spoken, the rest shown | yes | no |
+| `ai.money` | "what bill is this", "how much money is this" | Banknotes and coins with the total | yes | no |
+| `color.what` | "what colour is this" | Offline: the median colour of the centre 20% | no | no |
+| `color.pattern` | "describe the pattern" | | yes | no |
+| `people.ahead` | "is anyone in front of me", "how many people are here" | Offline face count with positions; nobody is identified | no | no |
+| `ai.detailed` | "describe this in detail", "look around" | Layout, doors, steps, people, text and hazards with clock directions | yes | no |
+| `feat.again` | "again", "try again", "one more time" | Repeats the last find, label, money, colour or people check | — | no |
+| `doc.start` / `doc.page` / `doc.done` | "read this document" / "next page" (or a tap, or "next") / "done scanning" (or "done") | Each page is checked for framing, then all pages are transcribed in order | yes | no |
+| `doc.read` / `doc.summary` | "read it" (once a document is ready) / "summarize the document" | Questions about it go through Gemini (`document` function, action ask) | summary | no |
+| `brief.run` | "good morning", "briefing", "brief me" | Time, weather (optional), batteries, next event, VIP messages, reminders | weather only | no |
+| `cal.next` / `cal.today` | "what's next" / "what's on today" | Calendar, read only (asked when first used) | no | no |
+| `sound.on` / `sound.off` | "listen for alarms" / "stop listening for alarms" | Smoke (T3) and CO (T4) patterns, sirens, repeated beeps on the phone mic; not a certified safety device | no | no |
+| `log.add` | "log this", "log this in kitchen", "log leaking pipe under the sink" | Photo, note, place and time into the current inspection log, with a short Gemini tag | tag only | no |
+| `log.new` / `log.count` / `log.export` | "start a new log called kitchen" / "how many items are in the log" / "export the log" | CSV report plus the photos through the share sheet | no | no |
+| `glasses.find` | "find my glasses", "where are my glasses" | Connected: a loud tone through them until tapped; otherwise where and when they were last connected | no | no |
+| `tr.suggest` / `tr.say_choice` | "what should I say" / "say the first one" | Two short replies with a pronunciation guide; spoken aloud in the target language | yes | no |
+| `set.blur_faces` / `set.detailed` | "blur faces on" / "detailed descriptions on" | Settings | no | no |
+| `nav.features` | "open features" | The Features screen | no | no |
+
+State words (P1, like "stop recording"): while a meeting records, "stop recording" ends it; while a guide is open,
+"next", "done", "continue" go on and "back" goes back; while pages are scanned, "next" adds a page and "done" finishes;
+once a document is ready, "read it" reads it. Long sentences (over 14 words) are still tried for notes, memory questions,
+reminders, guides, log notes and "take me to …". Live web answers need no command: a question about current facts
+("is the pharmacy open", "score of the game") gets Google Search grounding, and the chat lists the sites.
+
+Taps as media keys (4.2): one press of play/pause = talk (start, send, interrupt), two = take a photo, held = what am I
+looking at, next and previous as before; all set in Settings › Glasses buttons. Settings › Glasses taps control:
+"P3 Companion" holds the keys while the glasses are connected (not while another app plays music), "My music app" leaves them.
+
 ---
 
 ## 3. Matcher design (offline, pure Kotlin)
@@ -397,7 +461,8 @@ Related speech-delay notes for the coder (outside the 300 ms rule, but they're t
 
 ## 6. Out of scope (said plainly)
 
-- Sending texts, email, chat messages, calls, sharing and posting. None are included. If they're added later, each one goes through ConfirmGate and reads back the recipient and the full text before the yes.
+- Sending texts, email, chat messages, calls, sharing and posting. None are sent by the app. (4.2: "SOS" and a missed
+  check-in only open your messages app with the text filled in; you press Send. The notification reader is read only.) If they're added later, each one goes through ConfirmGate and reads back the recipient and the full text before the yes.
 - Wake word or always-on listening. Commands only run inside a turn started by a glasses tap or the voice button.
 - The live view not working and the speech service failing are separate bugs. `glasses.live_open` and `glasses.live_snapshot` depend on the live-view fix. Every command depends on `Speech.recognitionAvailable()` being true.
 - The "server gateway / SupRevolt" backend the owner mentioned. No command here talks to a remote server other than the existing AI providers.

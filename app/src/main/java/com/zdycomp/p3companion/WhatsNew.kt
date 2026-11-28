@@ -2,18 +2,28 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.1.2"
+    const val VERSION = "4.2.0"
 
     val headlines = listOf(
-        "Live view opens Smooth again (the glasses' 30 pictures a second); Detail, about 16 a second with a little more per picture, is a choice in Settings › Capture",
-        "The Wi-Fi screen says plainly that the glasses have no Wi-Fi; Wake and the hardware tests ask you to connect the glasses first",
-        "Hands-free voice chat through the glasses: their own mic stays open the whole conversation, answers in Gemini's voice, and you can talk over a reply to interrupt it",
-        "Tap the glasses to send, interrupt or cancel; double tap starts or ends voice chat; every button, touch and media key can be set in Settings",
-        "The mic adapts by itself: glasses stream, call audio or phone mic depending on the link, live view, battery and noise, with the one in use shown",
-        "Burst photo and Sharp snapshot: several pictures aligned to a hundredth of a pixel and combined, for real extra detail (originals kept)",
+        "Taps on the glasses work as media keys: once to talk, twice for a photo, hold for \"what am I looking at\" (Settings: taps go to P3 Companion or your music app)",
+        "Remember this and ask my memory, where did I park, spoken reminders and check-ins, all kept on your phone",
+        "Look with me, find it in view, read the label, money and colour, people ahead and detailed descriptions",
+        "A VIP notification reader (read only), a meeting recorder with summary and action items, and a multi-page document reader",
+        "Step-by-step guides, a daily briefing with your calendar, live web answers, sound alerts, an inspection log, find my glasses and SOS",
+        "Diagnostics › Full glasses test: every open device test in one guided pass, with one report to share",
     )
 
     val details = listOf(
+        "4.2.0" to listOf(
+            "Taps as media keys: while the glasses are connected the app holds their play/pause, next and previous keys (a short silent clip makes Android send them here), except while another app plays music. One press talks, two take a photo, a hold asks what you're looking at; every press is logged with its timing. Settings › Glasses buttons › Glasses taps control: P3 Companion or My music app.",
+            "The Features screen (Assistant tab › Features) has every new feature with what to say, its settings and a button for each. Each one also works by voice and in your own words through Gemini.",
+            "Memory: \"remember that my room is 412\", \"remember this\" (a photo and its place), \"where did I put my keys\". Parking: \"I parked here\", \"where did I park\" (distance and o'clock direction), \"take me to my car\". Reminders: \"remind me in 20 minutes to check the oven\", spoken through the glasses. \"Check on me in 30 minutes\" and \"SOS\" open your messages app with a text and a map link; you press Send.",
+            "Seeing: look with me (each question carries the live picture), find the door (clock direction), read the label, what bill is this, what colour is this (offline), is anyone in front of me (counted on the phone, nobody identified), describe in detail.",
+            "Notification reader: only the apps (and people) you choose, read aloud while the glasses are connected, with quiet hours and pause; it never replies or sends. Meeting recorder: asks that everyone agreed, says recording started, shows a notification, keeps the audio on the phone, and writes a transcript and summary.",
+            "Step-by-step guides (tap for the next step), a multi-page document reader, a daily briefing (\"good morning\") with your next calendar event, live web answers with their sources, sound alerts for smoke and CO alarm patterns and sirens (not a certified safety device), an inspection log with a CSV report, find my glasses, and a reply helper for conversation translate.",
+            "Privacy: everything stays on the phone unless it goes to Gemini for that one request; \"Forget all memories\"; faces can be blurred before a photo is sent; recording is announced.",
+            "Diagnostics › Full glasses test: taps and buttons (media keys and link pushes), the media-key test, the safe reads (1017, 5712, 5770, 1007, 2600, 4110), the 2B frames (counted, never answered), Gemini and the glasses' Opus, echo, photo timing, and, if you choose, the prompt-language round trip and Find device. One report at the end.",
+        ),
         "4.1.2" to listOf(
             "Your quality test showed [01] at 30 pictures a second and the [01 0x] settings at about 16, with only about 15% more data a picture. So live view opens with [01] (Smooth) again, and steps down to [01 03], [01 02], [01 01] only if no picture comes.",
             "Settings › Capture › Live view: Smooth (30 fps, the default) or Detail (about 16 fps, a little more detail per frame). A [01 0x] setting remembered by 4.1.1 is reset to Smooth unless you chose Detail. Sharp snapshot works best with Smooth (its 16 pictures come in about half a second).",

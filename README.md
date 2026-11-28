@@ -15,6 +15,18 @@ which talks only to the AI service you choose, with your own key.
 | **SupRevolt** (3.2) | Send a glasses photo, any document or typed text to **your own SupRevolt server**, which runs every scan you've built (fine-print traps, Jargonary, photo text, Gradle fixes, code fixes, Ever, Accord, DNA) in a fixed order and answers with a verdict and a 0 to 256 confidence per scan. Say **"scan this"** and the glasses take the photo and the verdict is read back. Open it from Settings, the Glasses or Assistant tab, or the Gallery (Send to SupRevolt). |
 | **Settings** | Grouped into Appearance, Glasses, Capture, Import, Assistant, Privacy, Storage, Backup and About. Every change saves instantly. |
 
+## New in 4.2
+
+- **Taps as media keys:** once to talk, twice for a photo, hold for "what am I looking at"; Settings chooses whether the
+  glasses' taps go to P3 Companion or your music app.
+- **Features screen** (Assistant tab › Features): remember this and ask my memory, where did I park, spoken reminders,
+  look with me, a VIP notification reader (read only), a meeting recorder with summary, step-by-step guides, find it in
+  view, label, money and colour, a multi-page document reader, a daily briefing with your calendar, live web answers,
+  sound alerts, an inspection log, find my glasses, SOS and check-in, where am I, and a translation reply helper. Each
+  works by voice, in your own words through Gemini, and with a button. Everything stays on the phone unless it goes to
+  Gemini for that request. See docs/VOICE-COMMANDS.md §2.11.
+- **Diagnostics › Full glasses test:** every open device test in one guided pass, with one report to share.
+
 ## New in 4.0
 
 - **Microphone:** with a Gemini key, the app records the mic itself (noise suppression, auto gain, echo cancelling)
