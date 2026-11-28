@@ -102,6 +102,9 @@ enum class Gesture(val label: String) {
     MEDIA_NEXT("Media key: next"),
     MEDIA_PREVIOUS("Media key: previous"),
     VOICE_KEY("Voice-dial key (hands-free)"),
+    // 4.2: taps that arrive as media keys, told apart by the app (MediaKeyMapper).
+    MEDIA_DOUBLE("Media key: double press"),
+    MEDIA_LONG("Media key: long press"),
 }
 
 /** What a gesture can do. */
@@ -117,6 +120,13 @@ enum class HwAction(val label: String) {
     VOLUME_DOWN("Volume down"),
     FLASHLIGHT("Flashlight on or off"),
     VOICE_MEMO("Start or stop a voice memo"),
+    // 4.2 features (docs/FEATURE-RESEARCH.md §b)
+    LOOK("What am I looking at"),
+    REMEMBER("Remember this (photo and place)"),
+    PARK("Mark where I parked"),
+    BRIEFING("Daily briefing"),
+    READ_NOTIFICATIONS("Read my notifications"),
+    LOG_THIS("Log this (inspection photo)"),
     NOTHING("Nothing"),
 }
 
@@ -134,6 +144,9 @@ object GestureMap {
         Gesture.MEDIA_NEXT to HwAction.TAKE_PHOTO,
         Gesture.MEDIA_PREVIOUS to HwAction.REPEAT_LAST,
         Gesture.VOICE_KEY to HwAction.VOICE_CHAT_TOGGLE,
+        // 4.2: a tap on the glasses that comes as play/pause: once = talk, twice = photo, held = what am I looking at.
+        Gesture.MEDIA_DOUBLE to HwAction.TAKE_PHOTO,
+        Gesture.MEDIA_LONG to HwAction.LOOK,
     )
 
     fun parse(s: String?): Map<Gesture, HwAction> {

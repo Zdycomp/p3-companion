@@ -46,6 +46,11 @@ object SettingsBackup {
         "gesture_map" to Kind.STRING, "barge_in" to Kind.BOOL, "reply_volume_auto" to Kind.BOOL, "reply_volume_cap" to Kind.INT,
         "voice_chain" to Kind.BOOL, "pause_live_listen" to Kind.BOOL, "burst_count" to Kind.INT, "live_burst" to Kind.BOOL,
         "media_keys_always" to Kind.BOOL, "adopt_glasses_mic" to Kind.BOOL,
+        // 4.2 (names, numbers and the apps chosen for reading stay on the phone)
+        "taps_control" to Kind.STRING, "web_answers" to Kind.BOOL, "detailed_desc" to Kind.BOOL, "blur_faces" to Kind.BOOL,
+        "announce_rec" to Kind.BOOL, "notif_reader" to Kind.BOOL, "notif_quiet_start" to Kind.INT, "notif_quiet_end" to Kind.INT,
+        "brief_weather" to Kind.BOOL, "brief_calendar" to Kind.BOOL, "brief_battery" to Kind.BOOL, "brief_vip" to Kind.BOOL,
+        "brief_reminders" to Kind.BOOL, "parking_photo" to Kind.BOOL, "reading_burst" to Kind.BOOL, "imperial_units" to Kind.BOOL,
         // 4.1.2 (the remembered open data stays with these glasses)
         "live_detail_first" to Kind.BOOL,
         // SupRevolt (never the token or the server address)
@@ -59,6 +64,7 @@ object SettingsBackup {
         "user_key", "ai_key_", "drive_uri", "drive_label", "ble_addr", "ble_name", "link_method",
         "user_stopped", "preview_action", "asked_", "last_import", "last_seen_version",
         "live_path", "live_probe_", "live_quality_", "live_hq", "recognizer_service", "recognizer_", "sr_token", "sr_url", "sr_http_ok",
+        "sos_contacts", "notif_vip_people", "notif_vip_apps", "notif_seen_apps", "guide_json",
     )
 
     fun isSecret(key: String): Boolean = NEVER.any { key == it || (it.endsWith("_") && key.startsWith(it)) }

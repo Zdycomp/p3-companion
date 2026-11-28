@@ -92,6 +92,8 @@ class DiagnosticsScreen(private val a: MainActivity) : Screen {
             ui.button("Try higher quality", Btn.OUTLINED, R.drawable.ic_auto_awesome, full = false) { qualityTest() }.apply { isEnabled = !running },
             // 4.1: the hardware map's device tests (touch codes, mic sizes, Ogg to Gemini, call-audio bandwidth…).
             ui.button("Hardware tests", Btn.OUTLINED, R.drawable.ic_glasses_mono, full = false) { a.showHardwareTests() },
+            // 4.2: every open device test in one guided pass, with one report.
+            ui.button("Full glasses test", Btn.FILLED, R.drawable.ic_build, full = false) { a.showFullTest() }.apply { isEnabled = !running },
         ).apply { setPadding(0, ui.dp(8), 0, 0) })
         a.prefs.liveQualityReport?.let { sum ->
             tests.addView(ui.text("Last quality try: $sum", Type.BODY_SMALL, ui.s.onSurfaceVariant).apply { setPadding(0, ui.dp(6), 0, 0) })

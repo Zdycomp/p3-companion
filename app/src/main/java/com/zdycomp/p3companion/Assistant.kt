@@ -1096,6 +1096,15 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
     // ---------------- AI answers, streamed ----------------
 
+    // ---------------- 4.2 hooks (FeatureRunner) ----------------
+
+    /** Look with me: the newest live picture (JPEG) for each chat question, or null. Main thread. */
+    @Volatile var frameSource: (() -> ByteArray?)? = null
+    /** When the last chat question was asked (look with me ends after 2 idle minutes). */
+    @Volatile var lastAskAt = 0L; private set
+    /** Bystander privacy: turns a photo's JPEG into the one sent to the AI (faces blurred), given the question. */
+    @Volatile var photoFilter: ((ByteArray, String) -> ByteArray)? = null
+
     private fun askAi(my: Int, m: Mode, text: String) {
         val lines = log(m)
         phase = Phase.THINKING
@@ -1106,10 +1115,16 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val system: String
         val turns: List<AiTurn>
         val speakTag: String
+        if (m == Mode.CHAT) lastAskAt = SystemClock.elapsedRealtime()
+        // 4.2 look with me: the newest live picture rides on the question.
+        val frame = if (m == Mode.CHAT) runCatching { frameSource?.invoke() }.getOrNull()?.let { j -> photoFilter?.let { f -> runCatching { f(j, text) }.getOrDefault(j) } ?: j } else null
+        // 4.2 live web answers: a question about current facts gets Google Search instead of the app's functions.
+        val search = m == Mode.CHAT && provider == AiProvider.GEMINI && frame == null && prefs.webAnswers && WebAnswers.looksCurrent(text)
         // 4.0 simple commands: a Gemini voice-chat turn carries the app's functions, so free speech can work the app.
-        val tools = m == Mode.CHAT && provider == AiProvider.GEMINI && commands != null
+        val tools = m == Mode.CHAT && provider == AiProvider.GEMINI && commands != null && !search
         if (m == Mode.CHAT) {
-            system = if (tools) FnCalls.toolsPrompt(prefs.replyLanguage) else AiWire.systemPrompt(prefs.replyLanguage, spoken = true)
+            system = (if (tools) FnCalls.toolsPrompt(prefs.replyLanguage) else AiWire.systemPrompt(prefs.replyLanguage, spoken = true)) +
+                (if (frame != null) "\n" + FeatureWire.LOOK_RULE else "")
             turns = history.takeLast(prefs.historyLimit) + AiTurn(true, text)
             speakTag = replyTag()
         } else {
@@ -1166,8 +1181,10 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
         io.execute {
             fun once(useModel: String): AiClient.Answer =
-                if (tools) AiClient.askWithTools(key, useModel, system, turns, onCall = { main.post { onCall() } }) { piece -> main.post { onPiece(piece) } }
-                else AiClient.Answer(AiClient.askStreaming(provider, key, useModel, system, turns) { piece -> main.post { onPiece(piece) } }, emptyList())
+                if (tools) AiClient.askWithTools(key, useModel, system, turns, onCall = { main.post { onCall() } }, image = frame) { piece -> main.post { onPiece(piece) } }
+                else AiClient.Answer(AiClient.askStreaming(provider, key, useModel, system, turns, image = frame, search = search,
+                    onSources = { sites -> main.post { WebAnswers.sourcesLine(sites)?.let { if (my == turn) add(lines, Who.NOTE, it) } } },
+                ) { piece -> main.post { onPiece(piece) } }, emptyList())
             if (provider == AiProvider.GEMINI) runCatching { AiClient.refreshGeminiModels(prefs) }
             var result = runCatching { once(if (provider == AiProvider.GEMINI) prefs.aiModel(provider) else model) }
             // 4.0: a model the app picked that Google has since retired (404): read the list again and ask once more.
@@ -1694,7 +1711,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         changed()
         io.execute {
             val result = runCatching {
-                val jpeg = ImagePrep.jpegForAi(app.contentResolver, uri, 1280)
+                val raw = ImagePrep.jpegForAi(app.contentResolver, uri, 1280)
+                // 4.2: faces blurred before sending, when that setting is on and the question isn't about a person.
+                val jpeg = photoFilter?.let { f -> runCatching { f(raw, q) }.getOrDefault(raw) } ?: raw
                 main.post { if (my == photoTurn) { photoStatus = "Asking ${provider.label}…"; changed() } }
                 AiClient.ask(provider, key, model, system, listOf(AiTurn(true, q)), jpeg)
             }

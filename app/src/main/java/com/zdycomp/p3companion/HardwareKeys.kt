@@ -3,11 +3,16 @@ package com.zdycomp.p3companion
 import android.content.Context
 import android.content.Intent
 import android.database.ContentObserver
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.media.AudioTrack
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 
@@ -56,7 +61,81 @@ object HardwareKeys {
         else -> null
     }
 
-    /** Takes the media keys while [on] (voice chat, or the "always" setting). */
+    // ---------------- 4.2: taps as media keys (docs/PROTOCOL-RESEARCH.md §5) ----------------
+
+    /** Who the taps go to (Settings › Glasses buttons). */
+    @Volatile var control: () -> TapsControl = { TapsControl.APP }
+    /** Whether the glasses are connected now. */
+    @Volatile var glassesConnected: () -> Boolean = { false }
+    /** Double press of play/pause has an action (otherwise a press fires at once). */
+    @Volatile var waitForDouble = true
+    /** Full glasses test: every key down and up, raw (name, code, down, ms since boot). */
+    @Volatile var keyTap: ((String, Int, Boolean, Long) -> Unit)? = null
+    /** Another app is playing music now (then the keys stay with it). */
+    @Volatile var otherMusicPlaying = false; private set
+    private var mapper: MediaKeyMapper? = null
+    private var mapperWaits = true
+    private var silentUntil = 0L
+    private var playbackWatch: AudioManager.AudioPlaybackCallback? = null
+    private var lastVoiceChat = false
+    private var lastAlways = false
+    private val pollKeys = Runnable { mapper?.poll(SystemClock.elapsedRealtime())?.forEach { onGesture?.invoke(it) } }
+
+    private fun mapperNow(): MediaKeyMapper {
+        val w = waitForDouble
+        return mapper?.takeIf { mapperWaits == w } ?: MediaKeyMapper(waitForDouble = w).also { mapper = it; mapperWaits = w }
+    }
+
+    /** Holds or hands back the media keys for the current state (connection, voice chat, music, the setting). */
+    fun refresh(context: Context, voiceChat: Boolean, always: Boolean) {
+        lastVoiceChat = voiceChat; lastAlways = always
+        watchPlayback(context)
+        setActive(context, MediaKeys.shouldHold(control(), glassesConnected(), voiceChat, otherMusicPlaying, always))
+    }
+
+    private fun watchPlayback(context: Context) {
+        if (playbackWatch != null) return
+        val app = context.applicationContext
+        val am = app.getSystemService(AudioManager::class.java) ?: return
+        val cb = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+                val now = SystemClock.elapsedRealtime()
+                val music = now > silentUntil && configs.any {
+                    val a = it.audioAttributes
+                    (a.usage == AudioAttributes.USAGE_MEDIA || a.usage == AudioAttributes.USAGE_GAME) && a.contentType != AudioAttributes.CONTENT_TYPE_SPEECH
+                }
+                if (music == otherMusicPlaying) return
+                otherMusicPlaying = music
+                log?.invoke(if (music) "Headset keys: music is playing in another app, so its play/pause keys stay with it"
+                    else "Headset keys: the other app's music stopped")
+                val wasHeld = session != null
+                refresh(app, lastVoiceChat, lastAlways)
+                // The other app played last, so Android routes the keys there until the app plays something itself.
+                if (!music && wasHeld) playSilent(app)
+            }
+        }
+        runCatching { am.registerAudioPlaybackCallback(cb, main); playbackWatch = cb }
+    }
+
+    /** A short silent clip so Android routes media buttons to this app's session (it picks the app that played last). */
+    fun playSilent(context: Context) {
+        val pcm = MediaKeys.silentPcm(300)
+        silentUntil = SystemClock.elapsedRealtime() + 1_500
+        Thread {
+            runCatching {
+                val t = AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(16_000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setBufferSizeInBytes(pcm.size * 2).setTransferMode(AudioTrack.MODE_STATIC).build()
+                t.write(pcm, 0, pcm.size)
+                t.play()
+                Thread.sleep(450)
+                t.stop(); t.release()
+            }.onFailure { e -> main.post { log?.invoke("Headset keys: the silent clip didn't play (${e.javaClass.simpleName})") } }
+        }.apply { isDaemon = true }.start()
+    }
+
+    /** Takes the media keys while [on] (voice chat, the glasses connected, or the "always" setting). */
     fun setActive(context: Context, on: Boolean) {
         main.post {
             if (on && session == null) {
@@ -66,10 +145,21 @@ object HardwareKeys {
                         override fun onMediaButtonEvent(intent: Intent): Boolean {
                             @Suppress("DEPRECATION")
                             val ev = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
-                            if (ev.action != KeyEvent.ACTION_DOWN || ev.repeatCount > 0) return true
-                            val g = gestureFor(ev.keyCode)
-                            log?.invoke("Key from the headset: ${KeyEvent.keyCodeToString(ev.keyCode)} (${ev.keyCode})" + (g?.let { " → ${it.label}" } ?: ", not used"))
-                            if (g != null) onGesture?.invoke(g)
+                            val down = ev.action == KeyEvent.ACTION_DOWN
+                            if (!down && ev.action != KeyEvent.ACTION_UP) return true
+                            val now = SystemClock.elapsedRealtime()
+                            val name = KeyEvent.keyCodeToString(ev.keyCode)
+                            if (ev.repeatCount == 0) keyTap?.invoke(name, ev.keyCode, down, now)
+                            val kind = MediaKeys.kindOf(ev.keyCode)
+                            if (kind == null) {
+                                if (down && ev.repeatCount == 0) log?.invoke("Key from the headset: $name (${ev.keyCode}), not used")
+                                return true
+                            }
+                            val m = mapperNow()
+                            val out = if (down) m.down(kind, now, ev.repeatCount, (ev.flags and KeyEvent.FLAG_LONG_PRESS) != 0) else m.up(kind, now)
+                            if (ev.repeatCount == 0 || out.isNotEmpty()) log?.invoke(MediaKeys.logLine(name, ev.keyCode, down, m.lastHeldMs, m.lastGapMs, out))
+                            out.forEach { onGesture?.invoke(it) }
+                            if (m.waiting) { main.removeCallbacks(pollKeys); main.postDelayed(pollKeys, m.doubleMs + 30) }
                             return true
                         }
                     })
@@ -80,6 +170,8 @@ object HardwareKeys {
                     s.isActive = true
                     session = s
                     log?.invoke("Headset keys: the glasses' media keys now control the app")
+                    // 4.2: become the media-button session for real (Android picks the app that played audio last).
+                    playSilent(context)
                 }.onFailure { log?.invoke("Headset keys: couldn't take the media keys (${it.javaClass.simpleName})") }
             } else if (!on && session != null) {
                 runCatching { session?.isActive = false; session?.release() }

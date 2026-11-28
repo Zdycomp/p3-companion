@@ -99,6 +99,8 @@ class AssistantScreen(private val a: MainActivity) : Screen {
         liveBox = ui.column().also { card.addView(it) }
         card.addView(ui.buttonRow(
             ui.button("What can I say?", Btn.TEXT, R.drawable.ic_info, full = false) { AiSetup.showCommands(a) },
+            // 4.2: memory, parking, reminders, guides, documents, the notification reader and more.
+            ui.button("Features", Btn.TEXT, R.drawable.ic_auto_awesome, full = false) { a.showFeatures() },
             ui.button("Clear conversation", Btn.TEXT, R.drawable.ic_delete_sweep, full = false) { a.assistant.clearChat() },
         ))
     }

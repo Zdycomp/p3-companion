@@ -1,0 +1,190 @@
+package com.zdycomp.p3companion
+
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/*
+ * 4.2 Diagnostics › Full glasses test: one guided pass through every device test still open
+ * (docs/PROTOCOL-RESEARCH.md §4, docs/HARDWARE-MAP.md T1 and T4, the media-key finding of §5, echo and
+ * burst timing). This file is the plan, the safety rules and the report; FullTestScreen runs it. Pure
+ * Kotlin, JVM-tested. Nothing flagged not-safe in the research docs can be sent through [SafeNodes].
+ */
+
+/** What the test pass may send to the glasses. Everything else is refused before it reaches the link. */
+object SafeNodes {
+    /** Read-only (action 1) requests from PROTOCOL-RESEARCH §4 R1-R3, plus the language list and battery. */
+    val READS = linkedSetOf("1017", "5712", "5770", "1007", "2600", "4110", "2410", "2420", "1003")
+    /** Reversible writes, each only after the owner says yes on the screen (W1, W2). */
+    val OPT_IN = setOf("2420", "5110", "5120")
+    /** Never, whatever the caller asks: unbind/power, dials (flash), media delete, OTA, unknown media control, raw sensors. */
+    val NEVER = setOf("102E", "3100", "3200", "3300", "7400", "102A", "102C", "5610", "5620", "1030", "1031", "1032",
+        "9000", "9001", "1008", "A000", "A001", "1004", "4700")
+
+    const val READ = 1
+    const val WRITE = 2
+    const val EXECUTE = 3
+
+    /** Whether [node] with [action] may be sent. [optedIn] = the owner said yes to that write in this run. */
+    fun allowed(node: String, action: Int, optedIn: Boolean = false): Boolean {
+        val n = node.uppercase(Locale.ROOT)
+        if (n in NEVER || n.length != 4) return false
+        return when (action) {
+            READ -> n in READS
+            WRITE -> optedIn && n == "2420"
+            EXECUTE -> optedIn && (n == "5110" || n == "5120")
+            else -> false
+        }
+    }
+
+    /** The 2420 round trip writes only a tag the glasses list themselves. */
+    fun languageWriteOk(list: List<String>, tag: String): Boolean = tag in list && tag.length < PromptLanguage.TAG_BYTES
+
+    /** Find device (5110): ring once for 3 seconds; GUESS layout [count][seconds] (PROTOCOL-RESEARCH §2.3). */
+    val FIND_PAYLOAD = byteArrayOf(1, 3)
+
+    /** Pushes the pass listens for (never sent): music control, find phone, touch, voice memo/photo button. */
+    val LISTEN = setOf("5410", "5210", "5220", "C101", "C107", "5760", "57B1", "7320")
+}
+
+enum class FullStep(val title: String, val prompt: String, val windowMs: Long) {
+    TAP("Tap once", "Tap the touch pad once now.", 7_000),
+    DOUBLE("Double tap", "Double-tap the touch pad now.", 7_000),
+    LONG("Long press", "Press and hold the touch pad for two seconds now.", 8_000),
+    SWIPE_FWD("Swipe forward", "Swipe forward on the touch pad now.", 7_000),
+    SWIPE_BACK("Swipe back", "Swipe back on the touch pad now.", 7_000),
+    PHOTO_BUTTON("Photo button", "Press the photo button once now.", 12_000),
+    REAR_BUTTON("Rear button", "Press the rear button once now.", 7_000),
+    MEDIA_KEYS("Media keys", "Tap the touch pad five times, about five seconds apart.", 30_000),
+    READS("Safe reads", "Reading 1017, 5712, 5770, 1007, 2600 and 4110 (read only).", 15_000),
+    CUSTOM_2B("2B frames", "Counting the 2B frames and their command ids since the glasses connected (never answered).", 0),
+    LANGUAGE("Prompt language round trip", "Reading the prompt language, setting it to the same or English, reading it back, and setting it back.", 12_000),
+    FIND("Find device", "Asking the glasses to ring once for 3 seconds (5110), then stop (5120).", 8_000),
+    OGG("Gemini and the glasses' Opus", "Say \"this is the voice test\" now.", 12_000),
+    ECHO("Echo and barge-in", "Stay quiet: the glasses speak a sentence while their mic listens.", 12_000),
+    BURST("Photo timing", "Taking two photos to time them. Hold still.", 45_000),
+    ;
+
+    val guided: Boolean get() = this in GUIDED
+
+    companion object {
+        val GUIDED = setOf(TAP, DOUBLE, LONG, SWIPE_FWD, SWIPE_BACK, PHOTO_BUTTON, REAR_BUTTON, MEDIA_KEYS, OGG)
+        val GESTURES = listOf(TAP, DOUBLE, LONG, SWIPE_FWD, SWIPE_BACK, PHOTO_BUTTON, REAR_BUTTON)
+    }
+}
+
+/** Which steps run, in order, and why the others are skipped. */
+data class FullTestPlan(val steps: List<FullStep>, val skipped: Map<FullStep, String>) {
+    companion object {
+        fun make(connected: Boolean, hasGemini: Boolean, language: Boolean, find: Boolean, glassesMic: Boolean = true): FullTestPlan {
+            val skip = LinkedHashMap<FullStep, String>()
+            val run = ArrayList<FullStep>()
+            for (s in FullStep.values()) {
+                val why = when {
+                    !connected && s != FullStep.CUSTOM_2B -> "the glasses aren't connected"
+                    s == FullStep.LANGUAGE && !language -> "not chosen (opt-in)"
+                    s == FullStep.FIND && !find -> "not chosen (opt-in)"
+                    s == FullStep.OGG && !hasGemini -> "needs a Gemini key (AI setup)"
+                    (s == FullStep.OGG || s == FullStep.ECHO) && !glassesMic -> "the glasses' mic stream isn't available"
+                    else -> null
+                }
+                if (why != null) skip[s] = why else run += s
+            }
+            return FullTestPlan(run, skip)
+        }
+    }
+}
+
+/** One captured input during a guided step: "key" (media key), "spp" (a push on the link) or "event". */
+data class Capture(val source: String, val code: String, val atMs: Long, val heldMs: Long = -1)
+
+object FullTest {
+    enum class Status(val mark: String) { PASS("OK"), INFO("INFO"), NONE("NOTHING"), FAIL("FAIL"), SKIP("SKIPPED") }
+
+    data class Result(val step: FullStep, val status: Status, val text: String)
+
+    /** One gesture step: what arrived, by source, with gaps. */
+    fun gestureLine(step: FullStep, caps: List<Capture>, startMs: Long): Result {
+        if (caps.isEmpty()) return Result(step, Status.NONE, "nothing arrived (no media key and no push on the link)")
+        val parts = caps.groupBy { it.source }.entries.joinToString("; ") { (src, l) ->
+            val name = when (src) { "key" -> "media keys"; "spp" -> "link pushes"; else -> src }
+            "$name: " + l.joinToString(", ") { c -> c.code + " @" + (c.atMs - startMs) + " ms" + if (c.heldMs >= 0) " (held ${c.heldMs} ms)" else "" }
+        }
+        return Result(step, Status.PASS, parts)
+    }
+
+    /** R6: did the five taps come as media keys? */
+    fun mediaKeyVerdict(caps: List<Capture>, taps: Int = 5): Result {
+        val keys = caps.filter { it.source == "key" }
+        val spp = caps.filter { it.source == "spp" }
+        val codes = keys.groupingBy { it.code }.eachCount()
+        return when {
+            keys.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.PASS,
+                "taps arrive as media keys (AVRCP): ${keys.size} key events for $taps taps (" + codes.entries.joinToString { "${it.key} ×${it.value}" } + ")" +
+                    if (spp.isNotEmpty()) "; also ${spp.size} link pushes" else "")
+            spp.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.INFO, "no media keys; ${spp.size} link pushes (" + spp.map { it.code }.distinct().joinToString() + ")")
+            else -> Result(FullStep.MEDIA_KEYS, Status.NONE, "no media key and no push: the taps go somewhere else (another app, or the glasses' own prompts)")
+        }
+    }
+
+    /** "1017: 4 B 00 00 00 00 (BIN)" / "1007: INVALID_URN" / "5712: no answer". */
+    fun readLine(node: String, answered: Boolean, error: String?, hex: String?, json: String?): String = when {
+        !answered -> "$node: no answer (unknown)"
+        error != null -> "$node: $error"
+        json != null -> "$node: $json"
+        else -> "$node: " + (hex?.ifEmpty { "(empty)" } ?: "(empty)")
+    }
+
+    /** The 2B command ids seen: "cmd 01 ×3 (waits for an answer, never sent), cmd 02 ×1". */
+    fun customLine(counts: Map<Int, Int>): Result =
+        if (counts.isEmpty()) Result(FullStep.CUSTOM_2B, Status.NONE, "no 2B frames since the glasses connected")
+        else Result(FullStep.CUSTOM_2B, Status.INFO, counts.entries.sortedBy { it.key }.joinToString(", ") { (id, n) ->
+            "cmd %02X ×%d".format(id, n) + when (id) { 1 -> " (asks for an answer; not answered: layout unknown)"; 2 -> " (no answer needed)"; else -> "" }
+        })
+
+    /** Echo: how loud the glasses' own speech came back in their mic, against the quiet before it. */
+    fun echoLine(quietDb: Double, duringDb: Double, bargeThresholdDb: Double = 12.0): Result {
+        val rise = duringDb - quietDb
+        val verdict = when {
+            rise < 6 -> "little echo: barge-in by voice should work"
+            rise < bargeThresholdDb -> "some echo: barge-in works with the echo gate"
+            else -> "strong echo: the reply is heard in the mic, keep barge-in on the tap"
+        }
+        return Result(FullStep.ECHO, Status.INFO, String.format(Locale.US, "quiet %.1f dB, while speaking %.1f dB (+%.1f dB): %s", quietDb, duringDb, rise, verdict))
+    }
+
+    fun burstLine(ms: List<Long>): Result =
+        if (ms.isEmpty()) Result(FullStep.BURST, Status.FAIL, "no photo arrived")
+        else Result(FullStep.BURST, Status.PASS, ms.joinToString(", ") { "%.1f s".format(Locale.US, it / 1000.0) } + " per photo; average " + "%.1f s".format(Locale.US, ms.average() / 1000.0))
+
+    /** The shareable report. [secrets] (keys) are replaced wherever they appear. */
+    fun report(
+        appVersion: String, glasses: String, firmware: String?, at: Long, results: List<Result>, skipped: Map<FullStep, String>,
+        pushCounts: Map<String, Int>, logTail: List<String>, secrets: List<String> = emptyList(),
+    ): String {
+        val text = buildString {
+            append("P3 Companion $appVersion: full glasses test\n")
+            append(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(at))).append("\n")
+            append("Glasses: $glasses").append(firmware?.let { ", firmware $it" } ?: "").append("\n\n")
+            for (s in FullStep.values()) {
+                val r = results.lastOrNull { it.step == s }
+                when {
+                    r != null -> append("[${r.status.mark}] ${s.title}: ${r.text}\n")
+                    skipped[s] != null -> append("[${Status.SKIP.mark}] ${s.title}: ${skipped[s]}\n")
+                    else -> append("[${Status.SKIP.mark}] ${s.title}: not reached\n")
+                }
+            }
+            append("\nPushes heard during the pass (listen only): ")
+            append(SafeNodes.LISTEN.joinToString(", ") { "$it ×${pushCounts[it] ?: 0}" }).append("\n")
+            append("Sent nothing outside: reads of ${SafeNodes.READS.joinToString(", ")}; opt-in writes 2420, 5110/5120 only when chosen. 2B frames are never answered.\n")
+            if (logTail.isNotEmpty()) { append("\nConnection log (last ${logTail.size} lines):\n"); logTail.forEach { append(it).append('\n') } }
+        }
+        return redact(text, secrets)
+    }
+
+    fun redact(text: String, secrets: List<String>): String {
+        var t = text
+        for (s in secrets) if (s.length >= 6) t = t.replace(s, AiWire.maskKey(s))
+        return t
+    }
+}

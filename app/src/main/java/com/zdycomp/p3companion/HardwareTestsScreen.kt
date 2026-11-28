@@ -150,7 +150,7 @@ class HardwareTestsScreen(private val a: MainActivity) : Screen {
         fun finish() {
             a.touchTap = null
             HardwareKeys.onGesture = keysBefore
-            HardwareKeys.setActive(a, a.prefs.mediaKeysAlways || a.assistant.voiceChatOn)
+            HardwareKeys.refresh(a, a.assistant.voiceChatOn, a.prefs.mediaKeysAlways)
             val tapKeys = seen[Gesture.TAP]?.map { it.first }?.toSet().orEmpty()
             val learned = a.prefs.gestureCodes.toMutableMap()
             val lines = ArrayList<String>()

@@ -10,4 +10,5 @@
     <string name="sc_voice_short">Voice chat</string>
     <string name="sc_voice_long">Ask the assistant out loud</string>
     <string name="sc_disabled">Open P3 Companion first</string>
+    <string name="notif_reader">P3 Companion: read VIP notifications aloud</string>
 </resources>

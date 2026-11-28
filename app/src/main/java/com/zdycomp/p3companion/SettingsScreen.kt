@@ -321,6 +321,13 @@ class SettingsScreen(private val a: MainActivity) : Screen {
             "It moves to call audio or the phone's mic by itself when live view opens, a photo is coming over or the glasses' battery runs low."))
         col.addView(v)
 
+        // 4.2
+        col.addView(ui.sectionLabel("Features"))
+        col.addView(ui.group().apply {
+            addView(ui.listRow("Features", "Memory, parking, reminders, guides, documents, notification reader, meetings, SOS…", R.drawable.ic_auto_awesome,
+                ui.icon(R.drawable.ic_chevron_right, ui.s.onSurfaceVariant)) { a.showFeatures() })
+        })
+
         col.addView(ui.sectionLabel("Glasses buttons"))
         val g = ui.group()
         val map = p.gestureMap
@@ -338,9 +345,15 @@ class SettingsScreen(private val a: MainActivity) : Screen {
         val learned = p.gestureCodes
         g.addView(note("Taps and double taps are told apart by timing. Long press, swipes and the rear button work once their codes are learned in " +
             "Diagnostics › Hardware tests (T1)" + (if (learned.isEmpty()) "; none learned yet." else ": learned " + learned.values.toSet().joinToString { it.label.lowercase() } + ".") +
-            " Media keys reach the app during voice chat."))
+            " Taps that arrive as media keys: play/pause once talks, twice takes a photo, held asks what you're looking at."))
+        // 4.2: who the taps (as media keys) go to.
+        g.addView(ui.choiceRow("Glasses taps control", TapsControl.values().map { it.label }, p.tapsControl.ordinal) { i ->
+            p.tapsControl = TapsControl.values()[i]; HardwareKeys.refresh(a, a.assistant.voiceChatOn, p.mediaKeysAlways)
+        }.apply { setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(4)) })
+        g.addView(note("P3 Companion: the app holds the glasses' media keys while they're connected, except while another app plays music. " +
+            "My music app: they go to your music app, except during voice chat."))
         g.addView(ui.switchRow("Media keys always", "The glasses' play/pause and skip keys control the app whenever it's open (music apps won't get them then)",
-            p.mediaKeysAlways, R.drawable.ic_play) { p.mediaKeysAlways = it; HardwareKeys.setActive(a, it || a.assistant.voiceChatOn) })
+            p.mediaKeysAlways, R.drawable.ic_play) { p.mediaKeysAlways = it; HardwareKeys.refresh(a, a.assistant.voiceChatOn, it) })
         if (learned.isNotEmpty()) g.addView(ui.listRow("Forget learned touch codes", null, R.drawable.ic_delete, null) {
             p.gestureCodes = emptyMap(); a.gesturesChanged(); a.refresh()
         })

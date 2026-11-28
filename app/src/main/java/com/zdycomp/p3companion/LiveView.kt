@@ -1536,6 +1536,24 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         }
     }
 
+    /** 4.2: the picture on screen now, at the glasses' size and turned like the screen, or null (main thread). */
+    internal fun frameBitmap(): Bitmap? {
+        val jpegOnly = jpegShown > 0 && (pipeline?.received ?: 0L) == 0L
+        val (vw, vh) = pipeline?.size ?: (320 to 240)
+        val raw = (if (jpegOnly || mode == Mode.SNAPSHOT) snapBitmap?.let { it.copy(Bitmap.Config.ARGB_8888, false) }
+            else texture?.takeIf { it.isAvailable }?.let { runCatching { it.getBitmap(vw, vh) }.getOrNull() }) ?: return null
+        val rotation = a.prefs.liveRotation
+        if (rotation == 0) return raw
+        val m = Matrix().apply { postRotate(rotation.toFloat()) }
+        return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).also { if (it !== raw) raw.recycle() }
+    }
+
+    /** 4.2 look with me: the newest live picture as JPEG for the AI, or null. */
+    internal fun frameJpeg(): ByteArray? {
+        val b = frameBitmap() ?: return null
+        return java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 85, it); b.recycle() }.toByteArray()
+    }
+
     internal fun snapshot() {
         if (mode == Mode.SNAPSHOT) { keepCurrent(); return }
         val jpegOnly = jpegShown > 0 && (pipeline?.received ?: 0L) == 0L

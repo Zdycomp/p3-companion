@@ -10,7 +10,9 @@
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
     <!-- 3.8: also the Wi-Fi screen, because Android shows Wi-Fi names and the network list only to apps with
-         location. Asked only when that screen opens; the app never reads the location. -->
+         location. 4.2: also read, only while the app is in use and when you ask, for "I parked here", "where am I",
+         memories, the inspection log and where the glasses were last connected. Kept on the phone. Never in the
+         background (no ACCESS_BACKGROUND_LOCATION). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
@@ -48,6 +50,12 @@
 
     <!-- "Set a timer" and "set an alarm" voice commands hand the time to the phone's clock app -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- 4.2 spoken reminders and check-ins: on time when you allow it (Settings › Alarms and reminders),
+         otherwise as close as Android allows; reminders are set again after the phone restarts -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 4.2 "what's next" and the daily briefing read your calendar (read only), asked when first used -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
 
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
@@ -172,6 +180,39 @@
         <!-- 3.6: Conversation translate keeps listening with the screen closed (only when that setting is on) -->
         <service
             android:name=".ConversationService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- 4.2: spoken reminders and check-ins (AlarmManager), set again after a restart -->
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 4.2: the notification reader. Read only, only the apps you choose, only after you allow
+             Notification access in Android's settings (that's what BIND_NOTIFICATION_LISTENER_SERVICE guards). -->
+        <service
+            android:name=".NotificationReader"
+            android:exported="true"
+            android:label="@string/notif_reader"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- 4.2: the meeting recorder and the sound-alert listener keep the phone's mic with the screen off,
+             each with its own notification (the recording indicator) -->
+        <service
+            android:name=".MeetingService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <service
+            android:name=".SoundWatchService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
 

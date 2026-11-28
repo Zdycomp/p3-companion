@@ -9,3 +9,4 @@ typecheck/build/
 __pycache__/
 *.pyc
 server/suprevolt.env
+typecheck/.kotlin/

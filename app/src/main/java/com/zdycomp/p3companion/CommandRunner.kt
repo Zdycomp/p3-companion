@@ -33,16 +33,17 @@ class CommandRunner(private val a: MainActivity) {
     private val assistant get() = a.assistant
     private var timerPhoto: Runnable? = null
 
-    fun state() = CommandState(
+    fun state() = a.features.state(CommandState(
         memoRecording = a.recorder.recording,
         videoRecording = glasses.recording,
         liveViewOpen = a.currentScreen == MainActivity.SCREEN_LIVE,
-    )
+    ))
 
     /** Stop also cancels a photo waiting on a voice timer. */
     fun cancelPending() {
         timerPhoto?.let { main.removeCallbacks(it) }
         timerPhoto = null
+        a.features.cancelPending()
     }
 
     fun release() {
@@ -53,6 +54,9 @@ class CommandRunner(private val a: MainActivity) {
     fun question(m: Match): String = when (m.id) {
         "gallery.delete_last" -> "Delete the last photo? Say yes or no."
         "ai.clear" -> "Clear this conversation? Say yes or no."
+        // 4.2
+        "mem.forget_all" -> "Forget all your memories? This can't be undone. Say yes or no."
+        "meet.start" -> "Recording a meeting: everyone here should know and agree. Do they? Say yes or no."
         else -> "Are you sure? Say yes or no."
     }
 
@@ -79,9 +83,9 @@ class CommandRunner(private val a: MainActivity) {
             else Reply("Sharp snapshot.", after = { lv.sharpSnapshot() })
         }
         "glasses.video_start" -> if (glasses.recording) Reply("The glasses are already recording.")
-            else Reply("Recording video on the glasses.", after = { a.whenConnected("record video") { glasses.setRecording(true) } })
+            else Reply(if (prefs.announceRecording) "Recording started: video on the glasses." else "Recording video on the glasses.", after = { a.whenConnected("record video") { glasses.setRecording(true) } })
         "glasses.video_stop" -> if (!glasses.recording) Reply("The glasses aren't recording video.")
-            else Reply("Video stopped.", after = { glasses.setRecording(false) })
+            else Reply(if (prefs.announceRecording) "Recording stopped." else "Video stopped.", after = { glasses.setRecording(false) })
         "glasses.live_open" -> Reply("Opening live view.", after = { a.whenConnected("open live view") { a.showLiveView() } })
         "glasses.live_close" -> if (a.currentScreen == MainActivity.SCREEN_LIVE) Reply("Live view closed.", after = { a.goBack() })
             else Reply("Live view isn't open.")
@@ -110,10 +114,10 @@ class CommandRunner(private val a: MainActivity) {
         // ---- recording ----
         "rec.memo_start" -> when {
             a.recorder.recording -> Reply("A memo is already recording.")
-            else -> Reply("Recording. Tap the glasses to stop.", after = { a.withMic(forRecording = true) { a.recorder.start() } })
+            else -> Reply(if (prefs.announceRecording) "Recording started. Tap the glasses to stop." else "Recording. Tap the glasses to stop.", after = { a.withMic(forRecording = true) { a.recorder.start() } })
         }
         "rec.memo_stop" -> if (!a.recorder.recording) Reply("Nothing is recording.")
-            else { a.recorder.stop(); Reply("Memo saved.") }
+            else { a.recorder.stop(); Reply(if (prefs.announceRecording) "Recording stopped. Memo saved." else "Memo saved.") }
         "rec.status" -> Reply(when {
             a.recorder.recording -> "Memo running for ${spokenDuration(a.recorder.elapsedMs() / 1000)}."
             glasses.recording -> "Video recording on the glasses."
@@ -142,7 +146,8 @@ class CommandRunner(private val a: MainActivity) {
         }
 
         // ---- assistant ----
-        "ai.look" -> photoQuestion("Looking.", AiWire.photoPreset(0, prefs.replyLanguage))
+        // 4.2: "Detailed descriptions" swaps in the layout-and-hazards description (FEATURE-RESEARCH #23).
+        "ai.look" -> photoQuestion("Looking.", if (prefs.detailedDescriptions) FeatureWire.detailed(prefs.replyLanguage) else AiWire.photoPreset(0, prefs.replyLanguage))
         "ai.read_text" -> photoQuestion("Reading.", AiWire.photoPreset(3, prefs.replyLanguage))
         // 4.0: a photo and the person's own question about it ("is this mushroom safe to eat").
         FnCalls.ASK_VIEW -> m.slots["question"]?.let { photoQuestion("Looking.", it) } ?: Reply("What would you like to know about it?")
@@ -295,7 +300,9 @@ class CommandRunner(private val a: MainActivity) {
                 MainActivity.SCREEN_LIVE -> "Live view"
                 else -> "About"
             }
-            Reply("$where. Glasses ${if (connected()) "connected" else "not connected"}.")
+            val screen = "$where. Glasses ${if (connected()) "connected" else "not connected"}."
+            // 4.2: with location allowed, "where am I" also says the street (FEATURE-RESEARCH #21).
+            if (PhonePlace.allowed(a)) Reply(null, after = { a.features.whereAmI(screen) }) else Reply(screen)
         }
 
         // ---- help ----
@@ -303,7 +310,8 @@ class CommandRunner(private val a: MainActivity) {
             assistant.note(VoiceCommands.coreHelpText())
             Reply(VoiceCommands.HELP_SPEECH)
         }
-        else -> Reply("I don't know how to do that yet.")
+        // 4.2: the feature commands.
+        else -> a.features.run(m) ?: Reply("I don't know how to do that yet.")
     }
 
     // ---------------- helpers ----------------

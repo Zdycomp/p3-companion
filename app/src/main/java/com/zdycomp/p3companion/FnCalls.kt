@@ -96,6 +96,7 @@ object FnCalls {
             "- If the request is unclear, or a needed value is missing (which language, how long), ask one short question and call nothing.\n" +
             "- For deleting or clearing, just call the function. The phone asks the user for a spoken yes itself; never ask for that yes yourself and never say it was done.\n" +
             "- Never call more than three functions for one request.\n" +
+            FeatureFns.PROMPT_LINES +
             AiWire.languageRule(lang)
     }
 
@@ -223,7 +224,8 @@ object FnCalls {
             "help" -> listOf(Match("sys.help"))
             else -> null
         }
-        else -> null
+        // 4.2: the feature functions (FeatureFns), sent as a second tool.
+        else -> FeatureFns.toMatches(c)
     }
 
     /** The first command of [c], for callers that need only one. */
@@ -305,7 +307,7 @@ object FnCalls {
         "last_photo" -> "What would you like to know about that photo?"
         "set_setting" -> "Which setting, and to what?"
         "record" -> "Video or a voice memo, start or stop?"
-        else -> "Sorry, could you say that another way?"
+        else -> FeatureFns.missingQuestion(c) ?: "Sorry, could you say that another way?"
     }
 
     /** "AI chose: take_photo then=translate language=Spanish" for the chat's note line (§2.4.5). */

@@ -44,16 +44,16 @@ object AiClient {
      */
     fun askWithTools(
         apiKey: String, model: String, system: String, turns: List<AiTurn>,
-        onCall: (FnCall) -> Unit = {}, onText: (String) -> Unit,
+        onCall: (FnCall) -> Unit = {}, image: ByteArray? = null, onText: (String) -> Unit,
     ): Answer {
         val calls = ArrayList<FnCall>()
         var got = false
         return try {
-            val text = stream(AiProvider.GEMINI, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }) { got = true; onText(it) }
+            val text = stream(AiProvider.GEMINI, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }, image = image) { got = true; onText(it) }
             Answer(text, calls)
         } catch (e: StreamUnsupported) {
             if (got || calls.isNotEmpty()) throw AiException(AiWire.redact("Google Gemini stopped in the middle of the answer.", apiKey))
-            val req = AiWire.build(AiProvider.GEMINI, apiKey, model, system, turns, null, tools = true)
+            val req = AiWire.build(AiProvider.GEMINI, apiKey, model, system, turns, image, tools = true)
             val (code, body) = post(req, AiProvider.GEMINI, apiKey)
             if (code !in 200..299) throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code)
             val found = AiWire.parseGeminiCalls(body)
@@ -174,6 +174,33 @@ object AiClient {
      * 3.7: transcribes a WAV clip of the glasses' own mic with Gemini ([AiWire.TRANSCRIBE_MODEL]). Null
      * when nothing was said. Blocking.
      */
+    // ---------------- 4.2: requests the features need ----------------
+
+    private fun geminiPost(apiKey: String, model: String, body: String): String {
+        val key = apiKey.trim()
+        if (key.isEmpty()) throw AiException("Add your Google Gemini key first.")
+        val req = AiHttpRequest(AiWire.GEMINI_BASE + AiWire.cleanModel(model, AiProvider.GEMINI) + ":generateContent",
+            listOf("x-goog-api-key" to key, "Content-Type" to "application/json"), body)
+        val (code, resp) = post(req, AiProvider.GEMINI, apiKey)
+        if (code !in 200..299) throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, resp, apiKey), code)
+        return resp
+    }
+
+    /** Several pictures in order with one prompt (document pages). */
+    fun askImages(apiKey: String, model: String, system: String, prompt: String, jpegs: List<ByteArray>): String =
+        AiWire.parseGemini(geminiPost(apiKey, model, FeatureWire.imagesBody(system, prompt, jpegs)))
+
+    /** An audio file with a prompt (a meeting chunk). */
+    fun askAudio(apiKey: String, model: String, prompt: String, audio: ByteArray, mime: String): String =
+        AiWire.parseGemini(geminiPost(apiKey, model, FeatureWire.audioBody(prompt, audio, mime)))
+
+    /** A question answered with Google Search grounding; the cited sites come back too. */
+    fun askSearch(apiKey: String, model: String, system: String, question: String): Pair<String, List<String>> {
+        val body = geminiPost(apiKey, model, FeatureWire.searchBody(system, listOf(AiTurn(true, question))))
+        val sites = runCatching { (Json.parse(body) as? Map<*, *>)?.let { WebAnswers.sources(it) } }.getOrNull().orEmpty()
+        return AiWire.parseGemini(body) to sites
+    }
+
     fun transcribe(apiKey: String, wav: ByteArray, languageName: String, model: String = AiWire.TRANSCRIBE_MODEL, mime: String = "audio/wav"): String? {
         val req = AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime)
         val (code, body) = post(req, AiProvider.GEMINI, apiKey)
@@ -192,14 +219,17 @@ object AiClient {
         model: String,
         system: String,
         turns: List<AiTurn>,
+        image: ByteArray? = null,
+        search: Boolean = false,
+        onSources: ((List<String>) -> Unit)? = null,
         onText: (String) -> Unit,
     ): String {
         var got = false
         return try {
-            stream(provider, apiKey, model, system, turns) { got = true; onText(it) }
+            stream(provider, apiKey, model, system, turns, image = image, search = search && provider == AiProvider.GEMINI, onSources = onSources) { got = true; onText(it) }
         } catch (e: StreamUnsupported) {
             if (got) throw AiException(AiWire.redact("${provider.label} stopped in the middle of the answer.", apiKey))
-            val whole = ask(provider, apiKey, model, system, turns)
+            val whole = ask(provider, apiKey, model, system, turns, image)
             onText(whole)
             whole
         }
@@ -213,9 +243,13 @@ object AiClient {
         turns: List<AiTurn>,
         tools: Boolean = false,
         onCall: ((FnCall) -> Unit)? = null,
+        image: ByteArray? = null,
+        search: Boolean = false,
+        onSources: ((List<String>) -> Unit)? = null,
         onText: (String) -> Unit,
     ): String {
-        val req = AiWire.buildStream(provider, apiKey, model, system, turns, tools)
+        val req = AiWire.buildStream(provider, apiKey, model, system, turns, tools, image, search)
+        val sites = LinkedHashSet<String>()
         var conn: HttpsURLConnection? = null
         try {
             conn = open(req)
@@ -240,6 +274,7 @@ object AiClient {
             var calls = 0
             fun handle(data: String) {
                 events++
+                if (search) runCatching { (Json.parse(data.trim()) as? Map<*, *>)?.let { sites += WebAnswers.sources(it) } }
                 for (ev in AiWire.parseStreamData(provider, data)) when (ev) {
                     is AiWire.StreamEvent.Text -> { sb.append(ev.text); onText(ev.text) }
                     is AiWire.StreamEvent.Stop -> stop = ev.reason
@@ -255,6 +290,7 @@ object AiClient {
             }
             sse.flush()?.let { handle(it) }
             if (events == 0) throw StreamUnsupported("no events")
+            if (sites.isNotEmpty()) onSources?.invoke(sites.toList())
             val text = sb.toString().trim()
             if (text.isEmpty() && calls == 0) throw AiException(AiWire.emptyStreamMessage(provider, stop))
             return text

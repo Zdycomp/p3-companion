@@ -297,7 +297,8 @@ object AiWire {
         )
         // 4.0 simple commands: the app's functions, AUTO (the model calls one or answers in words, never forced).
         if (tools) {
-            body["tools"] = listOf(mapOf("functionDeclarations" to FnCalls.FUNCTIONS))
+            // 4.2: the feature functions travel as a second tool, so the original 15 stay one declaration list.
+            body["tools"] = listOf(mapOf("functionDeclarations" to FnCalls.FUNCTIONS), mapOf("functionDeclarations" to FeatureFns.FUNCTIONS))
             body["toolConfig"] = mapOf("functionCallingConfig" to mapOf("mode" to "AUTO"))
         }
         return Json.write(body)
@@ -334,13 +335,22 @@ object AiWire {
      * The same question as [build], asked as a stream so the first sentence can be spoken while the
      * rest is still being written: Gemini streamGenerateContent with alt=sse, Claude with stream=true.
      */
-    fun buildStream(provider: AiProvider, apiKey: String, model: String, system: String, turns: List<AiTurn>, tools: Boolean = false): AiHttpRequest {
-        val base = build(provider, apiKey, model, system, turns, null, tools && provider == AiProvider.GEMINI)
+    /**
+     * 4.2: [image] rides on the last user turn (look with me); [search] sends Google Search grounding instead of
+     * the app's functions (live web answers, Gemini only; one tool type per request).
+     */
+    fun buildStream(
+        provider: AiProvider, apiKey: String, model: String, system: String, turns: List<AiTurn>, tools: Boolean = false,
+        image: ByteArray? = null, search: Boolean = false,
+    ): AiHttpRequest {
+        val gemini = provider == AiProvider.GEMINI
+        val base = build(provider, apiKey, model, system, turns, image, tools && gemini && !search)
         val m = cleanModel(model, provider)
         val headers = base.headers + ("Accept" to "text/event-stream")
         return when (provider) {
-            AiProvider.GEMINI -> base.copy(url = GEMINI_BASE + m + ":streamGenerateContent?alt=sse", headers = headers)
-            AiProvider.CLAUDE -> base.copy(headers = headers, body = claudeBody(m, system, turns, null, stream = true))
+            AiProvider.GEMINI -> base.copy(url = GEMINI_BASE + m + ":streamGenerateContent?alt=sse", headers = headers,
+                body = if (search) FeatureWire.searchBody(system, turns) else base.body)
+            AiProvider.CLAUDE -> base.copy(headers = headers, body = claudeBody(m, system, turns, image, stream = true))
         }
     }
 

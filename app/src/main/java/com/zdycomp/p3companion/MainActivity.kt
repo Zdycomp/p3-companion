@@ -43,6 +43,9 @@ class MainActivity : Activity() {
         private set
     lateinit var recorder: VoiceRecorder
         private set
+    /** 4.2: the feature commands (memory, places, reminders, guides…). */
+    lateinit var features: FeatureRunner
+        private set
 
     private lateinit var content: FrameLayout
     private lateinit var shell: LinearLayout
@@ -64,7 +67,7 @@ class MainActivity : Activity() {
     @Volatile var readingKey = false
         private set
 
-    private val glassesListener = XkGlasses.Listener { updateBadges() }
+    private val glassesListener = XkGlasses.Listener { updateBadges(); main.post { if (::features.isInitialized) features.glassesChanged() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         prefs = Prefs(this)
@@ -77,13 +80,17 @@ class MainActivity : Activity() {
         glasses = XkGlasses.get(this, prefs)
         assistant = Assistant.get(this, prefs)
         recorder = VoiceRecorder.get(this, prefs)
+        features = FeatureRunner(this)
+        // 4.2 bystander privacy: faces blurred before a photo goes to the AI, unless the question is about a person.
+        assistant.photoFilter = { jpeg, q -> if (Prefs(this).blurFaces && !FacePolicy.aboutPerson(q)) FaceTools.blur(jpeg) else jpeg }
+        FeatureNotify.channels(this)
 
         setUpWindow()
 
         screens = listOf(
             ImportScreen(this), GalleryScreen(this), GlassesScreen(this), AssistantScreen(this), SettingsScreen(this),
             DiagnosticsScreen(this), LiveViewScreen(this), AboutScreen(this), SupRevoltScreen(this), ConversationScreen(this),
-            WifiScreen(this), HardwareTestsScreen(this),
+            WifiScreen(this), HardwareTestsScreen(this), FeaturesScreen(this), FullTestScreen(this),
         )
 
         overlay = FrameLayout(this).apply { setBackgroundColor(ui.s.surface) }
@@ -152,7 +159,7 @@ class MainActivity : Activity() {
     /** Home-screen shortcuts and the tile. Returns true when [intent] was one of them. */
     private fun handleAction(intent: Intent?): Boolean {
         val action = intent?.action ?: return false
-        if (action !in listOf(ACTION_PHOTO, ACTION_LIVE, ACTION_VOICE, ACTION_GLASSES, ACTION_CONVERSATION, Intent.ACTION_VOICE_COMMAND)) return false
+        if (action !in listOf(ACTION_PHOTO, ACTION_LIVE, ACTION_VOICE, ACTION_GLASSES, ACTION_CONVERSATION, Intent.ACTION_VOICE_COMMAND, ACTION_SOS, ACTION_MEETING_STOP)) return false
         setIntent(Intent(this, MainActivity::class.java))
         if (lockCover != null || AppLock.shouldLock(this, prefs)) { pendingAction = action; return true }
         runAction(action)
@@ -165,6 +172,9 @@ class MainActivity : Activity() {
         when (action) {
             ACTION_GLASSES -> show(TAB_GLASSES)
             ACTION_CONVERSATION -> showConversation()
+            // 4.2: a missed check-in's notification opens the SOS text (the owner presses Send).
+            ACTION_SOS -> { showFeatures(FeaturesScreen.SAFETY); features.openSos() }
+            ACTION_MEETING_STOP -> { showFeatures(FeaturesScreen.MEETINGS); features.run(Match("meet.stop"))?.let { r -> r.say?.let { assistant.say(it) }; r.after?.invoke() } }
             ACTION_PHOTO -> { show(TAB_GLASSES); whenConnected("take the photo") { glasses.takePhoto() } }
             ACTION_LIVE -> { show(TAB_GLASSES); whenConnected("open live view") { showLiveView() } }
             ACTION_VOICE -> {
@@ -444,6 +454,12 @@ class MainActivity : Activity() {
 
     fun showDiagnostics() = show(SCREEN_DIAGNOSTICS)
     fun showHardwareTests() = show(SCREEN_HARDWARE)
+    /** 4.2: the Features screen, scrolled to [section] when given. */
+    fun showFeatures(section: String? = null) {
+        (screens[SCREEN_FEATURES] as? FeaturesScreen)?.focus = section
+        if (current == SCREEN_FEATURES) refresh() else show(SCREEN_FEATURES)
+    }
+    fun showFullTest() = show(SCREEN_FULL_TEST)
     fun showLiveView() = show(SCREEN_LIVE)
     fun showAbout() = show(SCREEN_ABOUT)
     fun showSupRevolt() = show(SCREEN_SUPREVOLT)
@@ -541,8 +557,12 @@ class MainActivity : Activity() {
         HardwareKeys.log = { glasses.addLog(it) }
         HardwareKeys.onGesture = { onGesture(it) }
         HardwareKeys.watchVolume(this) { glasses.deviceName ?: prefs.glassesName }
-        assistant.onVoiceChatChanged = { on -> HardwareKeys.setActive(this, on || prefs.mediaKeysAlways); refresh() }
-        HardwareKeys.setActive(this, prefs.mediaKeysAlways || assistant.voiceChatOn)
+        // 4.2: the media keys are held while the glasses are connected (unless taps go to your music app, or music plays).
+        HardwareKeys.control = { Prefs(this).tapsControl }
+        HardwareKeys.glassesConnected = { glasses.state == XkGlasses.State.READY || glasses.state == XkGlasses.State.BUSY }
+        HardwareKeys.waitForDouble = GestureMap.actionFor(prefs.gestureMap, Gesture.MEDIA_DOUBLE) != HwAction.NOTHING
+        assistant.onVoiceChatChanged = { on -> HardwareKeys.refresh(this, on, prefs.mediaKeysAlways); refresh() }
+        HardwareKeys.refresh(this, assistant.voiceChatOn, prefs.mediaKeysAlways)
         // Offline voice commands, and the system speech dialog when no recognition service works.
         assistant.commands?.release()
         assistant.commands = CommandRunner(this)
@@ -560,7 +580,15 @@ class MainActivity : Activity() {
         glasses.onGlassesMic = null
         glasses.onBattery = null
         HardwareKeys.onGesture = null
-        if (!isChangingConfigurations) HardwareKeys.setActive(this, false)
+        // 4.2: with taps going to the app and the glasses kept connected in the background, the keys stay with the
+        // app; only what works without the screen runs then (a photo, a burst, the flashlight, volume).
+        if (!isChangingConfigurations) {
+            val keep = prefs.tapsControl == TapsControl.APP && prefs.keepConnectedInBackground && HardwareKeys.glassesConnected()
+            if (keep) {
+                val app = applicationContext
+                HardwareKeys.onGesture = { g -> backgroundGesture(app, g) }
+            } else HardwareKeys.setActive(this, false)
+        }
         assistant.onVoiceChatChanged = null
         // The microphone can't be used from the background, so end any voice turn.
         // (Not while the system speech dialog is open for this voice turn: it hands back the words.)
@@ -590,7 +618,10 @@ class MainActivity : Activity() {
     private val pollTouch = Runnable { classifier?.poll(SystemClock.elapsedRealtime())?.forEach { onGesture(it) } }
 
     /** Forget the classifier so changed settings or learned codes apply to the next touch. */
-    fun gesturesChanged() { classifier = null }
+    fun gesturesChanged() {
+        classifier = null
+        HardwareKeys.waitForDouble = GestureMap.actionFor(prefs.gestureMap, Gesture.MEDIA_DOUBLE) != HwAction.NOTHING
+    }
 
     private fun onGlassesTouch(node: String, data: ByteArray) {
         touchTap?.let { it(node, data); return }
@@ -604,6 +635,8 @@ class MainActivity : Activity() {
     fun onGesture(g: Gesture) {
         val action = GestureMap.actionFor(prefs.gestureMap, g)
         glasses.addLog("Gesture: ${g.label} → ${action.label}")
+        // 4.2: a guide, a page scan, an SOS countdown or the find tone take the tap first.
+        if (lockCover == null && features.onGesture(action, g)) return
         runHwAction(action)
     }
 
@@ -619,9 +652,44 @@ class MainActivity : Activity() {
             HwAction.VOLUME_UP -> snack(HardwareKeys.stepVolume(this, up = true))
             HwAction.VOLUME_DOWN -> snack(HardwareKeys.stepVolume(this, up = false))
             HwAction.FLASHLIGHT -> snack(TorchController.get(this).toggle())
-            HwAction.VOICE_MEMO -> if (recorder.recording) { recorder.stop(); snack("Memo saved.") } else withMic(forRecording = true) { recorder.start() }
+            HwAction.VOICE_MEMO -> if (recorder.recording) {
+                recorder.stop(); snack("Memo saved.")
+                if (prefs.announceRecording) assistant.say("Recording stopped.")
+            } else withMic(forRecording = true) {
+                recorder.start()
+                if (prefs.announceRecording) assistant.say("Recording started.")
+            }
+            HwAction.LOOK -> runFeature(Match("ai.look"))
+            HwAction.REMEMBER -> runFeature(Match("mem.save", mapOf("photo" to "1")))
+            HwAction.PARK -> runFeature(Match("park.save", mapOf("kind" to "parking")))
+            HwAction.BRIEFING -> runFeature(Match("brief.run"))
+            HwAction.READ_NOTIFICATIONS -> runFeature(Match("notif.read"))
+            HwAction.LOG_THIS -> runFeature(Match("log.add"))
             HwAction.NOTHING -> {}
         }
+    }
+
+    /** 4.2: a tap while the app is in the background (the glasses stay connected): only screen-free actions. */
+    private fun backgroundGesture(app: android.content.Context, g: Gesture) {
+        val p = Prefs(app)
+        val gl = XkGlasses.get(app, p)
+        val action = GestureMap.actionFor(p.gestureMap, g)
+        when (action) {
+            HwAction.TAKE_PHOTO -> if (gl.state == XkGlasses.State.READY) gl.takePhoto()
+            HwAction.BURST_PHOTO -> if (gl.state == XkGlasses.State.READY) BurstCapture.photoBurst(app, gl, progress = {}) { _, line -> gl.addLog(line) }
+            HwAction.FLASHLIGHT -> TorchController.get(app).toggle()
+            HwAction.VOLUME_UP -> HardwareKeys.stepVolume(app, up = true)
+            HwAction.VOLUME_DOWN -> HardwareKeys.stepVolume(app, up = false)
+            else -> { gl.addLog("Gesture in the background: ${g.label} → ${action.label} needs the app on screen"); return }
+        }
+        gl.addLog("Gesture in the background: ${g.label} → ${action.label}")
+    }
+
+    /** 4.2: a command from a button or a notification: spoken like a voice command's reply. */
+    fun runFeature(m: Match) {
+        val r = assistant.commands?.run(m) ?: features.run(m) ?: return
+        r.say?.let { assistant.say(it) }
+        r.after?.invoke()
     }
 
     private fun openVoice() {
@@ -1149,6 +1217,24 @@ class MainActivity : Activity() {
         withWifi(action)
     }
 
+    /** 4.2: the phone's location, when in use only (parking, where am I, memories); approximate is enough. */
+    fun withLocation(action: () -> Unit) =
+        withPermissions(
+            listOf(Manifest.permission.ACCESS_COARSE_LOCATION),
+            optional = listOf(Manifest.permission.ACCESS_FINE_LOCATION),
+            denied = "Location permission is needed for this. The app reads it only when you ask, and keeps it on the phone.",
+            action = action,
+        )
+
+    fun hasCalendarPermission(): Boolean = granted(Manifest.permission.READ_CALENDAR)
+
+    /** 4.2: today's calendar events (read only), asked for when first used. [action] gets them on the main thread. */
+    fun withCalendar(action: (List<Briefing.Event>) -> Unit) =
+        withPermissions(listOf(Manifest.permission.READ_CALENDAR), denied = "Calendar permission is needed to read your next event.") {
+            val now = System.currentTimeMillis()
+            FeatureStores.io.execute { val ev = FeatureRunner.todayEvents(this, now); main.post { action(ev) } }
+        }
+
     /** Notifications for photo and battery alerts (Android 13+); asked once, never required. */
     fun withNotifications(action: () -> Unit) =
         withPermissions(
@@ -1270,12 +1356,16 @@ class MainActivity : Activity() {
         const val SCREEN_CONVERSATION = 9
         const val SCREEN_WIFI = 10
         const val SCREEN_HARDWARE = 11
+        const val SCREEN_FEATURES = 12
+        const val SCREEN_FULL_TEST = 13
 
         const val ACTION_PHOTO = "com.zdycomp.p3companion.action.PHOTO"
         const val ACTION_LIVE = "com.zdycomp.p3companion.action.LIVE"
         const val ACTION_VOICE = "com.zdycomp.p3companion.action.VOICE"
         const val ACTION_GLASSES = "com.zdycomp.p3companion.action.GLASSES"
         const val ACTION_CONVERSATION = "com.zdycomp.p3companion.action.CONVERSATION"
+        const val ACTION_SOS = "com.zdycomp.p3companion.action.SOS"
+        const val ACTION_MEETING_STOP = "com.zdycomp.p3companion.action.MEETING_STOP"
 
         private val TAB_ICONS = intArrayOf(
             R.drawable.ic_download, R.drawable.ic_photo_library, R.drawable.ic_glasses_tab,

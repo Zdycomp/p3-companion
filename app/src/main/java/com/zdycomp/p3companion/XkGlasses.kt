@@ -1136,6 +1136,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 }
                 Xk.HEAD_CUSTOM -> {
                     if (micStreaming) micBytes("2B frames", f.payload)
+                    // 4.2 (full glasses test): every 2B frame's command id (its first payload byte) is counted; never answered.
+                    if (!micStreaming && f.payload.isNotEmpty()) customCmdCounts.merge(f.payload[0].toInt() and 0xFF, 1, Int::plus)
                     // 4.1.2: the bytes are logged on every sign-in (not only under T13) and listed for T15.
                     if (micSource != "2B frames") addLog(Xk.customFrameLine(f.payload, rawSetupLog))
                     if (!micStreaming && !previewWanted) recordHw("2B " + hex(f.payload.take(32).toByteArray()))
@@ -1168,6 +1170,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     }
 
     private fun onControl(f: Xk.Frame, node: String) {
+        // 4.2 (full glasses test): every push and reply the glasses send, by node, listen only.
+        pushTap?.let { t -> val d = f.data.copyOf(); main.post { t(node, d) } }
+        if (node in LISTEN_ONLY) recordHw("$node push" + if (f.data.isNotEmpty() && f.data.size <= 24) " " + hex(f.data) else "")
         // A reply to something we're waiting for?
         val p = pending[node]
         when (Xk.matchReply(p?.rid, f, staleNodeFor(f.requestId))) {
@@ -2871,6 +2876,36 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         "$k=" + if ((k as? String)?.contains("mac", ignoreCase = true) == true) "(hidden)" else v.toString()
     }
 
+    // ---------------- 4.2: the full glasses test (docs/PROTOCOL-RESEARCH.md §4) ----------------
+
+    /** Every control frame from the glasses (node, data), main thread, while the full test listens. */
+    @Volatile var pushTap: ((String, ByteArray) -> Unit)? = null
+    /** 2B frames seen since the app started, by command id (first payload byte). */
+    val customCmdCounts = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+
+    /** One answer to a test request: whether any came, its error, data (hex) and JSON (MAC hidden). */
+    data class TestReply(val node: String, val answered: Boolean, val error: String?, val hex: String?, val json: String?, val refused: Boolean = false) {
+        fun line(): String = if (refused) "$node: refused by the app (not on the safe list)" else FullTest.readLine(node, answered, error, hex, json)
+    }
+
+    /**
+     * Sends one request of the full glasses test, only when [SafeNodes.allowed] says so (reads from the safe
+     * list; the 2420 and 5110/5120 writes only when [optedIn]). Anything else is refused here, before the link.
+     */
+    fun testRequest(node: String, action: Int, data: ByteArray, optedIn: Boolean, timeoutMs: Long = 2_000, done: (TestReply) -> Unit) {
+        if (!SafeNodes.allowed(node, action, optedIn)) { addLog("Full test: $node action $action refused (not on the safe list)"); main.post { done(TestReply(node, false, null, null, null, refused = true)) }; return }
+        if (state != State.READY && state != State.BUSY) { main.post { done(TestReply(node, false, "not connected", null, null)) }; return }
+        io.execute {
+            val f = runCatching { request(node, action, data, timeoutMs) }.getOrNull()
+            val r = if (f == null) TestReply(node, false, null, null, null) else TestReply(
+                node, true, f.errCode?.takeIf { it != 0 }?.let { Xk.errorText(it) }, hex(f.data.take(48).toByteArray()),
+                Xk.jsonObject(f)?.let { redactMac(it) },
+            )
+            addLog("Full test: " + r.line())
+            main.post { done(r) }
+        }
+    }
+
     /** 4.1: the glasses' own prompt language (2410 list, 2420 current), read only. */
     fun readPromptLanguage(done: (List<String>?, String?) -> Unit) {
         if (state != State.READY) { main.post { done(null, null) }; return }
@@ -3024,6 +3059,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         /** Mic audio this soon after the app stopped the stream is its tail, not a new stream. */
         const val APP_STOP_QUIET_MS = 6_000L
         private val PUSH_NODES = setOf("5710", "5711", "57A0", "5750", "5790")
+        /** 4.2: pushes the research lists as never seen here (music control, find phone): logged as hardware events. */
+        private val LISTEN_ONLY = setOf("5410", "5210", "5220")
         private const val PROBE_LISTEN_MS = 5_000L
         /** 3.8 full-size probe: reply timeout, extra listening, stray-media cap (time and bytes). */
         private const val PROBE_REPLY_MS = 3_000L

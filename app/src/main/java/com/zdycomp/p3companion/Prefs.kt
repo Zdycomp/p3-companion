@@ -756,6 +756,113 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     // ---------- backup and reset ----------
 
     /** Every saved value, for [SettingsBackup.export] (which keeps only the whitelisted keys). */
+    // ---------------- 4.2 features ----------------
+
+    /** Who the glasses' taps (as media keys) go to. */
+    var tapsControl: TapsControl
+        get() = enumOr(sp.getString("taps_control", null), TapsControl.APP)
+        set(v) = sp.edit().putString("taps_control", v.name).apply()
+
+    /** Questions about current facts get Google Search grounding (Gemini). */
+    var webAnswers: Boolean
+        get() = sp.getBoolean("web_answers", true)
+        set(v) = sp.edit().putBoolean("web_answers", v).apply()
+
+    /** "What am I looking at" gives the detailed, clock-direction description. */
+    var detailedDescriptions: Boolean
+        get() = sp.getBoolean("detailed_desc", false)
+        set(v) = sp.edit().putBoolean("detailed_desc", v).apply()
+
+    /** Faces are blurred before a photo goes to the AI, unless the question is about a person. */
+    var blurFaces: Boolean
+        get() = sp.getBoolean("blur_faces", false)
+        set(v) = sp.edit().putBoolean("blur_faces", v).apply()
+
+    /** "Recording started" / "Recording stopped" spoken for memos, video and meetings. */
+    var announceRecording: Boolean
+        get() = sp.getBoolean("announce_rec", true)
+        set(v) = sp.edit().putBoolean("announce_rec", v).apply()
+
+    var notifReader: Boolean
+        get() = sp.getBoolean("notif_reader", false)
+        set(v) = sp.edit().putBoolean("notif_reader", v).apply()
+
+    /** Package names of the apps whose notifications are read aloud. */
+    var notifVipApps: Set<String>
+        get() = sp.getString("notif_vip_apps", null)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+        set(v) = sp.edit().putString("notif_vip_apps", v.sorted().joinToString(",")).apply()
+
+    /** Names; when set, only notifications from these people (in the chosen apps) are read. */
+    var notifVipPeople: String
+        get() = sp.getString("notif_vip_people", "") ?: ""
+        set(v) = sp.edit().putString("notif_vip_people", v.take(500)).apply()
+
+    var notifPaused: Boolean
+        get() = sp.getBoolean("notif_paused", false)
+        set(v) = sp.edit().putBoolean("notif_paused", v).apply()
+
+    /** Quiet hours, minutes of the day; equal = none. */
+    var notifQuietStart: Int
+        get() = sp.getInt("notif_quiet_start", 22 * 60).coerceIn(0, 1439)
+        set(v) = sp.edit().putInt("notif_quiet_start", v.coerceIn(0, 1439)).apply()
+    var notifQuietEnd: Int
+        get() = sp.getInt("notif_quiet_end", 7 * 60).coerceIn(0, 1439)
+        set(v) = sp.edit().putInt("notif_quiet_end", v.coerceIn(0, 1439)).apply()
+
+    /** Apps seen posting notifications, for the VIP picker: "pkg=Label|pkg=Label" (on this phone only). */
+    var notifSeenApps: Map<String, String>
+        get() = sp.getString("notif_seen_apps", null)?.split('|')?.mapNotNull { p ->
+            val k = p.substringBefore('='); val v = p.substringAfter('=', "")
+            if (k.isEmpty()) null else k to v.ifEmpty { k }
+        }?.toMap() ?: emptyMap()
+        set(v) = sp.edit().putString("notif_seen_apps", v.entries.take(60).joinToString("|") { "${it.key}=${it.value.replace('|', ' ').replace('=', ' ')}" }).apply()
+
+    var briefWeather: Boolean
+        get() = sp.getBoolean("brief_weather", false)
+        set(v) = sp.edit().putBoolean("brief_weather", v).apply()
+    var briefCalendar: Boolean
+        get() = sp.getBoolean("brief_calendar", true)
+        set(v) = sp.edit().putBoolean("brief_calendar", v).apply()
+    var briefBattery: Boolean
+        get() = sp.getBoolean("brief_battery", true)
+        set(v) = sp.edit().putBoolean("brief_battery", v).apply()
+    var briefMessages: Boolean
+        get() = sp.getBoolean("brief_vip", true)
+        set(v) = sp.edit().putBoolean("brief_vip", v).apply()
+    var briefReminders: Boolean
+        get() = sp.getBoolean("brief_reminders", true)
+        set(v) = sp.edit().putBoolean("brief_reminders", v).apply()
+
+    /** SOS phone numbers, comma-separated (this phone only, never in a backup). */
+    var sosContacts: String
+        get() = sp.getString("sos_contacts", "") ?: ""
+        set(v) = sp.edit().putString("sos_contacts", v.take(300)).apply()
+
+    /** The inspection log new items go to. */
+    var currentLog: String
+        get() = sp.getString("current_log", null) ?: "General"
+        set(v) = sp.edit().putString("current_log", InspectionReport.cleanName(v)).apply()
+
+    /** The open step-by-step guide (TaskGuide JSON), so it survives the app closing. */
+    var guideJson: String?
+        get() = sp.getString("guide_json", null)
+        set(v) = sp.edit().putString("guide_json", v).apply()
+
+    /** "I parked here" also takes a glasses photo. */
+    var parkingPhoto: Boolean
+        get() = sp.getBoolean("parking_photo", true)
+        set(v) = sp.edit().putBoolean("parking_photo", v).apply()
+
+    /** Labels and document pages use a burst photo (sharper, slower). */
+    var readingBurst: Boolean
+        get() = sp.getBoolean("reading_burst", false)
+        set(v) = sp.edit().putBoolean("reading_burst", v).apply()
+
+    /** Feet and miles instead of metres. */
+    var imperialUnits: Boolean
+        get() = sp.getBoolean("imperial_units", java.util.Locale.getDefault().country in setOf("US", "LR", "MM"))
+        set(v) = sp.edit().putBoolean("imperial_units", v).apply()
+
     fun snapshot(): Map<String, Any?> = sp.all.toMap()
 
     /**
@@ -799,7 +906,7 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
             k == "user_key" || k.startsWith("ai_key_") || k == "sr_token" || k == "sr_url" || k == "sr_http_ok" || k == "drive_uri" || k == "drive_label" ||
                 k == "ble_addr" || k == "ble_name" || k == "link_method" || k == "preview_action" ||
                 k == "live_path" || k.startsWith("live_probe_") || k.startsWith("live_quality_") || k.startsWith("live_ack") || k.startsWith("recognizer_") ||
-                k.startsWith("asked_") || k == "last_import" || k.startsWith("photo_size_") || k.startsWith("fullres_") || k == "last_seen_version" || k == "user_stopped"
+                k.startsWith("asked_") || k == "last_import" || k == "sos_contacts" || k == "notif_vip_people" || k == "notif_vip_apps" || k.startsWith("photo_size_") || k.startsWith("fullres_") || k == "last_seen_version" || k == "user_stopped"
         }
         val e = sp.edit().clear()
         for ((k, v) in keep) when (v) {
