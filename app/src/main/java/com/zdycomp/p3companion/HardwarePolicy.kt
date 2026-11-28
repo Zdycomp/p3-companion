@@ -127,6 +127,7 @@ enum class HwAction(val label: String) {
     BRIEFING("Daily briefing"),
     READ_NOTIFICATIONS("Read my notifications"),
     LOG_THIS("Log this (inspection photo)"),
+    SAVE_CLIP("Save the last 30 seconds (live view)"),
     NOTHING("Nothing"),
 }
 

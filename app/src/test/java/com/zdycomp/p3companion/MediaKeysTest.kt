@@ -114,3 +114,41 @@ class MediaKeysTest {
         assertEquals(TapsControl.MUSIC, p.tapsControl)
     }
 }
+
+/** 4.2 "Save that" (#13): the ring keeps the last window from a picture the decoder can start on. */
+class VideoClipRingTest {
+    private data class U(val ms: Long, val entry: Boolean)
+
+    private fun ring(sec: Long = 30) = VideoClipRing<U>(sec * 1000, { it.ms * 1_000_000 }, { it.entry })
+
+    @Test fun keepsTheWindowFromAnEntry() {
+        val r = ring(30)
+        // 30 fps for 70 s, a key picture every 2 s.
+        for (i in 0 until 70 * 30) r.add(U(i * 1000L / 30, i % 60 == 0))
+        val s = r.snapshot()
+        assertTrue(s.first().entry)
+        val span = s.last().ms - s.first().ms
+        assertTrue("span $span", span in 30_000..32_000)
+        assertTrue(r.seconds() in 30..31)
+        assertEquals("Saved the last 30 seconds.", VideoClipRing.spoken(30))
+        assertEquals("Saved the last 1 minute.", VideoClipRing.spoken(60))
+    }
+
+    @Test fun nothingBeforeTheFirstEntryAndAMaximum() {
+        val r = ring(30)
+        r.add(U(0, false)); r.add(U(33, false))
+        assertTrue(r.snapshot().isEmpty())
+        assertEquals(0, r.seconds())
+        r.add(U(66, true)); r.add(U(99, false))
+        assertEquals(listOf(U(66, true), U(99, false)), r.snapshot())
+        // Rare entries: the last one before the window start is kept, so the clip still starts on one.
+        val rare = ring(5)
+        for (i in 0 until 600) rare.add(U(i * 33L, i == 0 || i == 400))
+        assertEquals(400 * 33L, rare.snapshot().first().ms)
+        val capped = VideoClipRing<U>(1_000_000, { it.ms * 1_000_000 }, { it.entry }, maxItems = 10)
+        for (i in 0 until 50) capped.add(U(i.toLong(), true))
+        assertEquals(10, capped.size)
+        r.clear()
+        assertEquals(0, r.size)
+    }
+}

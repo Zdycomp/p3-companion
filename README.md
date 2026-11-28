@@ -20,7 +20,7 @@ which talks only to the AI service you choose, with your own key.
 - **Taps as media keys:** once to talk, twice for a photo, hold for "what am I looking at"; Settings chooses whether the
   glasses' taps go to P3 Companion or your music app.
 - **Features screen** (Assistant tab › Features): remember this and ask my memory, where did I park, spoken reminders,
-  look with me, a VIP notification reader (read only), a meeting recorder with summary, step-by-step guides, find it in
+  look with me, "clip that" (the last 30 s of live view), a VIP notification reader (read only), a meeting recorder with summary, step-by-step guides, find it in
   view, label, money and colour, a multi-page document reader, a daily briefing with your calendar, live web answers,
   sound alerts, an inspection log, find my glasses, SOS and check-in, where am I, and a translation reply helper. Each
   works by voice, in your own words through Gemini, and with a button. Everything stays on the phone unless it goes to

@@ -673,6 +673,7 @@ class MainActivity : Activity() {
             HwAction.BRIEFING -> runFeature(Match("brief.run"))
             HwAction.READ_NOTIFICATIONS -> runFeature(Match("notif.read"))
             HwAction.LOG_THIS -> runFeature(Match("log.add"))
+            HwAction.SAVE_CLIP -> runFeature(Match("clip.save"))
             HwAction.NOTHING -> {}
         }
     }

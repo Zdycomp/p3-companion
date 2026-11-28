@@ -45,6 +45,7 @@ object FeatureFns {
                 "hour" to int(0, 23), "minute" to int(0, 59),
                 "tomorrow" to bool(),
             ), listOf("action"))),
+        fn("save_clip", "Save the last 30 seconds of the live view as a video in the gallery (live view must be open).", obj(linkedMapOf())),
         fn("look_with_me", "Start or stop a 'look with me' session: each voice question then carries the newest live picture from the glasses.",
             obj(linkedMapOf("on" to bool()), listOf("on"))),
         fn("notifications", "The phone's notifications from the user's VIP apps and people (read only; never reply). read = read the new ones, who = who messaged, pause or resume reading them aloud.",
@@ -144,6 +145,7 @@ object FeatureFns {
             "cancel_last" -> one("rem.cancel")
             else -> null
         }
+        "save_clip" -> one("clip.save")
         "look_with_me" -> b(c, "on")?.let { one(if (it) "look.start" else "look.stop") }
         "notifications" -> when (s(c, "action")) {
             "read" -> one("notif.read"); "who" -> one("notif.who"); "pause" -> one("notif.pause"); "resume" -> one("notif.resume")

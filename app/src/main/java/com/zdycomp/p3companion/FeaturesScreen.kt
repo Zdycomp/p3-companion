@@ -120,6 +120,12 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
             addView(ui.buttonRow(btn("What's coming up") { run(Match("rem.upcoming")) }))
         }
 
+        // ---- Save that (#13) ----
+        card(col, CLIP, "Save that (the last 30 seconds)", R.drawable.ic_videocam, "\"clip that\", \"save the last 30 seconds\" (with live view open)", anchors).apply {
+            addView(ui.switchRow("Keep the last 30 seconds", "While live view runs, its video is kept in the phone's memory (about 1.5 MB) so you can save it after the fact", p.clipRing) { p.clipRing = it })
+            addView(ui.buttonRow(btn("Save the last 30 seconds", R.drawable.ic_save) { run(Match("clip.save")) }))
+        }
+
         // ---- Look with me (#4) ----
         card(col, LOOK, "Look with me", R.drawable.ic_videocam,
             "\"look with me\", then ask anything about what you see; \"stop looking\". Ends by itself after 2 minutes without a question.", anchors).apply {
@@ -322,6 +328,7 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
         const val PLACES = "places"
         const val REMINDERS = "reminders"
         const val LOOK = "look"
+        const val CLIP = "clip"
         const val NOTIFICATIONS = "notifications"
         const val MEETINGS = "meetings"
         const val GUIDE = "guide"

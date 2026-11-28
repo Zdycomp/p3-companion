@@ -292,6 +292,12 @@ object VoiceCommands {
         Rule("sos.start", P2, r("sos", "(?:send|start) (?:an |the )?sos", "emergency", "i need help", "send (?:an )?emergency (?:text|message)"),
             "SOS", "Safety"),
 
+        // "Save that" clip (#13): the last 30 s of live view ("save that" alone stays the snapshot in live view).
+        Rule("clip.save", P2, r(
+            "clip (?:that|it|this)", "save (?:a |the |that )?(?:video )?clip", "save the last (?:30 seconds|half minute|minute)(?: of (?:the )?video)?",
+            "(?:make|take) a clip(?: of that)?",
+        ), "clip that", "Camera"),
+
         // Look with me (#4)
         Rule("look.start", P2, r(
             "(?:start )?look(?:ing)? with me", "see what i see", "watch with me", "(?:start|turn on) look with me", "look with me on",

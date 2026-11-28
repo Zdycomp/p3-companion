@@ -175,10 +175,10 @@ In `Mode.TRANSLATE` only a stop word is a command, so "scan this" said while tra
 
 **Count: 47 new commands, plus `sys.help`, which makes 48.** That clears the owner's minimum of 34 by 14.
 
-### 2.11 4.2 features (59 new rules, 114 in all; docs/FEATURE-RESEARCH.md §b)
+### 2.11 4.2 features (60 new rules, 115 in all; docs/FEATURE-RESEARCH.md §b)
 
 Added in 4.2 (`VoiceCommands.featureEarly` / `featureLate`, run by `FeatureRunner`). Every one is also a Gemini function
-in a second tool (`FeatureFns`, 17 functions next to the 15 of SIMPLE-COMMANDS §2.2), so it can be asked in plain words,
+in a second tool (`FeatureFns`, 18 functions next to the 15 of SIMPLE-COMMANDS §2.2), so it can be asked in plain words,
 and every one has a button on the **Features** screen (Assistant tab › Features, Settings › Features, or "open features").
 Results are spoken through the glasses and shown in the chat. "Net" = needs the AI key.
 
@@ -200,6 +200,7 @@ Results are spoken through the glasses and shown in the chat. "Net" = needs the 
 | `checkin.set` | "check on me in 30 minutes" | "Are you OK?" then, 2 minutes unanswered, a notification that opens the SOS text | no | no |
 | `checkin.ok` | "I'm OK", "I'm fine" | Answers the check-in | no | no |
 | `sos.start` | "SOS", "send an SOS", "emergency" | 5-second countdown (tap or "stop" cancels), then the messages app opens with a text and a map link; **you press Send** | no | countdown |
+| `clip.save` | "clip that", "save a clip", "save the last 30 seconds" (live view open) | Writes the last 30 s of live video to an MP4 in the album ("save that" alone stays the live snapshot) | no | no |
 | `look.start` / `look.stop` | "look with me" / "stop looking" | Live view plus voice chat; each question carries the newest live picture; ends after 2 idle minutes | yes | no |
 | `notif.read` / `notif.who` | "read my notifications" / "who messaged me" | VIP messages waiting (read only; never replies) | no | no |
 | `notif.pause` / `notif.resume` | "pause notifications" / "resume notifications" | | no | no |

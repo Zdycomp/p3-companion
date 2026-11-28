@@ -5,7 +5,7 @@
 Goal: the owner's ask, *"find every possible use for the glasses, add as many useful features to the app … don't stop
 until all options are tried and tested."* Built from docs/FEATURE-RESEARCH.md §b (ranked top 25) and
 docs/PROTOCOL-RESEARCH.md (§4 safe tests, §5 the A2DP/AVRCP tap finding). Framework only, no libraries. All 423 earlier
-tests pass unchanged; 53 new tests (476 in all).
+tests pass unchanged; 55 new tests (478 in all).
 
 **Taps as media keys** (`MediaKeys.kt`, `HardwareKeys`)
 - A `MediaSession` is held whenever the glasses are connected (and kept with the app in the background when the link
@@ -52,10 +52,15 @@ tests pass unchanged; 53 new tests (476 in all).
 21. Translation reply helper: two short replies with pronunciation; "say the first one" speaks it.
 22. Bystander privacy: blur faces before a photo goes to the AI (unless the question is about a person), announce
     recording for memos, video and meetings.
-- Skipped: "Save that" clip (#13, needs an H.264 ring and `MediaMuxer` inside the live pipeline), live captions on the
-  phone (#14) and the walk/run coach (#19, needs location in the background). See docs/FEATURE-RESEARCH.md.
-- Voice: 59 new rules (`VoiceCommands.featureEarly/featureLate`, docs/VOICE-COMMANDS.md §2.11); state words for meetings,
-  guides and page scans; long notes and reminders still match. Gemini: 17 functions in a second tool (`FeatureFns`), so
+23. "Save that" clip (#13): while live view runs, the last 30 s of its H.264 are kept in memory (`VideoClipRing`, always
+    from a key picture, about 1.5 MB); "clip that" or "save the last 30 seconds" writes them to an MP4 in the album
+    through the existing `PreviewRecorder`, adding the stream's SPS/PPS when the first unit lacks them. "Save that" alone
+    stays the live snapshot. Switch: Features › Save that › Keep the last 30 seconds (on by default). Tap action
+    "Save the last 30 seconds (live view)". Live view must be open (the glasses send video only then).
+- Skipped: live captions on the phone (#14) and the walk/run coach (#19, needs location in the background). See
+  docs/FEATURE-RESEARCH.md.
+- Voice: 60 new rules (`VoiceCommands.featureEarly/featureLate`, docs/VOICE-COMMANDS.md §2.11); state words for meetings,
+  guides and page scans; long notes and reminders still match. Gemini: 18 functions in a second tool (`FeatureFns`), so
   the 15 of SIMPLE-COMMANDS stay one list; deleting all memories, recording a meeting and SOS are never offered to the model.
 - Permissions (all asked when first used): `ACCESS_COARSE/FINE_LOCATION` (already declared; when in use only, no
   background location), `READ_CALENDAR`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`, Notification access (Android's

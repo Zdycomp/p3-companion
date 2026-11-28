@@ -858,6 +858,11 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getBoolean("reading_burst", false)
         set(v) = sp.edit().putBoolean("reading_burst", v).apply()
 
+    /** "Save that": live view keeps its last 30 seconds of video in memory. */
+    var clipRing: Boolean
+        get() = sp.getBoolean("clip_ring", true)
+        set(v) = sp.edit().putBoolean("clip_ring", v).apply()
+
     /** Feet and miles instead of metres. */
     var imperialUnits: Boolean
         get() = sp.getBoolean("imperial_units", java.util.Locale.getDefault().country in setOf("US", "LR", "MM"))

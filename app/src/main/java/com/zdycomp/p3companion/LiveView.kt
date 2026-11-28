@@ -80,6 +80,10 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
     /** 3.6: the current recording has the phone's mic. */
     @Volatile var recordingAudio = false; private set
     var onSize: ((Pair<Int, Int>) -> Unit)? = null
+    /** 4.2 "Save that": the last 30 s of access units (null = off). */
+    @Volatile var clipRing: VideoClipRing<VideoAu>? = null
+    @Volatile private var lastSps: ByteArray? = null
+    @Volatile private var lastPps: ByteArray? = null
 
     private var codec: MediaCodec? = null
     private var surface: Surface? = null
@@ -99,6 +103,9 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
         received++
         receivedBytes += au.annexB.size
         lastAuAt = SystemClock.elapsedRealtime()
+        au.sps?.let { lastSps = it }
+        au.pps?.let { lastPps = it }
+        clipRing?.add(au)
         if (queued.get() >= MAX_QUEUE) { dropped++; needKey = true } // about 0.3 s behind: skip to the next key frame
         else {
             queued.incrementAndGet()
@@ -251,6 +258,27 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
     }
 
     fun stopRecording(reason: String? = null) = mux.post { finishRecording(reason) }
+
+    /**
+     * 4.2 "Save that": writes the ring (the last 30 s) to an MP4 in Movies › album. The first unit gets the
+     * stream's SPS and PPS when it doesn't carry them. [onDone] on the main thread with the video and its seconds.
+     */
+    fun saveClip(onDone: (Uri?, Int) -> Unit) {
+        val ring = clipRing ?: run { Handler(Looper.getMainLooper()).post { onDone(null, 0) }; return }
+        val units = ring.snapshot()
+        val secs = ring.seconds()
+        val sps = lastSps; val pps = lastPps
+        if (units.isEmpty() || sps == null || pps == null) { Handler(Looper.getMainLooper()).post { onDone(null, 0) }; return }
+        mux.post {
+            var done = false
+            val rec = PreviewRecorder(ctx, album, null) { uri, _ -> if (!done) { done = true; Handler(Looper.getMainLooper()).post { onDone(uri, secs) } } }
+            val first = units.first()
+            val head = if (first.sps == null || first.pps == null) VideoAu(VideoAu.START + sps + VideoAu.START + pps + first.annexB, first.arrivalNs) else first
+            rec.write(head)
+            units.drop(1).forEach { rec.write(it) }
+            rec.finish(null)
+        }
+    }
 
     private fun finishRecording(reason: String?) {
         mic?.stop()
@@ -794,6 +822,8 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         ).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = ui.dp(16) })
 
         val p = VideoPipeline(a.applicationContext, a.prefs.albumName)
+        // 4.2 "Save that": keep the last 30 s while live view runs (Settings › Capture).
+        if (a.prefs.clipRing) p.clipRing = VideoClipRing(VideoClipRing.DEFAULT_SECONDS * 1000L, { it.arrivalNs }, { it.entry })
         pipeline = p
         p.onSize = { size -> layoutFrame(size); applyTransform() }
         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -1546,6 +1576,16 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         if (rotation == 0) return raw
         val m = Matrix().apply { postRotate(rotation.toFloat()) }
         return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).also { if (it !== raw) raw.recycle() }
+    }
+
+    /** 4.2 "Save that": the last 30 seconds of live video to the album; [done] gets the spoken result. */
+    internal fun saveClip(done: (String) -> Unit) {
+        val p = pipeline ?: run { done("Open live view first."); return }
+        if (p.clipRing == null) { done("Turn on \"Keep the last 30 seconds\" on the Features screen, then reopen live view."); return }
+        p.saveClip { uri, secs ->
+            if (uri != null) a.refreshGalleryIfShown()
+            done(if (uri != null) VideoClipRing.spoken(secs) else "Live view hasn't sent enough video to save yet.")
+        }
     }
 
     /** 4.2 look with me: the newest live picture as JPEG for the AI, or null. */

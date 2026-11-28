@@ -140,6 +140,11 @@ class FeatureRunner(private val a: MainActivity) {
         }
         "sos.start" -> sos()
 
+        // ---- "save that" clip (#13) ----
+        "clip.save" -> a.liveView()?.takeIf { a.currentScreen == MainActivity.SCREEN_LIVE }?.let { lv ->
+            reply(null, after = { lv.saveClip { line -> say(line) } })
+        } ?: reply("Open live view first; it keeps the last 30 seconds.")
+
         // ---- look with me (#4) ----
         "look.start" -> startLook()
         "look.stop" -> if (lookOn) { stopLook(null); reply("Stopped looking.") } else reply("Look with me isn't on.")

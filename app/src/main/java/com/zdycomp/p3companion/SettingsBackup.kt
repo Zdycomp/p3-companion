@@ -50,7 +50,7 @@ object SettingsBackup {
         "taps_control" to Kind.STRING, "web_answers" to Kind.BOOL, "detailed_desc" to Kind.BOOL, "blur_faces" to Kind.BOOL,
         "announce_rec" to Kind.BOOL, "notif_reader" to Kind.BOOL, "notif_quiet_start" to Kind.INT, "notif_quiet_end" to Kind.INT,
         "brief_weather" to Kind.BOOL, "brief_calendar" to Kind.BOOL, "brief_battery" to Kind.BOOL, "brief_vip" to Kind.BOOL,
-        "brief_reminders" to Kind.BOOL, "parking_photo" to Kind.BOOL, "reading_burst" to Kind.BOOL, "imperial_units" to Kind.BOOL,
+        "brief_reminders" to Kind.BOOL, "parking_photo" to Kind.BOOL, "reading_burst" to Kind.BOOL, "imperial_units" to Kind.BOOL, "clip_ring" to Kind.BOOL,
         // 4.1.2 (the remembered open data stays with these glasses)
         "live_detail_first" to Kind.BOOL,
         // SupRevolt (never the token or the server address)

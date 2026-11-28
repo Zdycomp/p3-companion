@@ -48,6 +48,9 @@ class FeatureCommandsTest {
         Row("I'm OK", "checkin.ok"),
         Row("SOS", "sos.start"),
         // Seeing
+        Row("clip that", "clip.save"),
+        Row("save the last thirty seconds", "clip.save"),
+        Row("save that", "glasses.live_snapshot", state = CommandState(liveViewOpen = true)),
         Row("look with me", "look.start"),
         Row("stop looking", "look.stop"),
         Row("find the door", "ai.find", mapOf("thing" to "the door".removePrefix("the "))),
@@ -154,13 +157,13 @@ class FeatureCommandsTest {
     }
 
     @Test fun featureFunctionsAreASecondToolAndEachGivesKnownCommands() {
-        assertEquals(17, FeatureFns.FUNCTIONS.size)
+        assertEquals(18, FeatureFns.FUNCTIONS.size)
         assertEquals(FeatureFns.names.size, FeatureFns.names.toSet().size)
         assertTrue(FeatureFns.names.none { it in FnCalls.names })
         val body = Json.parse(AiWire.geminiBody(FnCalls.toolsPrompt("English"), listOf(AiTurn(true, "hi")), null, tools = true)) as Map<*, *>
         val tools = body["tools"] as List<*>
         assertEquals(2, tools.size)
-        assertEquals(17, ((tools[1] as Map<*, *>)["functionDeclarations"] as List<*>).size)
+        assertEquals(18, ((tools[1] as Map<*, *>)["functionDeclarations"] as List<*>).size)
         val minimal = mapOf(
             "memory" to mapOf("action" to "recall", "question" to "room number"), "parking" to mapOf("action" to "find"),
             "reminder" to mapOf("action" to "set", "text" to "oven", "in_minutes" to 20), "look_with_me" to mapOf("on" to true),
@@ -168,7 +171,7 @@ class FeatureCommandsTest {
             "find_in_view" to mapOf("thing" to "door"), "read_label" to emptyMap(), "document" to mapOf("action" to "ask", "question" to "who signed"),
             "briefing" to mapOf("part" to "all"), "sound_alerts" to mapOf("on" to false), "inspection_log" to mapOf("action" to "add", "note" to "crack"),
             "find_glasses" to emptyMap(), "location" to mapOf("action" to "navigate", "place" to "the library"), "identify" to mapOf("what" to "money"),
-            "reply_helper" to mapOf("action" to "say", "choice" to 2),
+            "reply_helper" to mapOf("action" to "say", "choice" to 2), "save_clip" to emptyMap(),
         )
         assertEquals(FeatureFns.names.toSet(), minimal.keys)
         minimal.forEach { (n, args) ->

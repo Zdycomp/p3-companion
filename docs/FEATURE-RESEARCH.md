@@ -227,8 +227,8 @@ timers and alarms, self-timer, burst super-resolution, SupRevolt scans, Wi-Fi to
 
 ## (b) Top 25 our hardware fully supports and the app doesn't do yet
 
-**Status (4.2.0):** built: 1-12, 15-18, 20-25 (17 without the left-behind alert, which needs background location; 11 with the weather through Gemini with Google
-Search). Not built yet: 13 "Save that" clip (needs an H.264 ring and MediaMuxer inside the live pipeline), 14 live
+**Status (4.2.0):** built: 1-13, 15-18, 20-25 (17 without the left-behind alert, which needs background location; 11 with the weather through Gemini with Google
+Search). 13 keeps the last 30 s only while live view is open. Not built yet: 14 live
 captions on the phone, 19 walk/run coach (needs location in the background). See CHANGELOG 4.2.0.
 
 Ranked by value to a phone-only owner, then by effort. "Taps" means a mapping in Settings › Glasses buttons; every
