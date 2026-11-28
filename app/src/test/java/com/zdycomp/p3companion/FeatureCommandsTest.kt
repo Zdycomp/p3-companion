@@ -156,14 +156,21 @@ class FeatureCommandsTest {
         assertEquals(null, VoiceCommands.match("remind me at 25 to do it")?.takeIf { it.id == "rem.set" })
     }
 
-    @Test fun featureFunctionsAreASecondToolAndEachGivesKnownCommands() {
+    @Test fun featureFunctionsShareTheOneToolAndEachGivesKnownCommands() {
         assertEquals(18, FeatureFns.FUNCTIONS.size)
         assertEquals(FeatureFns.names.size, FeatureFns.names.toSet().size)
         assertTrue(FeatureFns.names.none { it in FnCalls.names })
         val body = Json.parse(AiWire.geminiBody(FnCalls.toolsPrompt("English"), listOf(AiTurn(true, "hi")), null, tools = true)) as Map<*, *>
         val tools = body["tools"] as List<*>
-        assertEquals(2, tools.size)
-        assertEquals(18, ((tools[1] as Map<*, *>)["functionDeclarations"] as List<*>).size)
+        assertEquals(1, tools.size)
+        val decls = ((tools[0] as Map<*, *>)["functionDeclarations"] as List<*>).map { (it as Map<*, *>)["name"] as String }
+        assertEquals(15 + 18, decls.size)
+        assertEquals(decls.size, decls.toSet().size)
+        assertEquals(FnCalls.names + FeatureFns.names, decls)
+        assertEquals(decls, AiWire.GEMINI_FUNCTIONS.map { it["name"] })
+        // The streamed request carries the same single tool.
+        val stream = Json.parse(AiWire.buildStream(AiProvider.GEMINI, "AIzaKEY12345", "gemini-3.5-flash", "S", listOf(AiTurn(true, "hi")), tools = true).body) as Map<*, *>
+        assertEquals(1, (stream["tools"] as List<*>).size)
         val minimal = mapOf(
             "memory" to mapOf("action" to "recall", "question" to "room number"), "parking" to mapOf("action" to "find"),
             "reminder" to mapOf("action" to "set", "text" to "oven", "in_minutes" to 20), "look_with_me" to mapOf("on" to true),

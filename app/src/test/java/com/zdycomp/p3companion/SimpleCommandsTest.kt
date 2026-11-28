@@ -177,8 +177,12 @@ class SimpleCommandsTest {
     @Test fun theVoiceChatRequestCarriesTheToolsOnlyWhenAsked() {
         val turns = listOf(AiTurn(true, "I need some light"))
         val withTools = Json.parse(AiWire.geminiBody(FnCalls.toolsPrompt("English"), turns, null, tools = true)) as Map<*, *>
+        assertEquals(1, (withTools["tools"] as List<*>).size)
         val tools = (withTools["tools"] as List<*>)[0] as Map<*, *>
-        assertEquals(15, (tools["functionDeclarations"] as List<*>).size)
+        val decls = tools["functionDeclarations"] as List<*>
+        // 4.2: the 15 simple commands come first, unchanged, then the feature functions in the same tool.
+        assertEquals(15, FnCalls.FUNCTIONS.size)
+        assertEquals(FnCalls.names, decls.take(15).map { (it as Map<*, *>)["name"] })
         assertEquals("AUTO", ((withTools["toolConfig"] as Map<*, *>)["functionCallingConfig"] as Map<*, *>)["mode"])
         val plain = Json.parse(AiWire.geminiBody("S", turns, null)) as Map<*, *>
         assertFalse(plain.containsKey("tools"))

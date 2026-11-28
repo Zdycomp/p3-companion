@@ -224,7 +224,7 @@ object FnCalls {
             "help" -> listOf(Match("sys.help"))
             else -> null
         }
-        // 4.2: the feature functions (FeatureFns), sent as a second tool.
+        // 4.2: the feature functions (FeatureFns), sent in the same tool after these.
         else -> FeatureFns.toMatches(c)
     }
 

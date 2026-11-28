@@ -60,8 +60,8 @@ tests pass unchanged; 55 new tests (478 in all).
 - Skipped: live captions on the phone (#14) and the walk/run coach (#19, needs location in the background). See
   docs/FEATURE-RESEARCH.md.
 - Voice: 60 new rules (`VoiceCommands.featureEarly/featureLate`, docs/VOICE-COMMANDS.md §2.11); state words for meetings,
-  guides and page scans; long notes and reminders still match. Gemini: 18 functions in a second tool (`FeatureFns`), so
-  the 15 of SIMPLE-COMMANDS stay one list; deleting all memories, recording a meeting and SOS are never offered to the model.
+  guides and page scans; long notes and reminders still match. Gemini: 18 functions (`FeatureFns`) in the same single
+  tool, after the 15 of SIMPLE-COMMANDS (`AiWire.GEMINI_FUNCTIONS`, unique names, one `functionDeclarations` entry); deleting all memories, recording a meeting and SOS are never offered to the model.
 - Permissions (all asked when first used): `ACCESS_COARSE/FINE_LOCATION` (already declared; when in use only, no
   background location), `READ_CALENDAR`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`, Notification access (Android's
   own screen). New services: `NotificationReader`, `MeetingService`, `SoundWatchService` (microphone); `ReminderReceiver`.

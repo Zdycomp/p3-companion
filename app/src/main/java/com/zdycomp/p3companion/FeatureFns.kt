@@ -1,7 +1,7 @@
 package com.zdycomp.p3companion
 
 /*
- * 4.2: Gemini function declarations for the new features, sent as a second tool next to the 15 of
+ * 4.2: Gemini function declarations for the new features, sent in the same tool after the 15 of
  * docs/SIMPLE-COMMANDS.md §2.2 (FnCalls), and how a call becomes the same Match the offline matcher makes.
  * The model only names a function; CommandRunner and FeatureRunner do the work, with the same spoken yes
  * (deleting all memories and recording a meeting are never offered to the model: they stay spoken commands).

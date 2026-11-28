@@ -178,7 +178,7 @@ In `Mode.TRANSLATE` only a stop word is a command, so "scan this" said while tra
 ### 2.11 4.2 features (60 new rules, 115 in all; docs/FEATURE-RESEARCH.md §b)
 
 Added in 4.2 (`VoiceCommands.featureEarly` / `featureLate`, run by `FeatureRunner`). Every one is also a Gemini function
-in a second tool (`FeatureFns`, 18 functions next to the 15 of SIMPLE-COMMANDS §2.2), so it can be asked in plain words,
+in the one Gemini tool (`FeatureFns`, 18 functions after the 15 of SIMPLE-COMMANDS §2.2), so it can be asked in plain words,
 and every one has a button on the **Features** screen (Assistant tab › Features, Settings › Features, or "open features").
 Results are spoken through the glasses and shown in the chat. "Net" = needs the AI key.
 

@@ -281,6 +281,9 @@ object AiWire {
         return clean
     }
 
+    /** 4.2: every Gemini function in one declaration list, the 15 of [FnCalls] first; a repeated name keeps its first. */
+    val GEMINI_FUNCTIONS: List<Map<String, Any?>> by lazy { (FnCalls.FUNCTIONS + FeatureFns.FUNCTIONS).distinctBy { it["name"] } }
+
     fun geminiBody(system: String, turns: List<AiTurn>, imageJpeg: ByteArray?, tools: Boolean = false): String {
         val conv = normalize(turns)
         val contents = conv.mapIndexed { i, t ->
@@ -297,8 +300,9 @@ object AiWire {
         )
         // 4.0 simple commands: the app's functions, AUTO (the model calls one or answers in words, never forced).
         if (tools) {
-            // 4.2: the feature functions travel as a second tool, so the original 15 stay one declaration list.
-            body["tools"] = listOf(mapOf("functionDeclarations" to FnCalls.FUNCTIONS), mapOf("functionDeclarations" to FeatureFns.FUNCTIONS))
+            // 4.2: one tool with every declaration (the 15 simple commands first, then the feature functions);
+            // Gemini may refuse several functionDeclarations tools in one request. Names must be unique.
+            body["tools"] = listOf(mapOf("functionDeclarations" to GEMINI_FUNCTIONS))
             body["toolConfig"] = mapOf("functionCallingConfig" to mapOf("mode" to "AUTO"))
         }
         return Json.write(body)
