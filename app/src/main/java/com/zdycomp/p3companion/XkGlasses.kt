@@ -80,6 +80,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     @Volatile var firmware: String? = null; private set
     @Volatile var model: String? = null; private set
     @Volatile var photoCount: Int? = null; private set
+    /** 4.2.1: the glasses' storage from 5712, read once at sign-in (read only). */
+    @Volatile var storage: GlassesStorage.Info? = null; private set
     @Volatile var videoCount: Int? = null; private set
     @Volatile var audioCount: Int? = null; private set
     @Volatile var recording = false; private set
@@ -840,6 +842,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             try {
                 signInWith(key)
                 lastMessage = "Signed in. Everything is ready."
+                if (signedIn) runCatching { readSignInFacts() }
             } catch (e: Exception) {
                 lastError = e.message ?: "Couldn't sign in."
             } finally {
@@ -854,8 +857,25 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         if (!infoRead) {
             request("5713", Xk.ACTION_READ, ByteArray(0), 1_500)?.let { applyCounts(it) }
             infoRead = true
+            if (signedIn) readSignInFacts()
         }
         changed()
+    }
+
+    /**
+     * 4.2.1, read only, once at sign-in: the storage (5712), and the raw 1017 and 2600 values for the log (their
+     * meaning isn't known yet). Nothing is written.
+     */
+    private fun readSignInFacts() {
+        runCatching { request("5712", Xk.ACTION_READ, ByteArray(0), 1_500) }.getOrNull()?.let { f ->
+            val info = GlassesStorage.parse(Xk.jsonObject(f)) ?: GlassesStorage.parseText(f.json())
+            if (info != null) { storage = info; addLog(info.line + " (5712: ${info.freeBytes} of ${info.totalBytes} bytes)") }
+            else addLog("Glasses storage (5712): no usable answer" + (f.errCode?.takeIf { it != 0 }?.let { " (${Xk.errorText(it)})" } ?: ""))
+        }
+        for (node in SignInReads.NODES) {
+            val f = runCatching { request(node, Xk.ACTION_READ, ByteArray(0), 1_500) }.getOrNull()
+            addLog(SignInReads.line(node, f?.let { hex(it.data.take(64).toByteArray()) }, f?.errCode?.takeIf { it != 0 }?.let { Xk.errorText(it) }))
+        }
     }
 
     private fun applyInfo(f: Xk.Frame) {
@@ -1217,6 +1237,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                     (if (gap >= 0) ", $gap ms after the last" else ""))
                 recordHw("$node " + (if (data.isEmpty()) "(no data)" else hex(data.take(64).toByteArray())) + (if (gap >= 0) " +$gap ms" else ""))
                 if (probing) addLog("Touch ignored: the live view test is running")
+                // 4.2.1: the E13C-5 pushes C107 when its mic stream opens; that isn't a touch.
+                else if (node == "C107" && micStreaming && now - micStartAt < MIC_START_TOUCH_MS) addLog("Touch push C107 at the mic stream's start: not a touch, ignored")
                 else {
                     val ev = onTouchEvent
                     if (ev != null) main.post { ev(node, data) } else onTouch?.let { cb -> main.post { cb() } }
@@ -1242,7 +1264,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             "5710" -> if (f.data.isNotEmpty()) onPreviewState(f.data[0].toInt() and 0xFF)
             "5760" -> {
                 val v = f.data.firstOrNull()?.toInt()
-                addLog("Glasses voice memo state $v" + if (!micStreaming) " (not started by the app: a double press on the glasses?)" else "")
+                // 4.2.1: every 5760 state with its time, and how long after the app's mic stream started (seen at mic start on the E13C-5).
+                addLog(MemoState.line(v, System.currentTimeMillis(), if (micStreaming) SystemClock.elapsedRealtime() - micStartAt else null) +
+                    if (!micStreaming) " (not started by the app: a double press on the glasses?)" else "")
                 recordHw("5760 ${v ?: "-"}" + if (!micStreaming) " unsolicited" else "")
                 // 4.1: a 5760 = 1 the app didn't ask for is the photo button's double press (HARDWARE-MAP §2.9).
                 if (!micStreaming && v == 1) onButtonPush?.let { cb -> main.post { cb("5760", f.data.copyOf()) } }
@@ -2804,6 +2828,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         micSource = null
         micPackets = 0
         micStreaming = true
+        micStartAt = SystemClock.elapsedRealtime()
         link?.parser?.onSkipRun = { run -> micBytes("unframed bytes", run) }
         startSniff("glasses mic stream")
         io.execute {
@@ -2826,6 +2851,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     @Volatile var unaskedPhotoPushes = 0L; private set
     @Volatile private var lastUnaskedMediaAt = 0L
     @Volatile private var micStoppedAt = 0L
+    /** 4.2.1: when the app's mic stream started (elapsedRealtime), for the 5760 and C107 lines. */
+    @Volatile private var micStartAt = 0L
     private var lastUnsolicitedAt = 0L
     private val unsolicitedFramer = OpusFramer()
     /** The last unasked-for packets (about 2 s), so voice chat adopting the stream keeps its start. */
@@ -2859,6 +2886,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         micSource = MIC_1F_SOURCE
         micPackets = 0
         micStreaming = true
+        micStartAt = SystemClock.elapsedRealtime()
         val early = synchronized(unsolicitedRing) { unsolicitedRing.toList().also { unsolicitedRing.clear() } }
         micPackets += early.size
         early.forEach { runCatching { onPacket(it) } }
@@ -3058,6 +3086,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         const val MIC_HEAD = 0x1F
         /** Mic audio this soon after the app stopped the stream is its tail, not a new stream. */
         const val APP_STOP_QUIET_MS = 6_000L
+        /** 4.2.1: a C107 this soon after the app starts the mic stream is the glasses opening their mic, not a touch. */
+        const val MIC_START_TOUCH_MS = 5_000L
         private val PUSH_NODES = setOf("5710", "5711", "57A0", "5750", "5790")
         /** 4.2: pushes the research lists as never seen here (music control, find phone): logged as hardware events. */
         private val LISTEN_ONLY = setOf("5410", "5210", "5220")

@@ -31,6 +31,9 @@ class FeatureRunner(private val a: MainActivity) {
 
     private fun reply(say: String?, after: (() -> Unit)? = null) = CommandRunner.Reply(say, after)
 
+    /** 4.2.1: a Gemini feature with no key: the AI setup button, and the prompt spoken once (then a short line). */
+    private fun noKey() = reply(null, after = { a.keyNudge(voice = true) })
+
     private fun connected() = glasses.state == XkGlasses.State.READY || glasses.state == XkGlasses.State.BUSY
     private fun key(): String? = prefs.aiKey(prefs.aiProvider)
     private fun geminiKey(): String? = prefs.aiKey(AiProvider.GEMINI)
@@ -91,10 +94,10 @@ class FeatureRunner(private val a: MainActivity) {
         val was = lastState
         lastState = st
         val connectedNow = st == XkGlasses.State.READY || st == XkGlasses.State.BUSY
-        if (was == XkGlasses.State.READY && st == XkGlasses.State.IDLE && PhonePlace.allowed(a)) {
-            PhonePlace.current(a, 6_000, 50f) { loc ->
-                if (loc != null) memory.add(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", loc))
-            }
+        if (was == XkGlasses.State.READY && st == XkGlasses.State.IDLE) {
+            // 4.2.1: the time is kept even without a location, so "find my glasses" can always say when they were last connected.
+            if (PhonePlace.allowed(a)) PhonePlace.current(a, 6_000, 50f) { loc -> memory.add(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", loc)) }
+            else memory.add(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", null))
         }
         HardwareKeys.refresh(a, assistant.voiceChatOn, prefs.mediaKeysAlways)
         if (!connectedNow && lookOn && st == XkGlasses.State.IDLE) stopLook("the glasses disconnected")
@@ -378,7 +381,7 @@ class FeatureRunner(private val a: MainActivity) {
 
     private fun startLook(): CommandRunner.Reply {
         if (!connected()) return reply("Connect the glasses first.")
-        if (geminiKey() == null && key() == null) return reply("Add your AI key in AI setup first.")
+        if (geminiKey() == null && key() == null) return noKey()
         if (lookOn) return reply("Look with me is on. Just ask.")
         return reply("Look with me on. Ask about anything you see; say stop looking to end.", after = {
             lookOn = true
@@ -442,7 +445,7 @@ class FeatureRunner(private val a: MainActivity) {
     }
 
     private fun startGuide(task: String): CommandRunner.Reply {
-        val k = key() ?: return reply("Add your AI key in AI setup first.")
+        val k = key() ?: return noKey()
         if (task.isBlank()) return reply("Which task should I walk you through?")
         return reply("Getting the steps for $task.", after = {
             val (system, user) = FeatureWire.guidePrompt(task)
@@ -605,7 +608,9 @@ class FeatureRunner(private val a: MainActivity) {
     // ---------------- find my glasses ----------------
 
     private fun findGlasses(): CommandRunner.Reply {
-        if (connected()) return reply("Playing a tone through the glasses for a minute. Tap them or say stop when you find them.", after = { FindTone.start(60) })
+        // 4.2.1: the E13C-5 refuses the glasses' own find command (5110 / 5120 answer status 04), so it's never sent here:
+        // a loud repeating tone on media audio (A2DP, the glasses' speakers) does the ringing.
+        if (connected()) return reply("Playing a loud tone through the glasses for a minute. Tap them or say stop when you find them.", after = { FindTone.start(60, a) })
         val seen = memory.latest(MemoryKind.GLASSES_SEEN) ?: return reply("They aren't connected, and I don't know where they were last seen.")
         val mins = (now() - seen.at) / 60_000
         val ago = when { mins < 2 -> "just now"; mins < 90 -> "$mins minutes ago"; else -> "${mins / 60} hours ago" }
@@ -619,7 +624,7 @@ class FeatureRunner(private val a: MainActivity) {
     // ---------------- reply helper ----------------
 
     private fun suggestReplies(): CommandRunner.Reply {
-        val k = key() ?: return reply("Add your AI key in AI setup first.")
+        val k = key() ?: return noKey()
         val lines = assistant.convoEntries.takeLast(8).map { e -> "${e.from}: ${e.original}" + (e.translation?.let { " (${e.to}: $it)" } ?: "") }
         if (lines.isEmpty()) return reply("Start translating the conversation first, then ask what to say.")
         return reply("Thinking of replies.", after = {
@@ -668,7 +673,7 @@ class FeatureRunner(private val a: MainActivity) {
      * is spoken (only its first line when [shortSpoken]; the whole text is shown in the chat).
      */
     private fun photoAsk(ack: String, prompt: String, liveOk: Boolean = false, burst: Boolean = false, shortSpoken: Boolean = false): CommandRunner.Reply {
-        val k = key() ?: return reply("Add your AI key in AI setup first.")
+        val k = key() ?: return noKey()
         val frame = if (liveOk) a.liveView()?.takeIf { a.currentScreen == MainActivity.SCREEN_LIVE }?.frameJpeg() else null
         if (frame == null && glasses.state != XkGlasses.State.READY) return reply(if (glasses.state == XkGlasses.State.BUSY) "The glasses are busy." else "The glasses aren't connected.")
         return reply(ack, after = {
@@ -696,7 +701,7 @@ class FeatureRunner(private val a: MainActivity) {
     }
 
     private fun textAsk(ack: String, prompt: Pair<String, String>): CommandRunner.Reply {
-        val k = key() ?: return reply("Add your AI key in AI setup first.")
+        val k = key() ?: return noKey()
         return reply(ack, after = { textAskRaw(prompt.first, prompt.second, k) { ans, err -> say(ans ?: err ?: "That didn't work.") } })
     }
 

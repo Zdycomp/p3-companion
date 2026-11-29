@@ -213,6 +213,14 @@ class GlassesScreen(private val a: MainActivity) : Screen {
             }
             card.addView(tiles)
         }
+        // 4.2.1: the glasses' own storage (5712, read once at sign-in).
+        g.storage?.let { st ->
+            card.addView(ui.row().apply {
+                setPadding(0, ui.dp(12), 0, 0)
+                addView(ui.icon(R.drawable.ic_storage, fg, 16), LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)).apply { marginEnd = ui.dp(6) })
+                addView(ui.text(st.line, Type.BODY_SMALL, fg))
+            })
+        }
 
         when (g.state) {
             XkGlasses.State.CONNECTING -> card.addView(ui.button("Cancel", Btn.TONAL, R.drawable.ic_close) { g.disconnect() })

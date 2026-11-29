@@ -115,7 +115,7 @@ enum class HwAction(val label: String) {
     BURST_PHOTO("Burst photo (sharpest)"),
     SHARP_SNAPSHOT("Sharp snapshot from live view"),
     LIVE_VIEW("Open or close live view"),
-    REPEAT_LAST("Say the last answer again"),
+    REPEAT_LAST("Say the last answer again (or stop talking)"),
     VOLUME_UP("Volume up"),
     VOLUME_DOWN("Volume down"),
     FLASHLIGHT("Flashlight on or off"),
@@ -133,7 +133,32 @@ enum class HwAction(val label: String) {
 
 /** The user's gesture → action table, saved as "TAP:VOICE_TURN,DOUBLE_TAP:VOICE_CHAT_TOGGLE,…". */
 object GestureMap {
+    /**
+     * 4.2.1, from the 4.2.0 full glasses test on an E13C-5: a tap, a long press and both swipes all send
+     * KEYCODE_MEDIA_PAUSE (held 120-200 ms, so they can't be told apart); a double tap sends KEYCODE_MEDIA_NEXT;
+     * the rear button sends MEDIA_PAUSE with a C101 push; the photo button takes a photo on the glasses by itself.
+     * So play/pause talks, next asks what you're looking at, and the rear button repeats or stops the answer.
+     * The touch-push gestures (C107 timing) don't happen on these glasses and do nothing unless chosen.
+     */
     val DEFAULTS: Map<Gesture, HwAction> = linkedMapOf(
+        Gesture.TAP to HwAction.NOTHING,
+        Gesture.DOUBLE_TAP to HwAction.NOTHING,
+        Gesture.LONG_PRESS to HwAction.NOTHING,
+        Gesture.SWIPE_FORWARD to HwAction.NOTHING,
+        Gesture.SWIPE_BACK to HwAction.NOTHING,
+        Gesture.PHOTO_DOUBLE_PRESS to HwAction.BURST_PHOTO,
+        Gesture.REAR_BUTTON to HwAction.REPEAT_LAST,
+        Gesture.MEDIA_PLAY_PAUSE to HwAction.VOICE_TURN,
+        Gesture.MEDIA_NEXT to HwAction.LOOK,
+        Gesture.MEDIA_PREVIOUS to HwAction.REPEAT_LAST,
+        Gesture.VOICE_KEY to HwAction.VOICE_CHAT_TOGGLE,
+        // Two play/pause presses or one held never arrive from these glasses (a double tap is "next"); nothing, so a tap talks at once.
+        Gesture.MEDIA_DOUBLE to HwAction.NOTHING,
+        Gesture.MEDIA_LONG to HwAction.NOTHING,
+    )
+
+    /** The 4.2.0 defaults, so [migrate421] can tell an untouched choice from one the owner made. */
+    val DEFAULTS_420: Map<Gesture, HwAction> = linkedMapOf(
         Gesture.TAP to HwAction.VOICE_TURN,
         Gesture.DOUBLE_TAP to HwAction.VOICE_CHAT_TOGGLE,
         Gesture.LONG_PRESS to HwAction.TAKE_PHOTO,
@@ -145,10 +170,26 @@ object GestureMap {
         Gesture.MEDIA_NEXT to HwAction.TAKE_PHOTO,
         Gesture.MEDIA_PREVIOUS to HwAction.REPEAT_LAST,
         Gesture.VOICE_KEY to HwAction.VOICE_CHAT_TOGGLE,
-        // 4.2: a tap on the glasses that comes as play/pause: once = talk, twice = photo, held = what am I looking at.
         Gesture.MEDIA_DOUBLE to HwAction.TAKE_PHOTO,
         Gesture.MEDIA_LONG to HwAction.LOOK,
     )
+
+    /**
+     * 4.2.1, once: a saved table from 4.2.0 or earlier. Every gesture still on its 4.2.0 default moves to the
+     * 4.2.1 default; a gesture the owner changed keeps their choice. Null (nothing saved) stays null.
+     */
+    fun migrate421(saved: String?): String? {
+        if (saved == null) return null
+        val chosen = HashMap<Gesture, HwAction>()
+        saved.split(',').forEach { part ->
+            val g = Gesture.values().firstOrNull { it.name == part.substringBefore(':').trim() } ?: return@forEach
+            val act = HwAction.values().firstOrNull { it.name == part.substringAfter(':', "").trim() } ?: return@forEach
+            chosen[g] = act
+        }
+        val out = LinkedHashMap(DEFAULTS)
+        chosen.forEach { (g, act) -> if (act != DEFAULTS_420[g]) out[g] = act }
+        return format(out)
+    }
 
     fun parse(s: String?): Map<Gesture, HwAction> {
         val out = LinkedHashMap(DEFAULTS)
@@ -216,6 +257,61 @@ class TouchClassifier(
     private fun flushPending(): List<Gesture> = if (pendingAt >= 0) { pendingAt = -1; listOf(Gesture.TAP) } else emptyList()
 
     val waiting: Boolean get() = pendingAt >= 0
+}
+
+/**
+ * 4.2.1: the inputs the E13C-5 really has (4.2.0 full glasses test), as Settings › Glasses buttons shows them.
+ * [gesture] null: nothing to choose (the photo button's single press takes a photo on the glasses by itself).
+ */
+object GlassesInputs {
+    class Row(val title: String, val gesture: Gesture?, val detail: String)
+
+    val ROWS = listOf(
+        Row("Tap, hold or swipe", Gesture.MEDIA_PLAY_PAUSE,
+            "A tap, a long press and both swipes send the same signal (play/pause), so they all do this."),
+        Row("Double tap", Gesture.MEDIA_NEXT, "Sends \"next\"."),
+        Row("Rear button", Gesture.REAR_BUTTON, "Sends play/pause and its own push; only this action runs."),
+        Row("Photo button, double press", Gesture.PHOTO_DOUBLE_PRESS,
+            "One press always takes a photo on the glasses by themselves; the app picks it up."),
+    )
+
+    /** The one-line explanation under the list. */
+    const val NOTE = "These glasses send the same play/pause signal for a tap, a hold and a swipe forward or back, " +
+        "so those four can't do different things. A double tap sends \"next\". The photo button takes its own photo."
+}
+
+/**
+ * 4.2.1: the rear button sends KEYCODE_MEDIA_PAUSE and a C101 push together (in either order, within about a
+ * second). Only the rear action may run, so: a play/pause within [windowMs] after a C101 is dropped, and while
+ * the rear button has an action a play/pause waits [holdMs] for a C101 before it counts as a tap. A C101 that
+ * comes after a play/pause already ran still runs the rear action (the tap can't be taken back).
+ */
+class RearButtonFilter(val windowMs: Long = 1_000, val holdMs: Long = 350, private val rearUsed: Boolean = true) {
+    private var lastRearAt = -1L
+    private var heldAt = -1L
+
+    /** A media-key gesture. Returns the gestures to run now; a held play/pause comes from [poll]. */
+    fun key(g: Gesture, now: Long): List<Gesture> {
+        if (g != Gesture.MEDIA_PLAY_PAUSE) return listOf(g)
+        if (lastRearAt >= 0 && now - lastRearAt <= windowMs) return emptyList()
+        if (!rearUsed || holdMs <= 0) return listOf(g)
+        val out = if (heldAt >= 0) listOf(Gesture.MEDIA_PLAY_PAUSE) else emptyList()
+        heldAt = now
+        return out
+    }
+
+    /** The rear button's C101 push. */
+    fun rear(now: Long): List<Gesture> {
+        lastRearAt = now
+        heldAt = -1
+        return listOf(Gesture.REAR_BUTTON)
+    }
+
+    /** Call [holdMs] after a held play/pause: with no C101 it was a tap. */
+    fun poll(now: Long): List<Gesture> =
+        if (heldAt >= 0 && now - heldAt >= holdMs) { heldAt = -1; listOf(Gesture.MEDIA_PLAY_PAUSE) } else emptyList()
+
+    val waiting: Boolean get() = heldAt >= 0
 }
 
 /** §2.8: the reply's loudness follows the noise around you, within your cap, and goes back after the turn. */

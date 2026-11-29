@@ -2,18 +2,26 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.2.0"
+    const val VERSION = "4.2.1"
 
     val headlines = listOf(
-        "Taps on the glasses work as media keys: once to talk, twice for a photo, hold for \"what am I looking at\" (Settings: taps go to P3 Companion or your music app)",
-        "Remember this and ask my memory, where did I park, spoken reminders and check-ins, all kept on your phone",
-        "Look with me, find it in view, read the label, money and colour, people ahead, detailed descriptions and \"clip that\" (the last 30 seconds of live view)",
-        "A VIP notification reader (read only), a meeting recorder with summary and action items, and a multi-page document reader",
-        "Step-by-step guides, a daily briefing with your calendar, live web answers, sound alerts, an inspection log, find my glasses and SOS",
-        "Diagnostics › Full glasses test: every open device test in one guided pass, with one report to share",
+        "Glasses buttons now match what your E13C-5 really sends: tap, hold or swipe talks, double tap asks what you're looking at, the rear button repeats or stops the answer, and the photo button keeps taking its own photos",
+        "Find my glasses plays a loud tone through the glasses and says when and where they were last connected (the glasses' own find command isn't supported)",
+        "The Glasses tab shows the glasses' free storage",
+        "No Gemini key yet? One clear prompt and simple steps in AI setup, with a Test key button. Photos, live view, the flashlight and offline commands work without it",
+        "The Full glasses test's media-key step works again",
     )
 
     val details = listOf(
+        "4.2.1" to listOf(
+            "From your 4.2.0 full glasses test: a tap, a long press and both swipes all send the same play/pause key (held 120 to 200 ms), so they can't do different things; a double tap sends \"next\". Defaults now: play/pause = talk (start, send or stop a voice turn), next = what am I looking at, rear button = say the last answer again, or stop it while it's being spoken. The photo button takes its photo on the glasses by itself, as before.",
+            "Settings › Glasses buttons shows only Tap, hold or swipe; Double tap; Rear button; and the photo button's double press, with a note on why. Choices you made yourself are kept; untouched ones move to the new defaults.",
+            "The rear button sends play/pause and its own push (C101) together; only the rear button's action runs now. A tap waits about a third of a second to make sure it wasn't the rear button.",
+            "Full glasses test: the media keys are held for the whole pass (in 4.2.0 the media-key step lost them and reported nothing although the guided steps had caught keys). The step's report now also says what the guided steps caught.",
+            "The Glasses tab shows \"Glasses storage: X MB free of Y MB\", read once at sign-in (5712, read only). The sign-in also logs the raw 1017 and 2600 values, and every 5760 voice-memo state is logged with its time.",
+            "Find my glasses: the E13C-5 answers the find command (5110 / 5120) with \"not supported\", so the app never sends it (only the opt-in diagnostics test does). It plays a loud repeating tone through the glasses at full media volume (put back after), and says when and where they were last connected; the time is kept even without location.",
+            "No Gemini key: on app start and when a Gemini feature is used, \"Add a free Gemini key in AI setup to use voice chat, the Gemini voice and the smart features\", with a button to AI setup (spoken once). AI setup lists the steps in plain words and has a Test key button. No key is built into the app.",
+        ),
         "4.2.0" to listOf(
             "Taps as media keys: while the glasses are connected the app holds their play/pause, next and previous keys (a short silent clip makes Android send them here), except while another app plays music. One press talks, two take a photo, a hold asks what you're looking at; every press is logged with its timing. Settings › Glasses buttons › Glasses taps control: P3 Companion or My music app.",
             "The Features screen (Assistant tab › Features) has every new feature with what to say, its settings and a button for each. Each one also works by voice and in your own words through Gemini.",

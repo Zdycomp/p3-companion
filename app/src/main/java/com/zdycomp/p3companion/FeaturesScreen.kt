@@ -306,7 +306,7 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
 
         // ---- Taps (media keys) ----
         card(col, TAPS, "Glasses taps", R.drawable.ic_play,
-            "single tap: talk; double tap: photo; hold: what am I looking at (change in Settings › Glasses buttons)", anchors).apply {
+            "tap, hold or swipe: talk; double tap: what am I looking at; rear button: repeat or stop the answer; the photo button takes its own photo (change in Settings › Glasses buttons)", anchors).apply {
             addView(ui.choiceRow("Glasses taps control", TapsControl.values().map { it.label }, p.tapsControl.ordinal) { i ->
                 p.tapsControl = TapsControl.values()[i]; HardwareKeys.refresh(a, a.assistant.voiceChatOn, p.mediaKeysAlways)
             })

@@ -27,6 +27,8 @@ class FullTestScreen(private val a: MainActivity) : Screen {
     private var now: String? = null
     private val results = ArrayList<FullTest.Result>()
     private val caps = ArrayList<Capture>()
+    /** 4.2.1: the media keys the guided steps caught, for the media-key step's verdict. */
+    private val guidedKeys = ArrayList<Capture>()
     private var stepStart = 0L
     private val pushCounts = HashMap<String, Int>()
     private var report: String? = null
@@ -53,7 +55,9 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         opts.addView(ui.heading("Optional, asked first", R.drawable.ic_warning))
         opts.addView(ui.switchRow("Prompt language round trip (2420)", "Reads the glasses' prompt language, sets it to the same (or English), reads it back, and sets the original again",
             optLanguage, enabled = !running) { optLanguage = it })
-        opts.addView(ui.switchRow("Find device (5110 / 5120)", "Asks the glasses to ring once for 3 seconds, then stop. The glasses may ring or beep; most likely they refuse it",
+        val findNote = if (ModelQuirks.unsupported(a.glasses.model, a.glasses.deviceName).contains("5110")) ModelQuirks.FIND_NOTE
+            else "Asks the glasses to ring once for 3 seconds, then stop. The glasses may ring or beep; most likely they refuse it"
+        opts.addView(ui.switchRow("Find device (5110 / 5120)", findNote,
             optFind, enabled = !running) { optFind = it })
         col.addView(opts, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = ui.dp(8) })
 
@@ -88,7 +92,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         if (running) return
         val hasGemini = a.prefs.aiKey(AiProvider.GEMINI) != null
         plan = FullTestPlan.make(connected(), hasGemini, optLanguage, optFind)
-        results.clear(); report = null; pushCounts.clear()
+        results.clear(); report = null; pushCounts.clear(); guidedKeys.clear()
         running = true
         if (a.assistant.voiceChatOn) a.assistant.endVoiceChat("full glasses test")
         // Capture instead of acting: media keys, touch pushes and the photo button go to the test while it runs.
@@ -101,6 +105,8 @@ class FullTestScreen(private val a: MainActivity) : Screen {
                 if (i >= 0) caps[i] = caps[i].copy(heldMs = t - caps[i].atMs) else caps += Capture("key", "$name (up only)", t)
             }
         }
+        // 4.2.1: pinned, so nothing hands the keys back during the pass (4.2.0's media-key step lost them).
+        HardwareKeys.pinned = true
         HardwareKeys.setActive(a, true)
         a.touchTap = { _, _ -> }
         a.glasses.onButtonPush = null
@@ -125,11 +131,18 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         stepStart = SystemClock.elapsedRealtime()
         redraw()
         when (step) {
-            in FullStep.GESTURES -> { say(step.prompt); after(step.windowMs) { done(FullTest.gestureLine(step, caps.toList(), stepStart)) } }
+            in FullStep.GESTURES -> { say(step.prompt); after(step.windowMs) {
+                guidedKeys += caps.filter { it.source == "key" }
+                done(FullTest.gestureLine(step, caps.toList(), stepStart))
+            } }
             FullStep.MEDIA_KEYS -> {
-                HardwareKeys.playSilent(a)
+                // 4.2.1: make sure the app's media session is the one holding the keys now (it's retaken if it was let go),
+                // and count every key from the step's start, the spoken prompt included.
+                val held = HardwareKeys.holding
+                a.glasses.addLog("Full test media keys: the app's media session " + if (held) "holds the keys" else "had let them go; taking them again")
+                if (held) HardwareKeys.playSilent(a) else HardwareKeys.setActive(a, true)
                 say(step.prompt)
-                after(step.windowMs) { done(FullTest.mediaKeyVerdict(caps)) }
+                after(step.windowMs) { done(FullTest.mediaKeyVerdict(caps.toList(), earlier = guidedKeys.toList(), holding = held)) }
             }
             FullStep.READS -> reads()
             FullStep.CUSTOM_2B -> done(FullTest.customLine(a.glasses.customCmdCounts.toMap()))
@@ -296,6 +309,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         saved?.let { HardwareKeys.onGesture = it.onGesture; a.touchTap = it.touchTap; a.glasses.onButtonPush = it.button }
         saved = null
         HardwareKeys.keyTap = null
+        HardwareKeys.pinned = false
         a.glasses.pushTap = null
         HardwareKeys.refresh(a, a.assistant.voiceChatOn, a.prefs.mediaKeysAlways)
         val p = plan

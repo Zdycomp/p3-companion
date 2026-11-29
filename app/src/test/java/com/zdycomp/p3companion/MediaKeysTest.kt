@@ -104,8 +104,10 @@ class MediaKeysTest {
     @Test fun defaultsAreTalkPhotoAndLook() {
         val m = GestureMap.parse(null)
         assertEquals(HwAction.VOICE_TURN, m[Gesture.MEDIA_PLAY_PAUSE])
-        assertEquals(HwAction.TAKE_PHOTO, m[Gesture.MEDIA_DOUBLE])
-        assertEquals(HwAction.LOOK, m[Gesture.MEDIA_LONG])
+        // 4.2.1: the E13C-5 never sends two play/pause presses or a held one (its double tap is "next", which looks).
+        assertEquals(HwAction.NOTHING, m[Gesture.MEDIA_DOUBLE])
+        assertEquals(HwAction.NOTHING, m[Gesture.MEDIA_LONG])
+        assertEquals(HwAction.LOOK, m[Gesture.MEDIA_NEXT])
         assertEquals(m, GestureMap.parse(GestureMap.format(m)))
         assertEquals(HwAction.REMEMBER, GestureMap.parse("MEDIA_LONG:REMEMBER")[Gesture.MEDIA_LONG])
         val p = Prefs(FakeSharedPreferences())

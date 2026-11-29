@@ -434,6 +434,25 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = GestureMap.parse(sp.getString("gesture_map", null))
         set(v) = sp.edit().putString("gesture_map", GestureMap.format(v)).apply()
 
+    /**
+     * 4.2.1, once: gestures still on their 4.2.0 defaults move to the 4.2.1 ones ([GestureMap.migrate421]);
+     * the owner's own choices stay. Returns true when the saved table changed.
+     */
+    fun migrateGestures421(): Boolean {
+        if (sp.getBoolean("gestures_421", false)) return false
+        val before = sp.getString("gesture_map", null)
+        val after = GestureMap.migrate421(before)
+        val ed = sp.edit().putBoolean("gestures_421", true)
+        if (after != before) ed.putString("gesture_map", after)
+        ed.apply()
+        return after != before
+    }
+
+    /** 4.2.1: when the "add a free Gemini key" prompt was last shown at app start (ms), 0 never. */
+    var keyNudgeAt: Long
+        get() = sp.getLong("key_nudge_at", 0L)
+        set(v) = sp.edit().putLong("key_nudge_at", v).apply()
+
     /** Touch codes learned in hardware test T1 ("C107:01=LONG_PRESS|…"). */
     var gestureCodes: Map<String, Gesture>
         get() = GestureMap.parseCodes(sp.getString("gesture_codes", null))

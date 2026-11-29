@@ -71,6 +71,13 @@ object HardwareKeys {
     @Volatile var waitForDouble = true
     /** Full glasses test: every key down and up, raw (name, code, down, ms since boot). */
     @Volatile var keyTap: ((String, Int, Boolean, Long) -> Unit)? = null
+    /**
+     * 4.2.1: while true (the Full glasses test or a hardware test is capturing keys), the session is held and kept
+     * whatever the connection, voice chat or other apps' audio do. 4.2.0's media-key step lost the keys this way.
+     */
+    @Volatile var pinned = false
+    /** True while the app's media session holds the keys. */
+    val holding: Boolean get() = session != null
     /** Another app is playing music now (then the keys stay with it). */
     @Volatile var otherMusicPlaying = false; private set
     private var mapper: MediaKeyMapper? = null
@@ -90,7 +97,7 @@ object HardwareKeys {
     fun refresh(context: Context, voiceChat: Boolean, always: Boolean) {
         lastVoiceChat = voiceChat; lastAlways = always
         watchPlayback(context)
-        setActive(context, MediaKeys.shouldHold(control(), glassesConnected(), voiceChat, otherMusicPlaying, always))
+        setActive(context, MediaKeys.shouldHold(control(), glassesConnected(), voiceChat, otherMusicPlaying, always, pinned))
     }
 
     private fun watchPlayback(context: Context) {
@@ -100,9 +107,11 @@ object HardwareKeys {
         val cb = object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
                 val now = SystemClock.elapsedRealtime()
-                val music = now > silentUntil && configs.any {
+                // 4.2.1: beeps and tones (the shutter, the app's own find tone) aren't another app's music.
+                val music = now > silentUntil && !FindTone.playing && configs.any {
                     val a = it.audioAttributes
-                    (a.usage == AudioAttributes.USAGE_MEDIA || a.usage == AudioAttributes.USAGE_GAME) && a.contentType != AudioAttributes.CONTENT_TYPE_SPEECH
+                    (a.usage == AudioAttributes.USAGE_MEDIA || a.usage == AudioAttributes.USAGE_GAME) &&
+                        a.contentType != AudioAttributes.CONTENT_TYPE_SPEECH && a.contentType != AudioAttributes.CONTENT_TYPE_SONIFICATION
                 }
                 if (music == otherMusicPlaying) return
                 otherMusicPlaying = music

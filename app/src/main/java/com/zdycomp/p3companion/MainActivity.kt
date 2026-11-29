@@ -72,6 +72,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         prefs = Prefs(this)
         prefs.migrateLiveDetail() // 4.1.2: a remembered [01 0x] from 4.1.1 opens Smooth [01] again
+        prefs.migrateGestures421() // 4.2.1: untouched gestures move to what the E13C-5 really sends
         ui = Themes.ui(this, prefs)
         setTheme(if (ui.p.isDark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         super.onCreate(savedInstanceState)
@@ -84,6 +85,8 @@ class MainActivity : Activity() {
         // 4.2 bystander privacy: faces blurred before a photo goes to the AI, unless the question is about a person.
         assistant.photoFilter = { jpeg, q -> if (Prefs(this).blurFaces && !FacePolicy.aboutPerson(q)) FaceTools.blur(jpeg) else jpeg }
         FeatureNotify.channels(this)
+        // 4.2.1: a Gemini feature used with no key: the AI setup button, and the prompt spoken once.
+        assistant.onNeedKey = { voice -> keyNudge(voice) }
 
         setUpWindow()
 
@@ -125,7 +128,7 @@ class MainActivity : Activity() {
         }
         if (!handleAction(intent)) handleShared(intent)
         pendingSnack?.let { msg -> pendingSnack = null; main.post { snack(msg) } }
-        if (savedInstanceState == null) maybeShowWhatsNew()
+        if (savedInstanceState == null && !maybeShowWhatsNew()) maybeNudgeKeyAtStart()
     }
 
     private fun setUpWindow() {
@@ -560,7 +563,7 @@ class MainActivity : Activity() {
             else if (!charging && level < RoutePolicy.LOW_BATTERY && assistant.voiceChatOn) snack("Glasses battery $level%: voice chat moves to the phone's mic.")
         }
         HardwareKeys.log = { glasses.addLog(it) }
-        HardwareKeys.onGesture = { onGesture(it) }
+        HardwareKeys.onGesture = { onKeyGesture(it) }
         HardwareKeys.watchVolume(this) { glasses.deviceName ?: prefs.glassesName }
         // 4.2: the media keys are held while the glasses are connected (unless taps go to your music app, or music plays).
         HardwareKeys.control = { Prefs(this).tapsControl }
@@ -628,15 +631,37 @@ class MainActivity : Activity() {
     /** Forget the classifier so changed settings or learned codes apply to the next touch. */
     fun gesturesChanged() {
         classifier = null
+        rearFilter = null
         HardwareKeys.waitForDouble = GestureMap.actionFor(prefs.gestureMap, Gesture.MEDIA_DOUBLE) != HwAction.NOTHING
     }
 
     private fun onGlassesTouch(node: String, data: ByteArray) {
         touchTap?.let { it(node, data); return }
+        // 4.2.1: on the E13C-5 a C101 push is the rear button (it also sends play/pause; only the rear action runs).
+        if (node == "C101" && GestureMap.codeKey(node, data) !in prefs.gestureCodes) {
+            rear().rear(SystemClock.elapsedRealtime()).forEach { onGesture(it) }
+            return
+        }
         val c = classifier ?: TouchClassifier(prefs.gestureCodes,
             waitForDouble = GestureMap.actionFor(prefs.gestureMap, Gesture.DOUBLE_TAP) != HwAction.NOTHING).also { classifier = it }
         c.touch(node, data, SystemClock.elapsedRealtime()).forEach { onGesture(it) }
         if (c.waiting) { main.removeCallbacks(pollTouch); main.postDelayed(pollTouch, c.doubleMs + 30) }
+    }
+
+    private var rearFilter: RearButtonFilter? = null
+    private var rearFilterUsed = true
+    private val pollRear = Runnable { rearFilter?.poll(SystemClock.elapsedRealtime())?.forEach { onGesture(it) } }
+
+    private fun rear(): RearButtonFilter {
+        val used = GestureMap.actionFor(prefs.gestureMap, Gesture.REAR_BUTTON) != HwAction.NOTHING
+        return rearFilter?.takeIf { rearFilterUsed == used } ?: RearButtonFilter(rearUsed = used).also { rearFilter = it; rearFilterUsed = used }
+    }
+
+    /** 4.2.1: a media key turned into a gesture: play/pause that came with the rear button's C101 is dropped. */
+    private fun onKeyGesture(g: Gesture) {
+        val f = rear()
+        f.key(g, SystemClock.elapsedRealtime()).forEach { onGesture(it) }
+        if (f.waiting) { main.removeCallbacks(pollRear); main.postDelayed(pollRear, f.holdMs + 20) }
     }
 
     /** A gesture from the glasses, a headset key or the voice-dial key: does what Settings maps it to. */
@@ -656,7 +681,9 @@ class MainActivity : Activity() {
             HwAction.BURST_PHOTO -> whenConnected("take a burst photo") { burstPhoto() }
             HwAction.SHARP_SNAPSHOT -> if (current == SCREEN_LIVE) liveView()?.sharpSnapshot() else snack("Open live view for a sharp snapshot.")
             HwAction.LIVE_VIEW -> if (current == SCREEN_LIVE) goBack() else whenConnected("open live view") { showLiveView() }
-            HwAction.REPEAT_LAST -> assistant.lastAiLine()?.let { assistant.say(it) } ?: snack("Nothing to repeat yet.")
+            // 4.2.1: while an answer is being spoken this stops it; otherwise it says the last answer again.
+            HwAction.REPEAT_LAST -> if (assistant.phase == Assistant.Phase.SPEAKING) { if (assistant.voiceChatOn) assistant.tapWhileBusy() else assistant.stop() }
+                else assistant.lastAiLine()?.let { assistant.say(it) } ?: snack("Nothing to repeat yet.")
             HwAction.VOLUME_UP -> snack(HardwareKeys.stepVolume(this, up = true))
             HwAction.VOLUME_DOWN -> snack(HardwareKeys.stepVolume(this, up = false))
             HwAction.FLASHLIGHT -> snack(TorchController.get(this).toggle())
@@ -1052,17 +1079,49 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun maybeShowWhatsNew() {
+    // ---------- 4.2.1: no Gemini key ----------
+
+    private var keySpokenThisRun = false
+
+    /** AI setup: the Assistant tab with the setup card open. */
+    fun showAiSetup() {
+        (screens[TAB_ASSISTANT] as? AssistantScreen)?.let { it.section = AssistantScreen.SECTION_VOICE; it.openSetup() }
+        show(TAB_ASSISTANT)
+    }
+
+    /** A Gemini feature was used with no key: a button to AI setup, and the prompt spoken once a run (by voice, a short line after). */
+    fun keyNudge(voice: Boolean) {
+        if (prefs.aiKey(AiProvider.GEMINI) != null && assistant.hasKey()) return
+        snack(KeyNudge.MESSAGE, "AI setup") { showAiSetup() }
+        KeyNudge.spoken(keySpokenThisRun, voice)?.let { assistant.say(it) }
+        keySpokenThisRun = true
+    }
+
+    /** At app start with no Gemini key: one clear prompt with a button to AI setup (once a run, at most once in 20 hours). */
+    private fun maybeNudgeKeyAtStart() {
+        val now = System.currentTimeMillis()
+        if (!KeyNudge.startDue(prefs.aiKey(AiProvider.GEMINI) != null, startNudged, prefs.keyNudgeAt, now)) return
+        startNudged = true
+        prefs.keyNudgeAt = now
+        main.postDelayed({
+            if (isFinishing || lockCover != null) return@postDelayed
+            ui.dialog("Add a free Gemini key", KeyNudge.MESSAGE + "\n\n" + KeyNudge.WORKS_WITHOUT, icon = R.drawable.ic_auto_awesome,
+                confirm = "Open AI setup", dismiss = "Not now") { showAiSetup(); true }
+        }, 1_800)
+    }
+
+    /** Shows What's new after an update; true when it will show (the no-key prompt then waits for the next start). */
+    private fun maybeShowWhatsNew(): Boolean {
         val code = runCatching { packageManager.getPackageInfo(packageName, 0).longVersionCode.toInt() }.getOrDefault(0)
-        if (code == 0) return
+        if (code == 0) return false
         val last = prefs.lastSeenVersion
         prefs.lastSeenVersion = code
-        if (last >= code) return
+        if (last >= code) return false
         val updated = runCatching {
             val pi = packageManager.getPackageInfo(packageName, 0)
             pi.firstInstallTime != pi.lastUpdateTime
         }.getOrDefault(false)
-        if (last == 0 && !updated) return // a fresh install has nothing "new"
+        if (last == 0 && !updated) return false // a fresh install has nothing "new"
         val list = ui.column()
         WhatsNew.headlines.forEach { line ->
             list.addView(ui.row().apply {
@@ -1079,6 +1138,7 @@ class MainActivity : Activity() {
             ui.dialog("What's new in ${WhatsNew.VERSION}", icon = R.drawable.ic_auto_awesome, view = list,
                 confirm = "See all", dismiss = "Close") { showAbout(); true }
         }, 600)
+        return true
     }
 
     // ---------- keep screen on while importing ----------
@@ -1343,6 +1403,9 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** 4.2.1: the no-key prompt was shown at start in this run of the app. */
+        private var startNudged = false
+
         private const val REQ_TREE = 41
         private const val REQ_DELETE = 42
         private const val REQ_PERMS = 43

@@ -643,7 +643,7 @@ class Speech(context: Context, private val prefs: Prefs) {
     /** 4.0: Settings' preview button: one sentence in [voice], with Gemini's voice only (says why if it can't). */
     fun previewGemini(voice: String, languageTag: String, onDone: (String?) -> Unit) {
         stopSpeaking()
-        val key = prefs.aiKey(AiProvider.GEMINI) ?: run { onDone("Add a Gemini key in AI setup first."); return }
+        val key = prefs.aiKey(AiProvider.GEMINI) ?: run { onDone(KeyNudge.MESSAGE); return }
         val s = Session(++speakToken, null, onDone)
         s.tag = languageTag
         session = s

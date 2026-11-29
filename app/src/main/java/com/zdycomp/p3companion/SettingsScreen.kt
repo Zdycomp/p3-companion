@@ -316,7 +316,7 @@ class SettingsScreen(private val a: MainActivity) : Screen {
                 p.geminiOggState = AudioUpload.UNKNOWN; a.refresh()
             }
         })
-        v.addView(note("Hands-free voice chat (the button on the Assistant tab, \"start voice chat\", or a double tap) keeps the glasses' own mic stream open " +
+        v.addView(note("Hands-free voice chat (the button on the Assistant tab or \"start voice chat\") keeps the glasses' own mic stream open " +
             "for the whole chat, so answers stay in Gemini's voice on media audio. Each turn goes to Gemini as the glasses' own Opus sound. " +
             "It moves to call audio or the phone's mic by itself when live view opens, a photo is coming over or the glasses' battery runs low."))
         col.addView(v)
@@ -331,10 +331,12 @@ class SettingsScreen(private val a: MainActivity) : Screen {
         col.addView(ui.sectionLabel("Glasses buttons"))
         val g = ui.group()
         val map = p.gestureMap
-        for (gesture in Gesture.values()) {
+        // 4.2.1: only the inputs these glasses really have (the 4.2.0 full glasses test on an E13C-5).
+        for (row in GlassesInputs.ROWS) {
+            val gesture = row.gesture ?: continue
             val act = GestureMap.actionFor(map, gesture)
-            g.addView(ui.listRow(gesture.label, act.label, null, null) {
-                ui.sheet(gesture.label, HwAction.values().map { choice ->
+            g.addView(ui.listRow(row.title, act.label + " · " + row.detail, null, null) {
+                ui.sheet(row.title, HwAction.values().map { choice ->
                     SheetItem(choice.label, selected = choice == act) {
                         p.gestureMap = p.gestureMap.toMutableMap().also { it[gesture] = choice }
                         a.gesturesChanged(); a.refresh()
@@ -343,9 +345,7 @@ class SettingsScreen(private val a: MainActivity) : Screen {
             })
         }
         val learned = p.gestureCodes
-        g.addView(note("Taps and double taps are told apart by timing. Long press, swipes and the rear button work once their codes are learned in " +
-            "Diagnostics › Hardware tests (T1)" + (if (learned.isEmpty()) "; none learned yet." else ": learned " + learned.values.toSet().joinToString { it.label.lowercase() } + ".") +
-            " Taps that arrive as media keys: play/pause once talks, twice takes a photo, held asks what you're looking at."))
+        g.addView(note(GlassesInputs.NOTE + " The rear button also sends play/pause; the app runs only the rear button's action."))
         // 4.2: who the taps (as media keys) go to.
         g.addView(ui.choiceRow("Glasses taps control", TapsControl.values().map { it.label }, p.tapsControl.ordinal) { i ->
             p.tapsControl = TapsControl.values()[i]; HardwareKeys.refresh(a, a.assistant.voiceChatOn, p.mediaKeysAlways)

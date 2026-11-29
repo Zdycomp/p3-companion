@@ -38,10 +38,11 @@ object MediaKeys {
      * Whether the app should hold the media keys now. "My music app" gives them back except during voice
      * chat (where a tap ends the turn); "P3 Companion" holds them while the glasses are connected, but not
      * while another app is playing music (so play/pause still pauses your music then). The old "always"
-     * switch keeps its meaning.
+     * switch keeps its meaning. 4.2.1: [pinned] (a test that captures the keys) holds them whatever else happens.
      */
-    fun shouldHold(control: TapsControl, glassesConnected: Boolean, voiceChat: Boolean, otherMusicPlaying: Boolean, always: Boolean): Boolean = when {
-        voiceChat || always -> true
+    fun shouldHold(control: TapsControl, glassesConnected: Boolean, voiceChat: Boolean, otherMusicPlaying: Boolean, always: Boolean,
+                   pinned: Boolean = false): Boolean = when {
+        pinned || voiceChat || always -> true
         control == TapsControl.MUSIC -> false
         otherMusicPlaying -> false
         else -> glassesConnected

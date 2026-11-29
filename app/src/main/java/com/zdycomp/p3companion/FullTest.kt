@@ -40,7 +40,11 @@ object SafeNodes {
     /** The 2420 round trip writes only a tag the glasses list themselves. */
     fun languageWriteOk(list: List<String>, tag: String): Boolean = tag in list && tag.length < PromptLanguage.TAG_BYTES
 
-    /** Find device (5110): ring once for 3 seconds; GUESS layout [count][seconds] (PROTOCOL-RESEARCH §2.3). */
+    /**
+     * Find device (5110): ring once for 3 seconds; GUESS layout [count][seconds] (PROTOCOL-RESEARCH §2.3).
+     * 4.2.1: the E13C-5 answers 5110 and 5120 with status 04 (not supported), see [ModelQuirks]; "find my
+     * glasses" never sends them; only this opt-in test does.
+     */
     val FIND_PAYLOAD = byteArrayOf(1, 3)
 
     /** Pushes the pass listens for (never sent): music control, find phone, touch, voice memo/photo button. */
@@ -113,15 +117,26 @@ object FullTest {
         return Result(step, Status.PASS, parts)
     }
 
-    /** R6: did the five taps come as media keys? */
-    fun mediaKeyVerdict(caps: List<Capture>, taps: Int = 5): Result {
+    /**
+     * R6: did the five taps come as media keys? [earlier] are the media keys the guided steps caught in this
+     * pass: when this step caught none but they did, the keys stopped reaching the app's media session (4.2.0
+     * reported "nothing" that way although every guided step had caught keys). [holding] whether the app's
+     * session held the keys when the step started (null: unknown).
+     */
+    fun mediaKeyVerdict(caps: List<Capture>, taps: Int = 5, earlier: List<Capture> = emptyList(), holding: Boolean? = null): Result {
         val keys = caps.filter { it.source == "key" }
         val spp = caps.filter { it.source == "spp" }
         val codes = keys.groupingBy { it.code }.eachCount()
+        val before = earlier.filter { it.source == "key" }
         return when {
             keys.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.PASS,
                 "taps arrive as media keys (AVRCP): ${keys.size} key events for $taps taps (" + codes.entries.joinToString { "${it.key} ×${it.value}" } + ")" +
                     if (spp.isNotEmpty()) "; also ${spp.size} link pushes" else "")
+            before.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.FAIL,
+                "no media key reached the app in this step, but the guided steps caught ${before.size} (" +
+                    before.groupingBy { it.code }.eachCount().entries.joinToString { "${it.key} ×${it.value}" } + "): taps do arrive as media keys; " +
+                    (if (holding == false) "the app's media session had been handed back" else "the keys went to another app") +
+                    if (spp.isNotEmpty()) "; ${spp.size} link pushes" else "")
             spp.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.INFO, "no media keys; ${spp.size} link pushes (" + spp.map { it.code }.distinct().joinToString() + ")")
             else -> Result(FullStep.MEDIA_KEYS, Status.NONE, "no media key and no push: the taps go somewhere else (another app, or the glasses' own prompts)")
         }

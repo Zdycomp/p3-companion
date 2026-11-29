@@ -1,5 +1,51 @@
 # Changelog
 
+## 4.2.1 (versionCode 19)
+
+From the owner's 4.2.0 Full glasses test on an E13C-5 (firmware 1.0.0). Framework only, no libraries. Two earlier tests
+were updated for the deliberately changed gesture defaults; 10 new tests (488 in all).
+
+**Gestures that match the glasses** (`HardwarePolicy.kt`, `MainActivity`)
+- Measured: tap, long press, swipe forward and swipe back all send `KEYCODE_MEDIA_PAUSE` (held 124-203 ms, not
+  distinguishable); double tap sends `KEYCODE_MEDIA_NEXT`; the rear button sends `MEDIA_PAUSE` plus a `C101` push; the
+  photo button takes its own photo (`57B1`, then `7320:06`).
+- New defaults: `MEDIA_PLAY_PAUSE` = voice turn (start, send or stop), `MEDIA_NEXT` = "What am I looking at" (not a
+  photo: the photo button already takes one), `REAR_BUTTON` (`C101`) = repeat the last answer, or stop it while it's
+  spoken (`REPEAT_LAST`, configurable). `MEDIA_DOUBLE`, `MEDIA_LONG` and the touch-push gestures (`TAP`…`SWIPE_BACK`)
+  default to nothing, so a play/pause runs at once instead of waiting 400 ms for a second press.
+- `GestureMap.migrate421` / `Prefs.migrateGestures421` (once): gestures still on their 4.2.0 default move to 4.2.1's;
+  the owner's own choices stay.
+- `RearButtonFilter`: a play/pause within 1 s after a `C101` is dropped; while the rear button has an action, a
+  play/pause waits 350 ms for a `C101` before it counts as a tap. An unlearned `C101` is the rear button.
+- Settings › Glasses buttons shows only `GlassesInputs.ROWS` (Tap, hold or swipe; Double tap; Rear button; Photo
+  button double press) with the note that tap, hold and swipes send the same signal.
+- A `C107` within 5 s of the app starting the glasses' mic stream is logged and ignored (the E13C-5 sends one then).
+
+**Full glasses test: the "Media keys" step** (`FullTestScreen`, `HardwareKeys`, `FullTest.mediaKeyVerdict`)
+- 4.2.0 reported nothing although the guided steps caught keys: the session could be handed back mid-pass (any
+  `refresh()` from a link change, or the playback watcher counting the app's own beeps as another app's music).
+  Now `HardwareKeys.pinned` holds the session for the whole pass (also hardware test T1), the step re-takes the keys
+  if they were let go, `CONTENT_TYPE_SONIFICATION` players and the find tone no longer count as other music, and the
+  verdict reports what the guided steps caught when the step itself caught nothing.
+
+**Glasses facts** (`GlassesInfo.kt`, `XkGlasses.readSignInFacts`, Glasses tab)
+- At sign-in (read only): `5712` → "Glasses storage: X MB free of Y MB" on the Glasses tab (`GlassesStorage`);
+  the raw `1017` and `2600` values are logged (`SignInReads`). Nothing is written.
+- Every `5760` voice-memo state is logged with its wall time and the time since the app's mic stream started.
+
+**Find my glasses** (`FindTone`, `FeatureRunner`)
+- `5110`/`5120` answer status 04 on the E13C-5 (`ModelQuirks`): never sent except by the opt-in Full test step,
+  whose switch now says so. Find my glasses plays a loud repeating tone on media audio (A2DP) at full media volume,
+  restored after, and says when and where they were last connected; the time is saved even without location.
+
+**No Gemini key** (`KeyNudge`, `AiSetup`, `Assistant.onNeedKey`, `MainActivity.keyNudge`)
+- On app start (once a run, at most every 20 h, not on the same start as What's new) and on any Gemini feature:
+  "Add a free Gemini key in AI setup to use voice chat, the Gemini voice and the smart features", with an AI setup
+  button; spoken once a run, a short line by voice after that. AI setup shows the steps in plain words (Google AI
+  Studio, sign in, Get API key, Create, copy, paste, Test) and a Test key button. No key is built in. What works
+  without a key (photos, live view, flashlight, local commands, burst sharpening, parking, phone-voice reminders)
+  is listed and keeps working.
+
 ## 4.2.0 (versionCode 18)
 
 Goal: the owner's ask, *"find every possible use for the glasses, add as many useful features to the app … don't stop

@@ -145,11 +145,13 @@ class HardwareTestsScreen(private val a: MainActivity) : Screen {
         var current: Gesture? = null
         a.touchTap = { node, data -> current?.let { seen.getOrPut(it) { mutableListOf() } += GestureMap.codeKey(node, data) to SystemClock.elapsedRealtime() } }
         val keysBefore = HardwareKeys.onGesture
+        HardwareKeys.pinned = true
         HardwareKeys.setActive(a, true)
         HardwareKeys.onGesture = { k -> current?.let { seen.getOrPut(it) { mutableListOf() } += "KEY:${k.name}" to SystemClock.elapsedRealtime() } }
         fun finish() {
             a.touchTap = null
             HardwareKeys.onGesture = keysBefore
+            HardwareKeys.pinned = false
             HardwareKeys.refresh(a, a.assistant.voiceChatOn, a.prefs.mediaKeysAlways)
             val tapKeys = seen[Gesture.TAP]?.map { it.first }?.toSet().orEmpty()
             val learned = a.prefs.gestureCodes.toMutableMap()

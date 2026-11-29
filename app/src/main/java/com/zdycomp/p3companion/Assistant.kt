@@ -193,7 +193,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val lines = log(m)
         if (m == Mode.CONVERSATION && (!convoOn || convoPaused)) return
         if (!hasKey() && m == Mode.TRANSLATE) {
-            add(lines, Who.ERROR, "Add your ${prefs.aiProvider.label} key in AI setup first.")
+            add(lines, Who.ERROR, needKey(voice = true))
             changed(); return
         }
         if (!speech.recognitionAvailable() && !geminiSttWanted()) {
@@ -631,7 +631,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             return
         }
         if (!hasKey()) {
-            add(lines, Who.ERROR, "Add your ${prefs.aiProvider.label} key in AI setup first. Voice commands like \"take a picture\" work without it.")
+            add(lines, Who.ERROR, needKey(voice = true) + " Voice commands like \"take a picture\" work without it.")
             endTurn(); return
         }
         askAi(my, m, text)
@@ -688,6 +688,12 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     /** 4.1: told when voice chat starts or ends (media keys, the screen). */
     var onVoiceChatChanged: ((Boolean) -> Unit)? = null
 
+    /** 4.2.1: a Gemini feature was used with no key; true when it came by voice (MainActivity shows AI setup and speaks once). */
+    var onNeedKey: ((Boolean) -> Unit)? = null
+
+    /** The no-key line for the screen, after telling MainActivity (which speaks it once). */
+    private fun needKey(voice: Boolean): String { main.post { onNeedKey?.invoke(voice) }; return KeyNudge.MESSAGE }
+
     /** The last turn's noise floor, for the route policy and the reply volume. */
     private var lastNoiseDb: Double? = null
 
@@ -719,6 +725,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         if (session != null) return
         if (phase != Phase.IDLE || convoOn) stop()
         if (!geminiSttWanted()) {
+            if (prefs.aiKey(AiProvider.GEMINI) == null) needKey(voice = true)
             add(chat, Who.ERROR, "Hands-free voice chat needs Gemini to write down what you say: a Gemini key (AI setup), \"Gemini writes down what you say\" on, and a connection. A single question still works: tap the mic.")
             changed(); return
         }
@@ -1269,7 +1276,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     /** "How do you say … in …": one translation, spoken in that language's voice, not kept in the history. */
     fun sayIn(phrase: String, language: String) {
         if (phase != Phase.IDLE) stop()
-        if (!hasKey()) { note("Add your ${prefs.aiProvider.label} key in AI setup first."); return }
+        if (!hasKey()) { note(needKey(voice = true)); return }
         val my = ++turn
         mode = Mode.CHAT
         phase = Phase.THINKING
@@ -1696,7 +1703,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         if (photoBusy) return
         val q = question.trim()
         if (q.isEmpty()) { photoError = "Type a question or pick one of the buttons."; changed(); return }
-        if (!hasKey()) { photoError = "Add your ${prefs.aiProvider.label} key in AI setup first."; changed(); return }
+        if (!hasKey()) { photoError = needKey(voice); changed(); return }
         val my = ++photoTurn
         val provider = prefs.aiProvider
         val key = prefs.aiKey(provider) ?: ""
@@ -1742,7 +1749,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     /** Fires the glasses' camera, waits for the picture to arrive over Bluetooth, then asks about it. */
     fun captureAndAsk(question: String, voice: Boolean = false) {
         if (photoBusy) { if (voice) say("I'm still working on the last photo."); return }
-        if (!hasKey()) { photoError = "Add your ${prefs.aiProvider.label} key in AI setup first."; changed(); if (voice) say(photoError!!); return }
+        if (!hasKey()) { photoError = needKey(voice); changed(); return }
         if (glasses.state != XkGlasses.State.READY) {
             photoError = if (glasses.state == XkGlasses.State.BUSY) "The glasses are busy. Try again in a moment."
             else "Connect the glasses on the Glasses tab first."

@@ -329,7 +329,7 @@ class CommandRunner(private val a: MainActivity) {
     }
 
     private fun photoQuestion(ack: String, question: String): Reply =
-        if (!assistant.hasKey()) Reply("Add your AI key in AI setup first.")
+        if (!assistant.hasKey()) Reply(null, after = { a.keyNudge(voice = true) })
         else if (glasses.state != XkGlasses.State.READY) Reply(if (glasses.state == XkGlasses.State.BUSY) "The glasses are busy." else "The glasses aren't connected.")
         else Reply(ack, after = { assistant.captureAndAsk(question, voice = true) })
 

@@ -223,11 +223,17 @@ object FaceTools {
     }.getOrDefault(jpeg)
 }
 
-/** "Find my glasses": a loud repeating tone on media audio (the glasses' speakers when they're the phone's audio), until stopped. */
+/**
+ * "Find my glasses": a loud repeating tone on media audio (A2DP: the glasses' speakers when they're the phone's
+ * audio), until stopped. 4.2.1: with a [Context] the media volume goes to full for the tone and back after. The
+ * glasses' own find command (5110 / 5120) isn't used: the E13C-5 answers it with "not supported".
+ */
 object FindTone {
     private val main = Handler(Looper.getMainLooper())
     private var tone: ToneGenerator? = null
     private var until = 0L
+    private var am: AudioManager? = null
+    private var volumeBefore = -1
     val playing: Boolean get() = tone != null
 
     private val beat = object : Runnable {
@@ -239,9 +245,16 @@ object FindTone {
         }
     }
 
-    fun start(seconds: Int = 60) {
+    fun start(seconds: Int = 60, context: Context? = null) {
         stop()
         tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, ToneGenerator.MAX_VOLUME) }.getOrNull() ?: return
+        context?.applicationContext?.getSystemService(AudioManager::class.java)?.let { m ->
+            runCatching {
+                volumeBefore = m.getStreamVolume(AudioManager.STREAM_MUSIC)
+                m.setStreamVolume(AudioManager.STREAM_MUSIC, m.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
+                am = m
+            }
+        }
         until = SystemClock.elapsedRealtime() + seconds * 1000L
         main.post(beat)
     }
@@ -250,6 +263,10 @@ object FindTone {
         main.removeCallbacks(beat)
         runCatching { tone?.stopTone(); tone?.release() }
         tone = null
+        val m = am
+        if (m != null && volumeBefore >= 0) runCatching { m.setStreamVolume(AudioManager.STREAM_MUSIC, volumeBefore, 0) }
+        am = null
+        volumeBefore = -1
     }
 }
 

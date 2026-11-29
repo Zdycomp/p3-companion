@@ -62,10 +62,12 @@ class HardwarePolicyTest {
     @Test fun gestureMapRoundTripsAndKeepsDefaults() {
         val m = GestureMap.parse("TAP:TAKE_PHOTO,BOGUS:NOTHING,DOUBLE_TAP:NOPE")
         assertEquals(HwAction.TAKE_PHOTO, m[Gesture.TAP])
-        assertEquals(HwAction.VOICE_CHAT_TOGGLE, m[Gesture.DOUBLE_TAP])
+        // 4.2.1: touch-push gestures don't happen on the E13C-5 (taps are media keys), so they default to nothing.
+        assertEquals(HwAction.NOTHING, m[Gesture.DOUBLE_TAP])
         assertEquals(Gesture.values().size, m.size)
         assertEquals(m, GestureMap.parse(GestureMap.format(m)))
-        assertEquals(HwAction.VOICE_TURN, GestureMap.actionFor(GestureMap.parse(null), Gesture.TAP))
+        assertEquals(HwAction.NOTHING, GestureMap.actionFor(GestureMap.parse(null), Gesture.TAP))
+        assertEquals(HwAction.VOICE_TURN, GestureMap.actionFor(GestureMap.parse(null), Gesture.MEDIA_PLAY_PAUSE))
         val codes = mapOf("C107:01" to Gesture.LONG_PRESS, "C101:" to Gesture.TAP)
         assertEquals(codes, GestureMap.parseCodes(GestureMap.formatCodes(codes)))
         assertEquals("C107:0A01", GestureMap.codeKey("C107", byteArrayOf(0x0A, 0x01)))

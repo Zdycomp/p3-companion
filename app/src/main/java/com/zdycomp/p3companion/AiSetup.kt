@@ -40,6 +40,8 @@ object AiSetup {
                 addView(ui.icon(R.drawable.ic_lock, ui.s.onSurfaceVariant, 18), LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { marginEnd = ui.dp(8) })
                 addView(ui.body("Saved: " + maskAi(a, key), muted = true, sizeSp = 14f))
             })
+            // 4.2.1: the last step of getting a key: check it works.
+            if (provider == AiProvider.GEMINI) card.addView(ui.button("Test key", Btn.FILLED, R.drawable.ic_check, full = false) { testGeminiKey(a) })
             card.addView(ui.buttonRow(
                 ui.button("Replace key", Btn.TONAL, R.drawable.ic_edit, full = false) { keyDialog(a, provider) },
                 ui.button("Remove key", Btn.DANGER, R.drawable.ic_delete, full = false) {
@@ -50,6 +52,13 @@ object AiSetup {
                 },
             ))
         } else {
+            // 4.2.1: how to get a free Gemini key, in plain words, and what works without one.
+            if (provider == AiProvider.GEMINI) {
+                card.addView(ui.body(KeyNudge.MESSAGE, sizeSp = 14f))
+                card.addView(ui.body(KeyNudge.stepsText(), sizeSp = 14f).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
+                card.addView(ui.button("Open Google AI Studio", Btn.TONAL, R.drawable.ic_open_in_new, full = false) { openKeyPage(a, provider) })
+                card.addView(ui.body(KeyNudge.WORKS_WITHOUT, muted = true, sizeSp = 13f).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
+            }
             val field = ui.input("", "Paste your key here") { typed ->
                 if (typed.isNotBlank() && p.aiKey(provider) == null) {
                     p.setAiKey(provider, typed)
@@ -65,11 +74,7 @@ object AiSetup {
                 if (typed.isBlank()) a.toast("Paste your key first.")
                 else { p.setAiKey(provider, typed); a.toast("Key saved."); keySaved(a, provider); a.refresh() }
             })
-            card.addView(ui.button(if (provider == AiProvider.GEMINI) "Get a free Gemini key" else "Get a Claude key", Btn.TEXT, R.drawable.ic_open_in_new, full = false) {
-                runCatching {
-                    a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(if (provider == AiProvider.GEMINI) GEMINI_KEY_PAGE else CLAUDE_KEY_PAGE)))
-                }.onFailure { a.toast("No web browser found.") }
-            })
+            if (provider != AiProvider.GEMINI) card.addView(ui.button("Get a Claude key", Btn.TEXT, R.drawable.ic_open_in_new, full = false) { openKeyPage(a, provider) })
         }
 
         // Model. 4.0: for Gemini the app picks the newest Flash model from Google's own list unless one is typed here.
@@ -211,6 +216,23 @@ object AiSetup {
     }
 
     /** 4.0: a new Gemini key: read Google's model list for it at once (newest Flash for chat, the speech model). */
+    private fun openKeyPage(a: MainActivity, provider: AiProvider) {
+        runCatching {
+            a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(if (provider == AiProvider.GEMINI) GEMINI_KEY_PAGE else CLAUDE_KEY_PAGE)))
+        }.onFailure { a.toast("No web browser found.") }
+    }
+
+    /** 4.2.1: "Test key": reads Google's model list with the saved key and says plainly whether it works. */
+    private fun testGeminiKey(a: MainActivity) {
+        val p = a.prefs
+        a.toast("Testing your Gemini key…")
+        Thread {
+            val line = runCatching { AiClient.refreshGeminiModels(p, force = true) }.getOrNull()
+            val msg = KeyNudge.testLine(line, p.geminiModelsReport)
+            a.runOnUiThread { a.toast(msg); a.glasses.addLog("AI setup: $msg"); a.refresh() }
+        }.start()
+    }
+
     private fun keySaved(a: MainActivity, provider: AiProvider) {
         if (provider != AiProvider.GEMINI) return
         val p = a.prefs
