@@ -221,7 +221,7 @@ class FeatureLogicTest {
         assertTrue(FeatureWire.label("English").contains("Do not add medical advice. Say which parts were unreadable."))
         assertTrue(FeatureWire.money("English").startsWith("Identify the banknote(s) and coins: currency and value of each, and the total. Say if unsure."))
         assertTrue(FeatureWire.detailed("Spanish").contains("Use clock directions.") && FeatureWire.detailed("Spanish").contains("Spanish"))
-        assertEquals("Is a whole page visible, in focus? Answer yes or which edge is cut off.", FeatureWire.FRAME_CHECK)
+        assertEquals("Is the whole page visible and sharp? Answer with one word: yes, blurry, or the edge that is cut off (top, bottom, left or right).", FeatureWire.FRAME_CHECK)
         assertTrue(FeatureWire.guidePrompt("tie a tie").first.startsWith("Split this task into short spoken steps, one action each; mark steps that need a timer with its length."))
         assertTrue(FeatureWire.MEETING_SUMMARY.startsWith("Summarise this transcript: key points, decisions, action items with owners and dates if said."))
         assertTrue(FeatureWire.LOOK_RULE.startsWith("You can see what the user sees in the attached frame, taken just now."))

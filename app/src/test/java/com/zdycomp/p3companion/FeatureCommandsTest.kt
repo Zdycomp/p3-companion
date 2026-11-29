@@ -82,7 +82,8 @@ class FeatureCommandsTest {
         Row("go back a step", "guide.back"),
         Row("repeat the step", "guide.repeat"),
         Row("how many steps left", "guide.left"),
-        Row("does this look right", "guide.check"),
+        // 4.2.2: only while a guide is open (otherwise the words go to the AI).
+        Row("does this look right", "guide.check", state = CommandState(guideActive = true)),
         Row("stop the guide", "guide.stop"),
         Row("read this document", "doc.start"),
         Row("next page", "doc.page"),

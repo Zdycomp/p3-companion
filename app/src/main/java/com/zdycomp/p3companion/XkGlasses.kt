@@ -842,7 +842,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             try {
                 signInWith(key)
                 lastMessage = "Signed in. Everything is ready."
-                if (signedIn) runCatching { readSignInFacts() }
+                if (signedIn) signInFactsLater()
             } catch (e: Exception) {
                 lastError = e.message ?: "Couldn't sign in."
             } finally {
@@ -857,9 +857,23 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         if (!infoRead) {
             request("5713", Xk.ACTION_READ, ByteArray(0), 1_500)?.let { applyCounts(it) }
             infoRead = true
-            if (signedIn) readSignInFacts()
+            if (signedIn) signInFactsLater()
         }
         changed()
+    }
+
+    /** 4.2.2: devices whose sign-in facts were read in this run of the app. */
+    private val signInFactsDone = HashSet<String>()
+
+    /**
+     * 4.2.2: the sign-in reads (storage, 1017, 2600) once per device per run of the app, queued after the connection
+     * is ready (they used to hold up the command thread for up to 4.5 s at every connect and reconnect).
+     */
+    private fun signInFactsLater() {
+        val dev = prefs.glassesAddress ?: deviceName ?: "?"
+        if (!SignInReads.due(synchronized(signInFactsDone) { signInFactsDone.toSet() }, dev)) return
+        synchronized(signInFactsDone) { signInFactsDone += dev }
+        io.execute { if (link != null && signedIn) runCatching { readSignInFacts() } }
     }
 
     /**
@@ -867,13 +881,13 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
      * meaning isn't known yet). Nothing is written.
      */
     private fun readSignInFacts() {
-        runCatching { request("5712", Xk.ACTION_READ, ByteArray(0), 1_500) }.getOrNull()?.let { f ->
+        runCatching { request("5712", Xk.ACTION_READ, ByteArray(0), 1_000) }.getOrNull()?.let { f ->
             val info = GlassesStorage.parse(Xk.jsonObject(f)) ?: GlassesStorage.parseText(f.json())
             if (info != null) { storage = info; addLog(info.line + " (5712: ${info.freeBytes} of ${info.totalBytes} bytes)") }
             else addLog("Glasses storage (5712): no usable answer" + (f.errCode?.takeIf { it != 0 }?.let { " (${Xk.errorText(it)})" } ?: ""))
         }
         for (node in SignInReads.NODES) {
-            val f = runCatching { request(node, Xk.ACTION_READ, ByteArray(0), 1_500) }.getOrNull()
+            val f = runCatching { request(node, Xk.ACTION_READ, ByteArray(0), 1_000) }.getOrNull()
             addLog(SignInReads.line(node, f?.let { hex(it.data.take(64).toByteArray()) }, f?.errCode?.takeIf { it != 0 }?.let { Xk.errorText(it) }))
         }
     }

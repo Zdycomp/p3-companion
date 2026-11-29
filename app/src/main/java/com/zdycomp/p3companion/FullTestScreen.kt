@@ -75,10 +75,18 @@ class FullTestScreen(private val a: MainActivity) : Screen {
             ))
         }
         col.addView(st, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = ui.dp(8) })
-        return ui.screen("Full glasses test", col, back = { a.showDiagnostics() })
+        return ui.screen("Full glasses test", col, back = { goBack() })
     }
 
     override fun onHidden() { visible = false }
+
+    /** 4.2.2: the back arrow and the system back go to where the test was opened (Diagnostics or Features). */
+    private fun goBack() { a.show(a.fullTestFrom) }
+
+    override fun onBack(): Boolean { goBack(); return true }
+
+    /** 4.2.2: the screen was left (another screen, or the app went to the background): a running test ends. */
+    fun left() { if (running) finish("left") }
 
     private fun redraw() { if (visible) a.refresh() }
 
@@ -187,8 +195,9 @@ class FullTestScreen(private val a: MainActivity) : Screen {
             if (!SafeNodes.languageWriteOk(list, target)) { done(FullTest.Result(FullStep.LANGUAGE, FullTest.Status.NONE, "no tag from the glasses' own list to write; nothing written")); return@readPromptLanguage }
             g.testRequest("2420", SafeNodes.WRITE, PromptLanguage.payload(target), optedIn = true) { w ->
                 g.readPromptLanguage { _, back ->
+                    val accepted = w.answered && w.error == null
                     val restore = { text: String ->
-                        if (back != null && back != cur && SafeNodes.languageWriteOk(list, cur)) g.testRequest("2420", SafeNodes.WRITE, PromptLanguage.payload(cur), optedIn = true) { r2 ->
+                        if (FullTest.mustRestoreLanguage(accepted, target, cur, back) && SafeNodes.languageWriteOk(list, cur)) g.testRequest("2420", SafeNodes.WRITE, PromptLanguage.payload(cur), optedIn = true) { r2 ->
                             done(FullTest.Result(FullStep.LANGUAGE, FullTest.Status.PASS, "$text; set back to $cur (${r2.error ?: if (r2.answered) "ok" else "no answer"})"))
                         } else done(FullTest.Result(FullStep.LANGUAGE, if (w.answered && w.error == null) FullTest.Status.PASS else FullTest.Status.INFO, "$text; nothing to restore"))
                     }

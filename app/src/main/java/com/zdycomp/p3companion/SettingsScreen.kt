@@ -332,17 +332,24 @@ class SettingsScreen(private val a: MainActivity) : Screen {
         val g = ui.group()
         val map = p.gestureMap
         // 4.2.1: only the inputs these glasses really have (the 4.2.0 full glasses test on an E13C-5).
-        for (row in GlassesInputs.ROWS) {
-            val gesture = row.gesture ?: continue
+        val hasKey = p.aiKey() != null
+        fun inputRow(title: String, gesture: Gesture, detail: String?): View {
             val act = GestureMap.actionFor(map, gesture)
-            g.addView(ui.listRow(row.title, act.label + " · " + row.detail, null, null) {
-                ui.sheet(row.title, HwAction.values().map { choice ->
+            // 4.2.2: without an AI key "what am I looking at" takes a photo, and the row says so.
+            val now = NoKey.action(act, hasKey)
+            val label = if (now != act) "${act.label} (takes a photo until an AI key is added)" else act.label
+            return ui.listRow(title, label + (detail?.let { " · $it" } ?: ""), null, null) {
+                ui.sheet(title, HwAction.values().map { choice ->
                     SheetItem(choice.label, selected = choice == act) {
                         p.gestureMap = p.gestureMap.toMutableMap().also { it[gesture] = choice }
                         a.gesturesChanged(); a.refresh()
                     }
                 }).show()
-            })
+            }
+        }
+        for (row in GlassesInputs.ROWS) {
+            val gesture = row.gesture ?: continue
+            g.addView(inputRow(row.title, gesture, row.detail))
         }
         val learned = p.gestureCodes
         g.addView(note(GlassesInputs.NOTE + " The rear button also sends play/pause; the app runs only the rear button's action."))
@@ -350,8 +357,9 @@ class SettingsScreen(private val a: MainActivity) : Screen {
         g.addView(ui.choiceRow("Glasses taps control", TapsControl.values().map { it.label }, p.tapsControl.ordinal) { i ->
             p.tapsControl = TapsControl.values()[i]; HardwareKeys.refresh(a, a.assistant.voiceChatOn, p.mediaKeysAlways)
         }.apply { setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(4)) })
-        g.addView(note("P3 Companion: the app holds the glasses' media keys while they're connected, except while another app plays music. " +
-            "My music app: they go to your music app, except during voice chat."))
+        g.addView(note("P3 Companion: the app holds the glasses' media keys while it's open and they're connected, except while another app plays music " +
+            "(the keys then stay with your music app until you open this app again). With the app in the background it keeps them only when a tap " +
+            "does something there (a photo, a burst, the flashlight or volume). My music app: they always go to your music app."))
         g.addView(ui.switchRow("Media keys always", "The glasses' play/pause and skip keys control the app whenever it's open (music apps won't get them then)",
             p.mediaKeysAlways, R.drawable.ic_play) { p.mediaKeysAlways = it; HardwareKeys.refresh(a, a.assistant.voiceChatOn, it) })
         if (learned.isNotEmpty()) g.addView(ui.listRow("Forget learned touch codes", null, R.drawable.ic_delete, null) {
@@ -364,6 +372,13 @@ class SettingsScreen(private val a: MainActivity) : Screen {
             }
         })
         col.addView(g)
+
+        // 4.2.2: the other inputs, for other headsets and touch pushes (the E13C-5 doesn't send these).
+        col.addView(ui.sectionLabel("More inputs"))
+        val more = ui.group()
+        more.addView(note("Other headsets, hardware test codes and the hands-free voice-dial key. The E13C-5 sends only the four inputs above."))
+        for (gesture in GlassesInputs.MORE) more.addView(inputRow(gesture.label, gesture, null))
+        col.addView(more)
     }
 
     // ---------------- Import ----------------

@@ -65,6 +65,7 @@ object SettingsBackup {
         "user_stopped", "preview_action", "asked_", "last_import", "last_seen_version",
         "live_path", "live_probe_", "live_quality_", "live_hq", "recognizer_service", "recognizer_", "sr_token", "sr_url", "sr_http_ok",
         "sos_contacts", "notif_vip_people", "notif_vip_apps", "notif_seen_apps", "guide_json",
+        "internal_token", "find_tone_volume", "exact_alarms_seen",
     )
 
     fun isSecret(key: String): Boolean = NEVER.any { key == it || (it.endsWith("_") && key.startsWith(it)) }

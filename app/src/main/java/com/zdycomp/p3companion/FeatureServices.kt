@@ -79,21 +79,33 @@ object FeatureNotify {
         })
     }
 
+    /** Opens the app; 4.2.2: with this install's own token, so internal-only actions (SOS, stop the meeting) run. */
     fun openApp(ctx: Context, action: String? = null, req: Int = 0): PendingIntent = PendingIntent.getActivity(
-        ctx, req, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).also { i -> action?.let { i.action = it } },
+        ctx, req, internal(ctx, action),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    fun show(ctx: Context, id: Int, title: String, text: String, alert: Boolean, content: PendingIntent? = null, vararg actions: Notification.Action) {
+    /** An intent for MainActivity carrying the app's own token ([IntentGuard]). */
+    fun internal(ctx: Context, action: String?): Intent = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .also { i -> action?.let { i.action = it } }.putExtra(IntentGuard.EXTRA_TOKEN, Prefs(ctx).internalToken)
+
+    /** 4.2.2: whether the app may post notifications (Android 13+ asks; they can also be switched off). */
+    fun allowed(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        return runCatching { ctx.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ?: false }.getOrDefault(false)
+    }
+
+    /** Posts a notification; 4.2.2: false when notifications are off (nothing was shown). */
+    fun show(ctx: Context, id: Int, title: String, text: String, alert: Boolean, content: PendingIntent? = null, vararg actions: Notification.Action): Boolean {
         channels(ctx)
-        if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (!allowed(ctx)) return false
         val n = Notification.Builder(ctx, if (alert) ALERTS else CHANNEL)
             .setSmallIcon(if (alert) android.R.drawable.ic_lock_idle_alarm else android.R.drawable.ic_dialog_info)
             .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setAutoCancel(true).setContentIntent(content ?: openApp(ctx))
             .setCategory(if (alert) Notification.CATEGORY_REMINDER else Notification.CATEGORY_STATUS)
         actions.forEach { n.addAction(it) }
-        runCatching { ctx.getSystemService(NotificationManager::class.java)?.notify(id, n.build()) }
+        return runCatching { ctx.getSystemService(NotificationManager::class.java)?.notify(id, n.build()) }.isSuccess
     }
 
     fun cancel(ctx: Context, id: Int) { runCatching { ctx.getSystemService(NotificationManager::class.java)?.cancel(id) } }
@@ -245,12 +257,29 @@ object FindTone {
         }
     }
 
+    private var prefs: Prefs? = null
+
+    /**
+     * 4.2.2: the volume from before a find tone that never got to put it back (the app was closed during the
+     * tone) is restored: at the next start of the app or of the tone.
+     */
+    fun restoreSaved(context: Context) {
+        val p = Prefs(context)
+        val v = p.findToneVolume
+        if (v < 0 || tone != null) return
+        context.applicationContext.getSystemService(AudioManager::class.java)?.let { m -> runCatching { m.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0) } }
+        p.findToneVolume = -1
+    }
+
     fun start(seconds: Int = 60, context: Context? = null) {
         stop()
+        context?.let { restoreSaved(it) }
         tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, ToneGenerator.MAX_VOLUME) }.getOrNull() ?: return
         context?.applicationContext?.getSystemService(AudioManager::class.java)?.let { m ->
             runCatching {
                 volumeBefore = m.getStreamVolume(AudioManager.STREAM_MUSIC)
+                // Saved first, so a tone cut short by the app closing still gets the volume back later.
+                prefs = Prefs(context).also { it.findToneVolume = volumeBefore }
                 m.setStreamVolume(AudioManager.STREAM_MUSIC, m.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
                 am = m
             }
@@ -265,6 +294,8 @@ object FindTone {
         tone = null
         val m = am
         if (m != null && volumeBefore >= 0) runCatching { m.setStreamVolume(AudioManager.STREAM_MUSIC, volumeBefore, 0) }
+        prefs?.findToneVolume = -1
+        prefs = null
         am = null
         volumeBefore = -1
     }
@@ -314,6 +345,12 @@ class ReminderReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED -> { ReminderScheduler.rescheduleAll(app); return }
+            // 4.2.2: alarms and reminders allowed (Android 12+): every reminder and check-in is set again, exact this time.
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
+                ReminderScheduler.rescheduleAll(app)
+                Prefs(app).exactAlarmsSeen = ReminderScheduler.exactAllowed(app)
+                return
+            }
             ReminderScheduler.ACTION_OK -> {
                 val open = FeatureStores.reminders(app).answerCheckIns()
                 open.forEach { ReminderScheduler.cancel(app, it.id); FeatureNotify.cancel(app, NOTIFY_BASE + it.id) }
@@ -410,6 +447,8 @@ class NotificationReader : NotificationListenerService() {
             val seen = prefs.notifSeenApps
             if (pkg !in seen) prefs.notifSeenApps = linkedMapOf(pkg to label) + seen
         }
+        // 4.2.2: switched off, nothing else happens (no glasses link, no voice): the app list above is all that's kept.
+        if (!prefs.notifReader) return
         if (!NotifQueue.fresh(NotifPolicy.key(item), System.currentTimeMillis())) return
         main.post {
             val glasses = XkGlasses.get(this, prefs)
@@ -497,6 +536,15 @@ object MeetingRecorder {
         rec = null
     }
 
+    /** 4.2.2: Android refused the recording notification (the foreground service): the recording stops, what was kept stays. */
+    fun foregroundRefused(e: Throwable) {
+        main.post {
+            if (rec == null) return@post
+            stopRecorder()
+            status = "Recording stopped: Android didn't allow it to keep running (${e.javaClass.simpleName}). Keep the app open while recording."
+        }
+    }
+
     /** Stops; [done] gets the meeting folder (null when nothing was recorded). Transcribing is [process]. */
     fun stop(ctx: Context): File? {
         if (rec == null) return null
@@ -534,6 +582,30 @@ object MeetingRecorder {
         }
     }
 
+    /** 4.2.2: the recording's parts, in order. */
+    fun parts(d: File): List<File> = d.listFiles { f -> f.name.endsWith(".aac") && f.length() > 0 }?.sortedBy { it.name }.orEmpty()
+
+    /** 4.2.2: about how long the recording is (32 kbit/s AAC). */
+    fun minutes(d: File): Int = (parts(d).sumOf { it.length() } * 8 / 32_000 / 60).toInt()
+
+    /** 4.2.2: a share sheet with the recording (its audio parts) and the transcript and summary when there are any. */
+    fun share(ctx: Context, d: File): Boolean {
+        val uris = ArrayList(parts(d).map { ClipProvider.meetingUri(ctx, d.name, it.name) })
+        if (uris.isEmpty()) return false
+        val text = listOfNotNull(summary(d), transcript(d)?.takeIf { it.isNotBlank() }).joinToString("\n\n")
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).setType("audio/aac").putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            .putExtra(Intent.EXTRA_SUBJECT, "Meeting ${d.name.removePrefix("meet-")}").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (text.isNotEmpty()) send.putExtra(Intent.EXTRA_TEXT, text)
+        return runCatching { ctx.startActivity(Intent.createChooser(send, "Share the meeting").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }.isSuccess
+    }
+
+    /** 4.2.2: deletes a recorded meeting (not the one recording now). */
+    fun delete(d: File): Boolean {
+        if (rec != null && d == dir) return false
+        if (d.parentFile?.name != "meetings") return false
+        return d.deleteRecursively()
+    }
+
     fun summary(d: File): String? = File(d, "summary.txt").takeIf { it.isFile }?.readText()
     fun transcript(d: File): String? = File(d, "transcript.txt").takeIf { it.isFile }?.readText()
 }
@@ -543,7 +615,7 @@ class MeetingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         FeatureNotify.channels(this)
-        val stop = PendingIntent.getActivity(this, 3, Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_MEETING_STOP).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        val stop = PendingIntent.getActivity(this, 3, FeatureNotify.internal(this, MainActivity.ACTION_MEETING_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(this, FeatureNotify.CHANNEL)
             .setSmallIcon(android.R.drawable.presence_audio_online)
@@ -553,9 +625,12 @@ class MeetingService : Service() {
             .setContentIntent(FeatureNotify.openApp(this))
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_media_pause), "Stop", stop).build())
             .build()
-        runCatching {
+        // 4.2.2: a refused start (Android 14+ while in the background, or no microphone permission) stops the
+        // recorder and this service at once, instead of leaving a service that never went foreground (a crash).
+        val started = runCatching {
             if (Build.VERSION.SDK_INT >= 30) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(ID, n)
         }
+        started.exceptionOrNull()?.let { MeetingRecorder.foregroundRefused(it); stopSelf(); return START_NOT_STICKY }
         if (!MeetingRecorder.recording) stopSelf()
         return START_NOT_STICKY
     }
@@ -579,6 +654,8 @@ object SoundWatch {
     @Volatile var lastAlert: String? = null; private set
     @Volatile var levelDb = -120.0; private set
     private var thread: Thread? = null
+    /** 4.2.2: each start has its own number; a capture thread from an earlier start ends instead of running beside the new one. */
+    @Volatile private var generation = 0
     private val main = Handler(Looper.getMainLooper())
 
     @Suppress("MissingPermission")
@@ -587,12 +664,13 @@ object SoundWatch {
         val app = ctx.applicationContext
         if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return "Allow the microphone first."
         running = true
+        val mine = ++generation
         SoundWatchService.start(app)
         thread = Thread({
             val det = SoundAlertDetector()
             val buf = ShortArray(1_600)
             var rec: AudioRecord? = null
-            while (running) {
+            while (running && generation == mine) {
                 if (micBusy()) { rec?.let { runCatching { it.stop(); it.release() } }; rec = null; Thread.sleep(500); continue }
                 if (rec == null) {
                     rec = runCatching {
@@ -614,6 +692,7 @@ object SoundWatch {
 
     fun stop(ctx: Context) {
         running = false
+        generation++
         thread = null
         SoundWatchService.stop(ctx.applicationContext)
     }
@@ -638,9 +717,11 @@ class SoundWatchService : Service() {
             .setContentText("Smoke and CO patterns, sirens, repeated beeps. Not a certified safety device.")
             .setOngoing(true).setContentIntent(FeatureNotify.openApp(this))
             .build()
-        runCatching {
+        // 4.2.2: a refused start stops the listening and this service, so no service is left that never went foreground.
+        val started = runCatching {
             if (Build.VERSION.SDK_INT >= 30) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(ID, n)
         }
+        if (started.isFailure) { SoundWatch.stop(this); stopSelf(); return START_NOT_STICKY }
         if (!SoundWatch.running) stopSelf()
         return START_NOT_STICKY
     }

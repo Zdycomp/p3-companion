@@ -86,10 +86,12 @@ class MediaKeysTest {
         assertFalse(MediaKeys.shouldHold(TapsControl.APP, glassesConnected = false, voiceChat = false, otherMusicPlaying = false, always = false))
         assertFalse(MediaKeys.shouldHold(TapsControl.APP, glassesConnected = true, voiceChat = false, otherMusicPlaying = true, always = false))
         assertTrue(MediaKeys.shouldHold(TapsControl.APP, glassesConnected = true, voiceChat = true, otherMusicPlaying = true, always = false))
-        // My music app: never, except during voice chat or with the old "always" switch.
+        // 4.2.2, My music app: never (voice chat and the old "always" switch included): the keys are fully released.
         assertFalse(MediaKeys.shouldHold(TapsControl.MUSIC, glassesConnected = true, voiceChat = false, otherMusicPlaying = false, always = false))
-        assertTrue(MediaKeys.shouldHold(TapsControl.MUSIC, glassesConnected = true, voiceChat = true, otherMusicPlaying = false, always = false))
-        assertTrue(MediaKeys.shouldHold(TapsControl.MUSIC, glassesConnected = false, voiceChat = false, otherMusicPlaying = true, always = true))
+        assertFalse(MediaKeys.shouldHold(TapsControl.MUSIC, glassesConnected = true, voiceChat = true, otherMusicPlaying = false, always = false))
+        assertFalse(MediaKeys.shouldHold(TapsControl.MUSIC, glassesConnected = false, voiceChat = false, otherMusicPlaying = true, always = true))
+        // Only a test that captures the keys holds them then.
+        assertTrue(MediaKeys.shouldHold(TapsControl.MUSIC, glassesConnected = false, voiceChat = false, otherMusicPlaying = true, always = false, pinned = true))
     }
 
     @Test fun silentClipAndLogLine() {

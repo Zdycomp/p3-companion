@@ -66,7 +66,7 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
         // ---- Memory (#1) ----
         val mem = FeatureStores.memory(a).all()
         card(col, MEMORY, "Remember this · ask my memory", R.drawable.ic_history,
-            "\"remember that my room is 412\", \"remember this\", \"where did I put my keys\", \"ask my memory …\", \"forget that\"", anchors).apply {
+            "\"remember that my room is 412\", \"remember this\", \"where did I put my keys\", \"ask my memory …\", \"forget that\" (asks first)", anchors).apply {
             addView(ui.body("${mem.size} memor${if (mem.size == 1) "y" else "ies"} on this phone.", sizeSp = 13f))
             mem.filter { it.kind != MemoryKind.LOG }.takeLast(12).reversed().forEach { e ->
                 val what = e.text.ifBlank { e.caption ?: e.kind.label }
@@ -84,7 +84,7 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
                 btn("Ask my memory", R.drawable.ic_chat) { ask("Ask my memory", "What's my room number?", "Ask") { run(Match("mem.ask", mapOf("q" to it))) } },
                 btn("Forget all memories", R.drawable.ic_delete_sweep, Btn.DANGER) {
                     a.confirm("Forget all memories?", "Every memory, parking spot, place and log item on this phone is deleted. This can't be undone.", "Forget all") {
-                        FeatureStores.memory(a).clear(); a.snack("All memories forgotten."); a.refresh()
+                        FeatureStores.memory(a).forgetAll(); a.snack("All memories forgotten."); a.refresh()
                     }
                 },
             ))
@@ -138,9 +138,14 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
         card(col, NOTIFICATIONS, "Notification reader (VIP only, read only)", R.drawable.ic_notifications,
             "\"read my notifications\", \"who messaged me\", \"pause notifications\", \"resume notifications\"", anchors).apply {
             val allowed = NotificationReader.enabled(a)
-            if (!allowed) addView(ui.banner("Android needs you to allow notification access. The app only reads the apps you pick below, and never replies or sends anything.", Tone.INFO, "Allow") {
+            if (!allowed) addView(ui.banner("Android needs you to allow notification access. The app only reads the apps you pick below, and never replies or sends anything. " +
+                "If P3 Companion is greyed out there (an app installed from a file), first open App info for P3 Companion, tap the ⋮ menu at the top right, " +
+                "tap Allow restricted settings, then come back and allow it.", Tone.INFO, "Allow") {
                 a.launch(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             })
+            if (!allowed) addView(ui.buttonRow(btn("App info") {
+                a.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.packageName)))
+            }))
             addView(ui.switchRow("Read VIP notifications aloud", "While the glasses are connected; never during a call or a voice turn", p.notifReader, enabled = allowed) { p.notifReader = it })
             addView(ui.switchRow("Paused", null, p.notifPaused) { p.notifPaused = it })
             val seen = p.notifSeenApps
@@ -172,19 +177,37 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
             "\"record this meeting\" (asks that everyone agreed), \"stop the meeting\", \"summarize the meeting\"", anchors).apply {
             if (MeetingRecorder.recording) addView(ui.banner("Recording a meeting since ${stamp(MeetingRecorder.startedAt)}.", Tone.BAD, "Stop") { run(Match("meet.stop")) })
             MeetingRecorder.status?.let { addView(ui.body(it, sizeSp = 13f)) }
-            addView(ui.body("Records with the phone's mic (put it on the table) in 5-minute parts, kept on the phone. Gemini writes the transcript and a summary " +
+            addView(ui.body("Records with the phone's mic (put it on the table) in 5-minute parts, kept on the phone (about 14 MB an hour). Gemini writes the transcript and a summary " +
                 "with decisions and action items. Recording people without their agreement may be illegal where you are.", muted = true, sizeSp = 13f))
+            if (p.aiKey(AiProvider.GEMINI) == null) addView(ui.body("No Gemini key: recordings are kept as audio you can play or share, with no transcript or summary.", sizeSp = 13f))
             if (!MeetingRecorder.recording) addView(ui.buttonRow(btn("Record a meeting", R.drawable.ic_record) {
                 a.confirm("Record this meeting?", "Everyone here should know and agree. The glasses will say that recording started.", "Everyone agreed") {
                     a.features.run(Match("meet.start"))?.after?.invoke()
                 }
             }))
+            // 4.2.2: each recording can be played, shared (its audio, and the transcript when there is one) and deleted.
             MeetingRecorder.meetings(a).take(5).forEach { d ->
                 val sum = MeetingRecorder.summary(d)
-                addView(ui.listRow(d.name.removePrefix("meet-"), sum?.lineSequence()?.firstOrNull()?.take(80) ?: "No summary yet", R.drawable.ic_mic) {
-                    ui.dialog("Meeting ${d.name.removePrefix("meet-")}", sum ?: "No summary yet.", confirm = "Share transcript", dismiss = "Close") {
-                        a.shareText("Meeting ${d.name}", (sum?.let { "$it\n\n" } ?: "") + (MeetingRecorder.transcript(d) ?: "")); true
-                    }
+                val name = d.name.removePrefix("meet-")
+                val mins = MeetingRecorder.minutes(d)
+                addView(ui.listRow(name, (sum?.lineSequence()?.firstOrNull()?.take(80) ?: "No summary") + " · about $mins min", R.drawable.ic_mic) {
+                    ui.sheet("Meeting $name", listOfNotNull(
+                        SheetItem("Play the recording", R.drawable.ic_play) {
+                            val parts = MeetingRecorder.parts(d)
+                            if (parts.isEmpty()) a.snack("This recording has no audio.")
+                            else VoiceClips.play(a, parts, onEach = { a.snack("Playing ${it.name.removeSuffix(".aac")} on the phone's speaker…") }) { err -> a.snack(err?.let { "Couldn't play: $it" } ?: "Finished.") }
+                        },
+                        SheetItem("Stop playing", R.drawable.ic_stop) { VoiceClips.stop() },
+                        sum?.let { SheetItem("Read the summary", R.drawable.ic_text_fields) { ui.dialog("Meeting $name", it, confirm = "Close") { true } } },
+                        SheetItem("Share", R.drawable.ic_share) { if (!MeetingRecorder.share(a, d)) a.snack("This recording has no audio to share.") },
+                        SheetItem("Delete", R.drawable.ic_delete, danger = true) {
+                            a.confirm("Delete this meeting?", "Its recording, transcript and summary are deleted from this phone.", "Delete") {
+                                VoiceClips.stop()
+                                a.snack(if (MeetingRecorder.delete(d)) "Meeting deleted." else "Couldn't delete it (still recording?).")
+                                a.refresh()
+                            }
+                        },
+                    ))
                 })
             }
         }
@@ -192,7 +215,8 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
         // ---- Task guide (#7) ----
         val g = f.guide
         card(col, GUIDE, "Step-by-step guide", R.drawable.ic_check_circle,
-            "\"walk me through making pizza dough\", then tap or \"next step\", double tap or \"repeat the step\", \"go back a step\", \"how many steps left\", \"does this look right\", \"stop the guide\"", anchors).apply {
+            "\"walk me through making pizza dough\", then tap the glasses or say \"next step\" (or \"what's next\"), double tap or \"repeat the step\", \"go back a step\", " +
+                "\"how many steps left\", \"does this look right\", \"stop the guide\". It closes after 30 minutes unused or when the app closes; \"resume the guide\" opens it again.", anchors).apply {
             if (g == null) addView(ui.buttonRow(btn("Start a guide", R.drawable.ic_add) { ask("Walk me through", "replacing a faucet cartridge", "Start") { run(Match("guide.start", mapOf("task" to it))) } }))
             else {
                 addView(ui.text(g.title, Type.TITLE_SMALL))
@@ -221,7 +245,8 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
 
         // ---- Documents (#10) ----
         card(col, DOCS, "Multi-page document reader", R.drawable.ic_text_fields,
-            "\"read this document\", tap or \"next page\" for each page, \"done\", then \"read it\", \"summarize the document\" or any question", anchors).apply {
+            "\"read this document\", tap or \"next page\" for each page, the rear button or \"done\" to finish, then \"read it\", \"summarize the document\" or any question", anchors).apply {
+            if (p.aiKey(AiProvider.GEMINI) == null) addView(ui.body("No Gemini key: the pages are saved as photos, but they can't be read to you.", sizeSp = 13f))
             addView(ui.body(when { f.docScanning -> "Scanning pages…"; f.docText != null -> "A document is ready."; else -> "No document yet." }, sizeSp = 13f))
             addView(ui.buttonRow(
                 if (f.docScanning) btn("Next page") { run(Match("doc.page")) } else btn("Read a document") { run(Match("doc.start")) },
@@ -277,7 +302,18 @@ class FeaturesScreen(private val a: MainActivity) : Screen {
 
         // ---- Safety (#18) ----
         card(col, SAFETY, "SOS and check-in", R.drawable.ic_warning,
-            "\"SOS\" (5 seconds to cancel), \"check on me in 30 minutes\", \"I'm OK\"", anchors).apply {
+            "\"SOS\" or \"send SOS\" (5 seconds to cancel), \"check on me in 30 minutes\", \"I'm OK\"", anchors).apply {
+            // 4.2.2: a missed check-in offers the SOS text in a notification, so it needs notifications on.
+            if (!FeatureNotify.allowed(a)) addView(ui.banner("Notifications are off for P3 Companion, so a missed check-in can't show its SOS button and an SOS from the background can't open the text.",
+                Tone.WARN, "Turn on") {
+                a.withNotifications {
+                    if (!FeatureNotify.allowed(a)) a.launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, a.packageName))
+                    a.refresh()
+                }
+            })
+            if (!ReminderScheduler.exactAllowed(a) && Build.VERSION.SDK_INT >= 31) addView(ui.banner("Check-ins may come a few minutes late until you allow alarms and reminders.", Tone.WARN, "Allow") {
+                a.launch(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + a.packageName)))
+            })
             addView(ui.body("SOS opens your messages app with a text and a map link to where you are, to these numbers. You press Send: nothing is sent by itself.", muted = true, sizeSp = 13f))
             addView(ui.input(p.sosContacts, "SOS numbers: +1 401 555 0100, …") { p.sosContacts = it; a.refresh() })
             addView(ui.body("${Sos.numbers(p.sosContacts).size} number(s) set.", muted = true, sizeSp = 13f))

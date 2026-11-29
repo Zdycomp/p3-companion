@@ -187,7 +187,7 @@ Results are spoken through the glasses and shown in the chat. "Net" = needs the 
 | `mem.save` | "remember that my room is 412", "note that …", "remember this" (photo) | Saves a note (or a glasses photo with a one-line caption) with time and place in the app-private memory | photo caption only | no |
 | `mem.ask` | "where did I put my keys", "ask my memory …", "do you remember …", "what did I tell you about …" | Answers only from the newest 200 memories (text, never photos); offline: the best word match | yes (offline fallback) | no |
 | `mem.list` | "what do you remember", "show my memories" | Opens the memory list | no | no |
-| `mem.forget_last` | "forget that", "forget the last one" | Deletes the newest memory | no | no |
+| `mem.forget_last` | "forget that", "forget the last one" | 4.2.2: names the newest memory you made and asks for a spoken yes; never the glasses' last-seen place | no | yes |
 | `mem.forget_all` | "forget all memories", "delete my memories" | Deletes every memory (also a button) | no | **yes** |
 | `park.save` | "I parked here", "remember where I parked", "mark this spot" | Phone GPS (up to 10 s for ≤20 m), address, optional glasses photo | no | no |
 | `park.find` | "where did I park", "find my car", "how far is my car" | "Your car is 240 metres away, at 10 o'clock." (compass) | no | no |
@@ -199,7 +199,7 @@ Results are spoken through the glasses and shown in the chat. "Net" = needs the 
 | `rem.cancel` | "cancel the last reminder" | | no | no |
 | `checkin.set` | "check on me in 30 minutes" | "Are you OK?" then, 2 minutes unanswered, a notification that opens the SOS text | no | no |
 | `checkin.ok` | "I'm OK", "I'm fine" | Answers the check-in | no | no |
-| `sos.start` | "SOS", "send an SOS", "emergency" | 5-second countdown (tap or "stop" cancels), then the messages app opens with a text and a map link; **you press Send** | no | countdown |
+| `sos.start` | "SOS", "send SOS" (4.2.2: not "emergency" or "I need help") | 5-second countdown (tap or "stop" cancels), then the messages app opens with a text and a map link; **you press Send** | no | countdown |
 | `clip.save` | "clip that", "save a clip", "save the last 30 seconds" (live view open) | Writes the last 30 s of live video to an MP4 in the album ("save that" alone stays the live snapshot) | no | no |
 | `look.start` / `look.stop` | "look with me" / "stop looking" | Live view plus voice chat; each question carries the newest live picture; ends after 2 idle minutes | yes | no |
 | `notif.read` / `notif.who` | "read my notifications" / "who messaged me" | VIP messages waiting (read only; never replies) | no | no |
@@ -209,7 +209,8 @@ Results are spoken through the glasses and shown in the chat. "Net" = needs the 
 | `meet.summary` | "summarize the meeting", "what were the action items" | Reads the last summary | no | no |
 | `guide.start` | "walk me through making pizza dough", "guide me through …", "how to … step by step" | Gemini splits it into spoken steps (timers start reminders) | yes | no |
 | `guide.next` / `guide.back` / `guide.repeat` / `guide.left` / `guide.stop` | "next step" (or a tap, or "next"), "go back a step", "repeat the step" (or a double tap), "how many steps left", "stop the guide" | | no | no |
-| `guide.check` | "does this look right" | A photo checked against the current step | yes | no |
+| `guide.check` | "does this look right" (4.2.2: only while a guide is open) | A photo checked against the current step | yes | no |
+| `guide.resume` | "resume the guide", "continue the guide" | 4.2.2: opens the guide saved before the app closed, or one closed after 30 idle minutes | no | no |
 | `ai.find` | "find the door", "look for the exit sign", "is there a bench nearby" | Clock direction, distance and a landmark (the live picture when live view is open) | yes | no |
 | `ai.label` | "read the label", "when does this expire", "what are the ingredients" | Name, ingredients, allergens, expiry, directions; the short version spoken, the rest shown | yes | no |
 | `ai.money` | "what bill is this", "how much money is this" | Banknotes and coins with the total | yes | no |

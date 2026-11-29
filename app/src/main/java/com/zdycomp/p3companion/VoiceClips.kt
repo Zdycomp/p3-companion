@@ -115,21 +115,32 @@ class ClipProvider : ContentProvider() {
         fun authority(context: Context) = context.packageName + ".clips"
         fun uri(context: Context, name: String): Uri = Uri.parse("content://${authority(context)}/$name")
         private val NAME = Regex("^[a-z0-9-]{1,64}\\.wav$")
+        private val MEETING = Regex("^meet-\\d{8}-\\d{6}$")
+        private val CHUNK = Regex("^chunk-\\d{3}\\.aac$")
 
         /** True for a file name this provider will serve. */
         fun nameOk(name: String?): Boolean = name != null && NAME.matches(name)
+
+        /** 4.2.2: a meeting recording's part, content://…/meetings/meet-20261129-101500/chunk-001.aac. */
+        fun meetingUri(context: Context, folder: String, chunk: String): Uri = Uri.parse("content://${authority(context)}/meetings/$folder/$chunk")
+
+        /** 4.2.2: true for the path segments of a meeting part this provider will serve (nothing else under files/). */
+        fun meetingOk(segments: List<String>): Boolean =
+            segments.size == 3 && segments[0] == "meetings" && MEETING.matches(segments[1]) && CHUNK.matches(segments[2])
     }
 
     override fun onCreate(): Boolean = true
 
     private fun file(uri: Uri): File? {
         val ctx = context ?: return null
+        val segs = uri.pathSegments
+        if (meetingOk(segs)) return File(File(MeetingRecorder.root(ctx), segs[1]), segs[2]).takeIf { it.isFile }
         val name = uri.lastPathSegment
-        if (!nameOk(name) || uri.pathSegments.size != 1) return null
+        if (!nameOk(name) || segs.size != 1) return null
         return File(VoiceClips.dir(ctx), name!!).takeIf { it.isFile }
     }
 
-    override fun getType(uri: Uri): String? = if (file(uri) != null) "audio/wav" else null
+    override fun getType(uri: Uri): String? = file(uri)?.let { if (it.name.endsWith(".aac")) "audio/aac" else "audio/wav" }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         if (mode != "r") throw SecurityException("read only")

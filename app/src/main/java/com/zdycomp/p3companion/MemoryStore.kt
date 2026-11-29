@@ -85,6 +85,18 @@ class MemoryStore(private val file: File) {
 
     fun update(e: MemoryEntry) = rewrite { list -> list.map { if (it.id == e.id) e else it } }
 
+    /**
+     * 4.2.2: changes the entry with [id] as it is in the file now (not a copy read earlier, which would undo a
+     * change made in between: a photo, a caption, an address). Nothing happens when it's gone.
+     */
+    fun modify(id: String, change: (MemoryEntry) -> MemoryEntry) = rewrite { list -> list.map { if (it.id == id) change(it) else it } }
+
+    /** 4.2.2: [e] becomes the only entry of its kind (the glasses' last-seen place is kept once, not once per drop). */
+    fun putSingle(e: MemoryEntry) = rewrite { list -> list.filter { it.kind != e.kind } + e }
+
+    /** 4.2.2: "forget all memories": everything the owner saved; the app's own entries ([MemoryRules.automatic]) stay. */
+    fun forgetAll() = rewrite { list -> list.filter { MemoryRules.automatic(it) } }
+
     fun delete(id: String) = rewrite { list -> list.filter { it.id != id } }
 
     /** "Forget all memories". */

@@ -1,5 +1,70 @@
 # Changelog
 
+## 4.2.2 (versionCode 20)
+
+A stability release after "there's too many bugs" in 4.2.1. Two read-only reviews' findings were checked in the
+code first; the real ones are fixed below. Framework only, no libraries. Four tests were updated for deliberately
+changed behaviour (guide-only `guide.check`, "My music app" never holds the keys, the page-check prompt); 19 new tests
+in `Stability422Test` (507 in all).
+
+**Media keys never get in the way** (`MediaKeys.shouldHold`, `HardwareKeys`, `KeyOwnership`, `MainActivity`)
+- The session is held only while the app is on screen, or off screen when the tap's own action works there
+  (`KeyOwnership.BACKGROUND_ACTIONS`: photo, burst, flashlight, volume, after the no-key fallback). A talk tap in the
+  background used to swallow the key and pause nothing.
+- Another app's music: the keys are never taken back when it stops (`yieldedToMusic`), so the glasses can resume it;
+  only `onStart` (`HardwareKeys.reclaim`) or a new connection takes them again. Already-playing music is seeded from
+  `activePlaybackConfigurations`; the 1.5 s blanket ignore after the silent clip is gone (`MediaKeys.isMusic`).
+- "My music app" fully releases the keys (voice chat and "Media keys always" included); only a pinned test holds them.
+- The self-timer beep is a system sound (`STREAM_SYSTEM`, sonification), not "other music".
+- `onStop` refreshes the keys after voice chat has ended, so a stale `lastVoiceChat = true` no longer forces them held.
+- `HardwareKeys.install` builds its lambdas from the application context; `log`, `watchVolume`, `photoFilter` and
+  `onNeedKey` no longer keep an activity (`onNeedKey` is set in `onStart`, cleared in `onStop`).
+
+**Without a Gemini key** (`NoKey`)
+- `LOOK` falls back to `TAKE_PHOTO` (the double tap's default), on screen and in the background; Settings says so.
+- A tap still listens for offline voice commands when the phone has a recognizer; otherwise "Add a Gemini key to talk
+  to me" is said once a run, then only a silent snackbar.
+- Document scan and meeting recording say the no-key limit at the start (`FeatureWire.docStartLine`,
+  `meetingStartLine`).
+
+**Crash and ANR risks**
+- `MeetingService` / `SoundWatchService`: a refused `startForeground` stops the recorder or listener and the service
+  (`MeetingRecorder.foregroundRefused`) instead of leaving a service that never went foreground.
+- Colour and people checks decode a downsampled photo and run `FaceDetector` on the feature thread.
+- Sign-in reads (5712, 1017, 2600) run once per device per app run, queued after the link is ready, 1 s timeouts
+  (`SignInReads.due`); they held the command thread up to 4.5 s at every reconnect.
+- `SoundWatch`: a generation number ends an earlier capture thread (stop then start made two).
+- `VideoClipRing`: the item cap keeps the last key picture (with rare key pictures "Save that" failed after ~2 min).
+- `NotificationReader` does nothing past the app list while the reader is off (no glasses link, no TTS).
+
+**Data safety** (`MemoryStore`, `MemoryRules`, `Reminders.lastCreated`)
+- Memory updates go through `MemoryStore.modify(id)` on the entry as it is now (a stale copy undid the photo or address).
+- One `GLASSES_SEEN` entry (`putSingle`), never recalled, never deleted by "forget that" or "forget all".
+- "Forget it / that" needs a spoken yes, naming the entry (`needsConfirm`, `MemoryRules.forgetQuestion`).
+- "Cancel the last reminder" cancels the most recently created `REMINDER` (it cancelled the furthest one, maybe a check-in).
+
+**Behaviour**
+- Guide: closes after 30 idle minutes (`GuidePolicy`), isn't reopened at start; "resume the guide" (`guide.resume`).
+  `MEDIA_NEXT` counts as a double tap (repeat); "what's next" in a guide is the next step; `guide.check` only in a guide.
+- Document scan: the rear button or a hold ends it (`FeatureGestures`). Page check: "the whole page is visible and in
+  focus" is no longer "blurry"; one-word edge answers work; the prompt asks for one word.
+- SOS only on "SOS" / "send SOS". Leaving the app no longer cancels the SOS countdown or the find tone
+  (`Assistant.stop(cancelFeatures = false)`, `CommandRunner.release`). From the background the SOS text opens from a
+  notification, and the reply says so (`Sos.openedLine`).
+- Find tone: the volume before it is saved (`Prefs.findToneVolume`) and restored on stop, at the next tone or app start.
+- Full glasses test: ends when its screen or the app is left, restores the prompt language whenever the write may have
+  changed it (`FullTest.mustRestoreLanguage`), back returns to where it was opened (`fullTestFrom`).
+- `C101` is always the rear button, even when T1 learned it as something else.
+- Meetings: play (phone speaker), share (audio parts through `ClipProvider`, plus transcript/summary) and delete.
+- Reminders are rescheduled on `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED` and when the permission changes while
+  the app was away; the Safety card and "check on me" warn when notifications are off.
+- Notification access banner explains App info › ⋮ › Allow restricted settings for sideloaded apps, with an App info button.
+- Guide help text matches the E13C-5. `ACTION_SOS` / `ACTION_MEETING_STOP` run only with this install's token
+  (`IntentGuard`, `Prefs.internalToken`), so other apps can't start them.
+- Settings › Glasses buttons: the four real inputs on top, then "More inputs" (`GlassesInputs.MORE`) for the rest.
+
+Not changed: the meeting recorder and a voice turn can still both ask for the microphone (review A #17).
+
 ## 4.2.1 (versionCode 19)
 
 From the owner's 4.2.0 Full glasses test on an E13C-5 (firmware 1.0.0). Framework only, no libraries. Two earlier tests

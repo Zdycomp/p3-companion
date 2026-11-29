@@ -35,18 +35,31 @@ object MediaKeys {
     }
 
     /**
-     * Whether the app should hold the media keys now. "My music app" gives them back except during voice
-     * chat (where a tap ends the turn); "P3 Companion" holds them while the glasses are connected, but not
-     * while another app is playing music (so play/pause still pauses your music then). The old "always"
-     * switch keeps its meaning. 4.2.1: [pinned] (a test that captures the keys) holds them whatever else happens.
+     * Whether the app should hold the media keys now. 4.2.2: "My music app" never holds them (the music app always
+     * has them, voice chat included). "P3 Companion" holds them while the glasses are connected and the app is on
+     * screen ([foreground]), or off screen only when the tap's action works there ([worksInBackground]); never while
+     * another app's music has them ([otherMusicPlaying]). The old "always" switch holds them whenever the app may.
+     * [pinned] (a test that captures the keys) holds them whatever else happens.
      */
     fun shouldHold(control: TapsControl, glassesConnected: Boolean, voiceChat: Boolean, otherMusicPlaying: Boolean, always: Boolean,
-                   pinned: Boolean = false): Boolean = when {
-        pinned || voiceChat || always -> true
+                   pinned: Boolean = false, foreground: Boolean = true, worksInBackground: Boolean = false): Boolean = when {
+        pinned -> true
         control == TapsControl.MUSIC -> false
+        !foreground && !worksInBackground -> false
+        voiceChat || always -> true
         otherMusicPlaying -> false
         else -> glassesConnected
     }
+
+    // AudioAttributes values (kept as numbers so this file needs no android classes).
+    const val USAGE_MEDIA = 1
+    const val USAGE_GAME = 14
+    const val CONTENT_TYPE_SPEECH = 1
+    const val CONTENT_TYPE_SONIFICATION = 4
+
+    /** 4.2.2: whether one playing stream is another app's music (beeps, tones and speech aren't). */
+    fun isMusic(usage: Int, contentType: Int): Boolean =
+        (usage == USAGE_MEDIA || usage == USAGE_GAME) && contentType != CONTENT_TYPE_SPEECH && contentType != CONTENT_TYPE_SONIFICATION
 
     /** A short silent clip (16-bit mono PCM) that makes Android route media buttons to the app's session. */
     fun silentPcm(ms: Int, rate: Int = 16_000): ShortArray = ShortArray((rate.toLong() * ms.coerceIn(50, 2_000) / 1000).toInt())

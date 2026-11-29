@@ -96,6 +96,10 @@ object Reminders {
     }
 
     fun upcoming(list: List<Reminder>, now: Long): List<Reminder> = list.filter { !it.done && it.at > now - 60_000 }.sortedBy { it.at }
+
+    /** 4.2.2: what "cancel the last reminder" cancels: the reminder set most recently (highest id), never a check-in. */
+    fun lastCreated(list: List<Reminder>, now: Long): Reminder? =
+        upcoming(list, now).filter { it.kind == ReminderKind.REMINDER }.maxByOrNull { it.id }
 }
 
 /** The reminders file (app-private). */

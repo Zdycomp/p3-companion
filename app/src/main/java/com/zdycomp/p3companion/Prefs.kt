@@ -867,6 +867,25 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getString("guide_json", null)
         set(v) = sp.edit().putString("guide_json", v).apply()
 
+    /** 4.2.2: the media volume from before the find tone, kept until it's put back (-1: nothing to put back). */
+    var findToneVolume: Int
+        get() = sp.getInt("find_tone_volume", -1)
+        set(v) = sp.edit().putInt("find_tone_volume", v).apply()
+
+    /** 4.2.2: whether the alarms-and-reminders permission was there last time (a change reschedules the reminders). */
+    var exactAlarmsSeen: Boolean
+        get() = sp.getBoolean("exact_alarms_seen", false)
+        set(v) = sp.edit().putBoolean("exact_alarms_seen", v).apply()
+
+    /**
+     * 4.2.2: a random token made once per install; the app's own notifications carry it, so the exported activity
+     * runs SOS and "stop the meeting" only for them, never for another app ([IntentGuard]).
+     */
+    val internalToken: String
+        get() = sp.getString("internal_token", null) ?: synchronized(Prefs::class.java) {
+            sp.getString("internal_token", null) ?: java.util.UUID.randomUUID().toString().also { sp.edit().putString("internal_token", it).commit() }
+        }
+
     /** "I parked here" also takes a glasses photo. */
     var parkingPhoto: Boolean
         get() = sp.getBoolean("parking_photo", true)

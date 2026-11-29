@@ -2,17 +2,31 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.2.1"
+    const val VERSION = "4.2.2"
 
     val headlines = listOf(
-        "Glasses buttons now match what your E13C-5 really sends: tap, hold or swipe talks, double tap asks what you're looking at, the rear button repeats or stops the answer, and the photo button keeps taking its own photos",
-        "Find my glasses plays a loud tone through the glasses and says when and where they were last connected (the glasses' own find command isn't supported)",
-        "The Glasses tab shows the glasses' free storage",
-        "No Gemini key yet? One clear prompt and simple steps in AI setup, with a Test key button. Photos, live view, the flashlight and offline commands work without it",
-        "The Full glasses test's media-key step works again",
+        "Fewer bugs: this version fixes the problems found in 4.2.1",
+        "Your music app keeps the glasses' buttons whenever it needs them",
+        "Works without a Gemini key: a double tap takes a photo, a tap listens for voice commands",
+        "\"Forget that\" asks first, and SOS starts only when you say \"SOS\"",
+        "Meeting recordings can be played, shared and deleted",
     )
 
     val details = listOf(
+        "4.2.2" to listOf(
+            "Glasses buttons and music: the app holds the buttons only while it's open, or in the background when a tap does something there (a photo, a burst, the flashlight, volume). When another app plays music its buttons stay with it, also after you pause it, so a tap can resume it. Music already playing is noticed. \"My music app\" gives the buttons to your music app all the time.",
+            "Without a Gemini key: a double tap takes a photo instead of asking for the key; a tap listens for voice commands like \"take a picture\". The full key prompt is spoken at most once each time you open the app; after that a spoken question without a key gets one short line.",
+            "\"Forget that\" says what it would forget and waits for your yes. It never deletes where the glasses were last connected, which is now kept once instead of at every disconnect. \"Cancel the last reminder\" cancels the one you set last, never a check-in.",
+            "SOS starts only on \"SOS\" or \"send SOS\". Leaving the app no longer cancels the SOS countdown or the find tone. An SOS with the app in the background shows a notification to open the text.",
+            "Find my glasses always puts the volume back, also if the app closed during the tone.",
+            "Guides close after 30 minutes unused and aren't reopened by themselves; say \"resume the guide\". A double tap repeats the step; \"what's next\" during a guide is the next step; \"is that right\" is a guide check only while a guide is open.",
+            "Document reader: says at the start if there's no Gemini key; the rear button ends the scan; good pages are no longer called blurry.",
+            "Meetings: each recording can be played, shared or deleted; without a key this is said when recording starts.",
+            "Check-ins and reminders are set again when you allow alarms and reminders, and the Safety card warns when notifications are off. The notification reader explains Android's \"Allow restricted settings\" step for apps installed from a file.",
+            "Full glasses test: ends when you leave its screen, always puts the glasses' prompt language back, and its back arrow returns to where you opened it.",
+            "Settings › Glasses buttons: a \"More inputs\" section for every other input. The rear button always works, even after a hardware test learned its code.",
+            "Stability: crash fixes for recording in the background, faster reconnects, smoother photos for colour and people checks, no second sound-alert listener, \"Save that\" keeps working in long live views, and other apps can no longer start SOS or stop a meeting.",
+        ),
         "4.2.1" to listOf(
             "From your 4.2.0 full glasses test: a tap, a long press and both swipes all send the same play/pause key (held 120 to 200 ms), so they can't do different things; a double tap sends \"next\". Defaults now: play/pause = talk (start, send or stop a voice turn), next = what am I looking at, rear button = say the last answer again, or stop it while it's being spoken. The photo button takes its photo on the glasses by itself, as before.",
             "Settings › Glasses buttons shows only Tap, hold or swipe; Double tap; Rear button; and the photo button's double press, with a note on why. Choices you made yourself are kept; untouched ones move to the new defaults.",

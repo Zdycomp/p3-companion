@@ -83,10 +83,10 @@ class MainActivity : Activity() {
         recorder = VoiceRecorder.get(this, prefs)
         features = FeatureRunner(this)
         // 4.2 bystander privacy: faces blurred before a photo goes to the AI, unless the question is about a person.
-        assistant.photoFilter = { jpeg, q -> if (Prefs(this).blurFaces && !FacePolicy.aboutPerson(q)) FaceTools.blur(jpeg) else jpeg }
+        // 4.2.2: the app-wide assistant keeps only the application context (it used to keep this activity).
+        val app = applicationContext
+        assistant.photoFilter = { jpeg, q -> if (Prefs(app).blurFaces && !FacePolicy.aboutPerson(q)) FaceTools.blur(jpeg) else jpeg }
         FeatureNotify.channels(this)
-        // 4.2.1: a Gemini feature used with no key: the AI setup button, and the prompt spoken once.
-        assistant.onNeedKey = { voice -> keyNudge(voice) }
 
         setUpWindow()
 
@@ -129,6 +129,8 @@ class MainActivity : Activity() {
         if (!handleAction(intent)) handleShared(intent)
         pendingSnack?.let { msg -> pendingSnack = null; main.post { snack(msg) } }
         if (savedInstanceState == null && !maybeShowWhatsNew()) maybeNudgeKeyAtStart()
+        // 4.2.2: a find tone cut short by the app closing gets the media volume back.
+        FindTone.restoreSaved(this)
     }
 
     private fun setUpWindow() {
@@ -163,6 +165,14 @@ class MainActivity : Activity() {
     private fun handleAction(intent: Intent?): Boolean {
         val action = intent?.action ?: return false
         if (action !in listOf(ACTION_PHOTO, ACTION_LIVE, ACTION_VOICE, ACTION_GLASSES, ACTION_CONVERSATION, Intent.ACTION_VOICE_COMMAND, ACTION_SOS, ACTION_MEETING_STOP)) return false
+        // 4.2.2: the activity is exported (the launcher, shortcuts), so SOS and "stop the meeting" run only for the
+        // app's own notifications, which carry this install's token; another app's intent is ignored.
+        val token = runCatching { intent.getStringExtra(IntentGuard.EXTRA_TOKEN) }.getOrNull()
+        if (!IntentGuard.allowed(action, INTERNAL_ACTIONS, token, prefs.internalToken)) {
+            glasses.addLog("Ignored $action from outside the app")
+            setIntent(Intent(this, MainActivity::class.java))
+            return true
+        }
         setIntent(Intent(this, MainActivity::class.java))
         if (lockCover != null || AppLock.shouldLock(this, prefs)) { pendingAction = action; return true }
         runAction(action)
@@ -419,6 +429,8 @@ class MainActivity : Activity() {
         val drillIn = switching && index >= TAB_COUNT && current < TAB_COUNT
         val drillOut = switching && current >= TAB_COUNT && index < TAB_COUNT
         if (current in screens.indices) screens[current].onHidden()
+        // 4.2.2: leaving the Full glasses test's screen ends the test (it holds the keys and the glasses' pushes).
+        if (switching && current == SCREEN_FULL_TEST) (screens[current] as? FullTestScreen)?.left()
         if (current in 0 until TAB_COUNT && index >= TAB_COUNT) returnTab = if (index == SCREEN_ABOUT) TAB_SETTINGS else current
         current = index
         val view = screens[index].build()
@@ -462,7 +474,14 @@ class MainActivity : Activity() {
         (screens[SCREEN_FEATURES] as? FeaturesScreen)?.focus = section
         if (current == SCREEN_FEATURES) refresh() else show(SCREEN_FEATURES)
     }
-    fun showFullTest() = show(SCREEN_FULL_TEST)
+    /** 4.2.2: where the Full glasses test was opened from, for its back arrow. */
+    var fullTestFrom = SCREEN_DIAGNOSTICS
+        private set
+
+    fun showFullTest() {
+        if (current != SCREEN_FULL_TEST) fullTestFrom = current.takeIf { it >= 0 } ?: SCREEN_DIAGNOSTICS
+        show(SCREEN_FULL_TEST)
+    }
     fun showLiveView() = show(SCREEN_LIVE)
     fun showAbout() = show(SCREEN_ABOUT)
     fun showSupRevolt() = show(SCREEN_SUPREVOLT)
@@ -539,6 +558,9 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         AppLock.expectingReturn = false
+        // 4.2.2: alarms-and-reminders was just allowed (or taken away): reminders and check-ins are set again to match.
+        val exact = ReminderScheduler.exactAllowed(this)
+        if (exact != prefs.exactAlarmsSeen) { prefs.exactAlarmsSeen = exact; ReminderScheduler.rescheduleAll(this) }
         refresh()
     }
 
@@ -562,15 +584,20 @@ class MainActivity : Activity() {
             if (was != null && was != charging) snack(if (charging) "Glasses charging ($level%)." else "Glasses off the charger ($level%).")
             else if (!charging && level < RoutePolicy.LOW_BATTERY && assistant.voiceChatOn) snack("Glasses battery $level%: voice chat moves to the phone's mic.")
         }
-        HardwareKeys.log = { glasses.addLog(it) }
+        // 4.2.1: a Gemini feature used with no key: the AI setup button, and the prompt spoken once (4.2.2: set while on screen).
+        assistant.onNeedKey = { voice -> keyNudge(voice) }
+        val gl = glasses
+        HardwareKeys.log = { gl.addLog(it) }
         HardwareKeys.onGesture = { onKeyGesture(it) }
-        HardwareKeys.watchVolume(this) { glasses.deviceName ?: prefs.glassesName }
+        val pr = prefs
+        HardwareKeys.watchVolume(this) { gl.deviceName ?: pr.glassesName }
         // 4.2: the media keys are held while the glasses are connected (unless taps go to your music app, or music plays).
-        HardwareKeys.control = { Prefs(this).tapsControl }
-        HardwareKeys.glassesConnected = { glasses.state == XkGlasses.State.READY || glasses.state == XkGlasses.State.BUSY }
+        // 4.2.2: set from the application context (no activity kept), and taken back from a stopped music app only here.
+        HardwareKeys.install(this)
+        HardwareKeys.foreground = true
         HardwareKeys.waitForDouble = GestureMap.actionFor(prefs.gestureMap, Gesture.MEDIA_DOUBLE) != HwAction.NOTHING
-        assistant.onVoiceChatChanged = { on -> HardwareKeys.refresh(this, on, prefs.mediaKeysAlways); refresh() }
-        HardwareKeys.refresh(this, assistant.voiceChatOn, prefs.mediaKeysAlways)
+        assistant.onVoiceChatChanged = { on -> HardwareKeys.refresh(applicationContext, on, prefs.mediaKeysAlways); refresh() }
+        HardwareKeys.reclaim(applicationContext, assistant.voiceChatOn, prefs.mediaKeysAlways)
         // Offline voice commands, and the system speech dialog when no recognition service works.
         assistant.commands?.release()
         assistant.commands = CommandRunner(this)
@@ -590,28 +617,35 @@ class MainActivity : Activity() {
         HardwareKeys.onGesture = null
         // 4.2: with taps going to the app and the glasses kept connected in the background, the keys stay with the
         // app; only what works without the screen runs then (a photo, a burst, the flashlight, volume).
+        // 4.2.2: only when the tap's own action is one of those; otherwise your music app gets the keys back at once.
         if (!isChangingConfigurations) {
-            val keep = prefs.tapsControl == TapsControl.APP && prefs.keepConnectedInBackground && HardwareKeys.glassesConnected()
+            HardwareKeys.foreground = false
+            val app = applicationContext
+            val keep = HardwareKeys.worksInBackground() && HardwareKeys.glassesConnected()
             if (keep) {
-                val app = applicationContext
                 HardwareKeys.onGesture = { g -> backgroundGesture(app, g) }
                 // The keys go back to the music app if the glasses disconnect while the app is in the background.
                 bgKeys?.let { glasses.removeListener(it) }
                 bgKeys = XkGlasses.Listener { main.post { HardwareKeys.refresh(app, false, Prefs(app).mediaKeysAlways) } }.also { glasses.addListener(it) }
-            } else HardwareKeys.setActive(this, false)
+            }
+            (screens.getOrNull(SCREEN_FULL_TEST) as? FullTestScreen)?.left()
         }
         assistant.onVoiceChatChanged = null
+        assistant.onNeedKey = null
         // The microphone can't be used from the background, so end any voice turn.
         // (Not while the system speech dialog is open for this voice turn: it hands back the words.)
         if (speechDelivery == null) {
             // 3.6: Conversation translate may keep going with the app closed (a notification shows it).
             val keepConvo = assistant.convoOn && prefs.convoBackground && !isChangingConfigurations
             if (assistant.convoOn && !keepConvo && !isChangingConfigurations) assistant.stopConversation()
-            if (assistant.phase != Assistant.Phase.IDLE && !keepConvo) assistant.stop()
+            // 4.2.2: leaving the app doesn't cancel an SOS countdown or the find tone.
+            if (assistant.phase != Assistant.Phase.IDLE && !keepConvo) assistant.stop(cancelFeatures = false)
             assistant.commands?.release()
             assistant.commands = null
             assistant.speech.activityFallback = null
         }
+        // 4.2.2: voice chat has ended by now with nobody told (onVoiceChatChanged is gone): the keys follow the real state.
+        if (!isChangingConfigurations) HardwareKeys.refresh(applicationContext, assistant.voiceChatOn, prefs.mediaKeysAlways)
         AppLock.onStop(isChangingConfigurations)
         if (!prefs.keepConnectedInBackground && !isChangingConfigurations && !AppLock.expectingReturn && !AppLock.prompting) {
             glasses.pause()
@@ -638,7 +672,8 @@ class MainActivity : Activity() {
     private fun onGlassesTouch(node: String, data: ByteArray) {
         touchTap?.let { it(node, data); return }
         // 4.2.1: on the E13C-5 a C101 push is the rear button (it also sends play/pause; only the rear action runs).
-        if (node == "C101" && GestureMap.codeKey(node, data) !in prefs.gestureCodes) {
+        // 4.2.2: always, even when a hardware test learned a C101 code as something else (that broke the rear button).
+        if (node == "C101") {
             rear().rear(SystemClock.elapsedRealtime()).forEach { onGesture(it) }
             return
         }
@@ -666,8 +701,10 @@ class MainActivity : Activity() {
 
     /** A gesture from the glasses, a headset key or the voice-dial key: does what Settings maps it to. */
     fun onGesture(g: Gesture) {
-        val action = GestureMap.actionFor(prefs.gestureMap, g)
-        glasses.addLog("Gesture: ${g.label} → ${action.label}")
+        val mapped = GestureMap.actionFor(prefs.gestureMap, g)
+        // 4.2.2: with no AI key, "what am I looking at" takes a photo instead of only asking for the key.
+        val action = NoKey.action(mapped, assistant.hasKey())
+        glasses.addLog("Gesture: ${g.label} → ${action.label}" + if (action != mapped) " (no AI key, so not ${mapped.label})" else "")
         // 4.2: a guide, a page scan, an SOS countdown or the find tone take the tap first.
         if (lockCover == null && features.onGesture(action, g)) return
         runHwAction(action)
@@ -709,7 +746,7 @@ class MainActivity : Activity() {
     private fun backgroundGesture(app: android.content.Context, g: Gesture) {
         val p = Prefs(app)
         val gl = XkGlasses.get(app, p)
-        val action = GestureMap.actionFor(p.gestureMap, g)
+        val action = NoKey.action(GestureMap.actionFor(p.gestureMap, g), p.aiKey() != null)
         when (action) {
             HwAction.TAKE_PHOTO -> if (gl.state == XkGlasses.State.READY) gl.takePhoto()
             HwAction.BURST_PHOTO -> if (gl.state == XkGlasses.State.READY) BurstCapture.photoBurst(app, gl, progress = {}) { _, line -> gl.addLog(line) }
@@ -790,8 +827,16 @@ class MainActivity : Activity() {
             toast("Allow the microphone on the Assistant tab to talk through the glasses.")
             return
         }
-        assistant.voiceChat()
+        // 4.2.2: with no AI key a tap still listens for offline voice commands; with no recognizer either, one short line a run.
+        when (NoKey.tap(assistant.hasKey(), assistant.speech.recognitionAvailable() || assistant.geminiSttWanted(), noKeyTalkSaid)) {
+            NoKey.Tap.ASK, NoKey.Tap.LISTEN_OFFLINE -> assistant.voiceChat()
+            NoKey.Tap.SAY_ONCE -> { noKeyTalkSaid = true; assistant.say(NoKey.TALK); snack(KeyNudge.MESSAGE, "AI setup") { showAiSetup() } }
+            NoKey.Tap.QUIET -> snack(KeyNudge.MESSAGE, "AI setup") { showAiSetup() }
+        }
     }
+
+    /** 4.2.2: "Add a Gemini key to talk to me" was said in this run. */
+    private var noKeyTalkSaid = false
 
     override fun onPause() {
         if (current in screens.indices) screens[current].onHidden()
@@ -1440,6 +1485,8 @@ class MainActivity : Activity() {
         const val ACTION_CONVERSATION = "com.zdycomp.p3companion.action.CONVERSATION"
         const val ACTION_SOS = "com.zdycomp.p3companion.action.SOS"
         const val ACTION_MEETING_STOP = "com.zdycomp.p3companion.action.MEETING_STOP"
+        /** 4.2.2: actions only the app's own notifications may start ([IntentGuard]). */
+        val INTERNAL_ACTIONS = setOf(ACTION_SOS, ACTION_MEETING_STOP)
 
         private val TAB_ICONS = intArrayOf(
             R.drawable.ic_download, R.drawable.ic_photo_library, R.drawable.ic_glasses_tab,

@@ -44,6 +44,8 @@ class Rule(
     val needsNet: Boolean = false,
     /** 4.0: one of the simple core commands people are taught (docs/SIMPLE-COMMANDS.md §1). */
     val core: Boolean = false,
+    /** 4.2.2: heard only while a step-by-step guide is open (otherwise the words go to the AI). */
+    val onlyInGuide: Boolean = false,
     val slots: (MatchResult, String) -> Map<String, String>? = { _, _ -> emptyMap() },
 )
 
@@ -254,8 +256,9 @@ object VoiceCommands {
         Rule("mem.forget_all", P2, r(
             "forget (?:all (?:my |the |your )?memories|everything(?: you remember)?)", "(?:delete|erase|clear|wipe) (?:all )?(?:my |the |your )?memories",
         ), "forget all memories", "Memory", needsConfirm = true),
+        // 4.2.2: asks for a spoken yes first, naming what it would forget.
         Rule("mem.forget_last", P2, r("forget (?:that|it|the last (?:1|memory|note))", "(?:delete|remove) (?:the |my )?last memory"),
-            "forget that", "Memory"),
+            "forget that", "Memory", needsConfirm = true),
         Rule("mem.list", P2, r(
             "what do you remember", "(?:list|show|open|read)(?: me)? (?:all )?(?:my |the |your )?memories", "memories",
         ), "show my memories", "Memory"),
@@ -289,7 +292,8 @@ object VoiceCommands {
             if (s <= 0) null else mapOf("dur" to s.coerceAtMost(24 * 3600).toString())
         },
         Rule("checkin.ok", P2, r("i am (?:ok|okay|fine|alright|all right|good)", "(?:all good|i am safe)"), "I'm OK", "Safety"),
-        Rule("sos.start", P2, r("sos", "(?:send|start) (?:an |the )?sos", "emergency", "i need help", "send (?:an )?emergency (?:text|message)"),
+        // 4.2.2: only "SOS" or "send SOS" ("I need help" or "emergency" in a sentence started it by mistake).
+        Rule("sos.start", P2, r("sos", "(?:send|start) (?:an |the |my )?sos"),
             "SOS", "Safety"),
 
         // "Save that" clip (#13): the last 30 s of live view ("save that" alone stays the snapshot in live view).
@@ -336,7 +340,10 @@ object VoiceCommands {
         Rule("guide.repeat", P2, r("repeat (?:the |that |this )?step", "what (?:is|was) the (?:current )?step", "what step am i on"), "repeat the step", "Guides"),
         Rule("guide.left", P2, r("how many (?:more )?steps(?: are)?(?: left)?", "how many (?:are )?left"), "how many steps left", "Guides"),
         Rule("guide.check", P4, r("does (?:this|that|it) look right", "is (?:this|that|it) right", "did i do (?:this|that|it) right", "check my work"),
-            "does this look right", "Guides", needsNet = true),
+            "does this look right", "Guides", needsNet = true, onlyInGuide = true),
+        // 4.2.2: a guide isn't opened again by itself after the app closes; this opens it.
+        Rule("guide.resume", P2, r("(?:resume|continue|reopen|open) (?:the |my )?(?:last )?(?:guide|walkthrough|steps)", "go back to (?:the |my )?guide"),
+            "resume the guide", "Guides"),
         Rule("guide.start", P4, r(
             "(?:walk|guide|talk|take) me through (?<task>.+)", "(?:show me |tell me )?how to (?<task>.+) step by step", "step by step (?:guide )?(?:to |for |on )?(?<task>.+)",
             "help me (?<task>(?:make|cook|bake|fix|replace|install|build|change|clean|assemble) .+)",
@@ -762,7 +769,9 @@ object VoiceCommands {
     private val EARLY_STOP = setOf("stop", "cancel", "be quiet", "shut up", "stop talking")
     private val DOC_NEXT = setOf("next", "page", "next 1", "another page", "another 1")
     private val DOC_DONE = setOf("done", "finished", "that is all", "that is it", "all done", "i am done")
-    private val GUIDE_NEXT = setOf("next", "done", "continue", "go on", "got it", "ok next", "okay next", "and then", "then what", "what next")
+    private val GUIDE_NEXT = setOf("next", "done", "continue", "go on", "got it", "ok next", "okay next", "and then", "then what", "what next",
+        // 4.2.2: "what's next" during a guide is the next step, not the calendar.
+        "what is next", "what comes next", "what do i do next", "what now")
     private val GUIDE_BACK = setOf("back", "go back", "previous")
     private val DOC_READ = setOf("read it", "read it to me", "read the document", "read it again", "read the pages", "read the whole thing")
 
@@ -806,6 +815,7 @@ object VoiceCommands {
         for (rule in rules) {
             if (rule.tier == P0) continue
             if (long && rule.id !in LONG_OK) continue
+            if (rule.onlyInGuide && !state.guideActive) continue
             tryRule(rule, t, raw)?.let { return it }
         }
         return null

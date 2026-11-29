@@ -46,8 +46,10 @@ class CommandRunner(private val a: MainActivity) {
         a.features.cancelPending()
     }
 
+    /** The activity left the screen: a photo timer is dropped, but an SOS countdown and the find tone go on (4.2.2). */
     fun release() {
-        cancelPending()
+        timerPhoto?.let { main.removeCallbacks(it) }
+        timerPhoto = null
     }
 
     /** The spoken question before a command that needs a yes. */
@@ -56,6 +58,8 @@ class CommandRunner(private val a: MainActivity) {
         "ai.clear" -> "Clear this conversation? Say yes or no."
         // 4.2
         "mem.forget_all" -> "Forget all your memories? This can't be undone. Say yes or no."
+        // 4.2.2: "forget that" names what it would delete (never the glasses' last-seen place) and waits for the yes.
+        "mem.forget_last" -> MemoryRules.forgetQuestion(MemoryRules.lastForgettable(FeatureStores.memory(a).all()))
         "meet.start" -> "Recording a meeting: everyone here should know and agree. Do they? Say yes or no."
         else -> "Are you sure? Say yes or no."
     }

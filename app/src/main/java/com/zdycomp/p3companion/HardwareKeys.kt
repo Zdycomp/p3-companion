@@ -67,6 +67,24 @@ object HardwareKeys {
     @Volatile var control: () -> TapsControl = { TapsControl.APP }
     /** Whether the glasses are connected now. */
     @Volatile var glassesConnected: () -> Boolean = { false }
+    /** 4.2.2: whether the tap's action works with the app off screen (then the keys may stay with the app there). */
+    @Volatile var worksInBackground: () -> Boolean = { false }
+    /** 4.2.2: true while the app is on screen (onStart to onStop). */
+    @Volatile var foreground = false
+
+    /**
+     * 4.2.2: sets [control], [glassesConnected] and [worksInBackground] from the application context, so nothing here
+     * holds on to an activity.
+     */
+    fun install(context: Context) {
+        val app = context.applicationContext
+        control = { Prefs(app).tapsControl }
+        glassesConnected = { XkGlasses.get(app, Prefs(app)).state.let { it == XkGlasses.State.READY || it == XkGlasses.State.BUSY } }
+        worksInBackground = {
+            val p = Prefs(app)
+            p.tapsControl == TapsControl.APP && p.keepConnectedInBackground && KeyOwnership.tapWorksInBackground(p.gestureMap, p.aiKey() != null)
+        }
+    }
     /** Double press of play/pause has an action (otherwise a press fires at once). */
     @Volatile var waitForDouble = true
     /** Full glasses test: every key down and up, raw (name, code, down, ms since boot). */
@@ -82,7 +100,12 @@ object HardwareKeys {
     @Volatile var otherMusicPlaying = false; private set
     private var mapper: MediaKeyMapper? = null
     private var mapperWaits = true
-    private var silentUntil = 0L
+    /**
+     * 4.2.2: the keys went to another app's music. They stay there after its music stops (so the glasses' tap can
+     * resume it) until the app comes on screen again or the glasses connect anew ([reclaim]).
+     */
+    @Volatile private var yieldedToMusic = false
+    private var wasConnected = false
     private var playbackWatch: AudioManager.AudioPlaybackCallback? = null
     private var lastVoiceChat = false
     private var lastAlways = false
@@ -97,8 +120,22 @@ object HardwareKeys {
     fun refresh(context: Context, voiceChat: Boolean, always: Boolean) {
         lastVoiceChat = voiceChat; lastAlways = always
         watchPlayback(context)
-        setActive(context, MediaKeys.shouldHold(control(), glassesConnected(), voiceChat, otherMusicPlaying, always, pinned))
+        val connected = glassesConnected()
+        if (connected && !wasConnected) yieldedToMusic = false // a new connection: the app may take the keys again
+        wasConnected = connected
+        setActive(context, MediaKeys.shouldHold(control(), connected, voiceChat, otherMusicPlaying || yieldedToMusic, always, pinned,
+            foreground = foreground, worksInBackground = worksInBackground()))
     }
+
+    /** 4.2.2: the app came on screen: keys given to another app's music (now stopped) may come back. */
+    fun reclaim(context: Context, voiceChat: Boolean, always: Boolean) {
+        yieldedToMusic = false
+        refresh(context, voiceChat, always)
+    }
+
+    /** One stream from [AudioManager.getActivePlaybackConfigurations] is another app's music. */
+    private fun musicIn(configs: List<AudioPlaybackConfiguration>): Boolean =
+        !FindTone.playing && configs.any { MediaKeys.isMusic(it.audioAttributes.usage, it.audioAttributes.contentType) }
 
     private fun watchPlayback(context: Context) {
         if (playbackWatch != null) return
@@ -106,30 +143,29 @@ object HardwareKeys {
         val am = app.getSystemService(AudioManager::class.java) ?: return
         val cb = object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
-                val now = SystemClock.elapsedRealtime()
                 // 4.2.1: beeps and tones (the shutter, the app's own find tone) aren't another app's music.
-                val music = now > silentUntil && !FindTone.playing && configs.any {
-                    val a = it.audioAttributes
-                    (a.usage == AudioAttributes.USAGE_MEDIA || a.usage == AudioAttributes.USAGE_GAME) &&
-                        a.contentType != AudioAttributes.CONTENT_TYPE_SPEECH && a.contentType != AudioAttributes.CONTENT_TYPE_SONIFICATION
-                }
+                val music = musicIn(configs)
                 if (music == otherMusicPlaying) return
                 otherMusicPlaying = music
-                log?.invoke(if (music) "Headset keys: music is playing in another app, so its play/pause keys stay with it"
-                    else "Headset keys: the other app's music stopped")
-                val wasHeld = session != null
-                refresh(app, lastVoiceChat, lastAlways)
-                // The other app played last, so Android routes the keys there until the app plays something itself.
-                if (!music && wasHeld) playSilent(app)
+                if (music) {
+                    yieldedToMusic = true
+                    log?.invoke("Headset keys: music is playing in another app, so its play/pause keys stay with it")
+                    refresh(app, lastVoiceChat, lastAlways)
+                } else {
+                    // 4.2.2: the keys are never taken back here, so the glasses' tap can resume the music.
+                    log?.invoke("Headset keys: the other app's music stopped; its keys stay with it until the app is opened or the glasses connect again")
+                }
             }
         }
+        // 4.2.2: music already playing when the app starts counts too (the callback only tells of changes).
+        otherMusicPlaying = runCatching { musicIn(am.activePlaybackConfigurations) }.getOrDefault(false)
+        if (otherMusicPlaying) yieldedToMusic = true
         runCatching { am.registerAudioPlaybackCallback(cb, main); playbackWatch = cb }
     }
 
     /** A short silent clip so Android routes media buttons to this app's session (it picks the app that played last). */
     fun playSilent(context: Context) {
         val pcm = MediaKeys.silentPcm(300)
-        silentUntil = SystemClock.elapsedRealtime() + 1_500
         Thread {
             runCatching {
                 val t = AudioTrack.Builder()

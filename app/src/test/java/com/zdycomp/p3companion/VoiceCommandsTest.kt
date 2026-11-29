@@ -190,8 +190,10 @@ class VoiceCommandsTest {
     }
 
     @Test fun everyHelpLabelMatchesItsOwnRule() {
-        val wrong = VoiceCommands.rules.filter { VoiceCommands.match(it.helpLabel)?.id != it.id }
-            .map { "${it.id}: \"${it.helpLabel}\" → ${VoiceCommands.match(it.helpLabel)?.id}" }
+        // 4.2.2: a guide-only command is tried with a guide open.
+        fun st(r: Rule) = CommandState(guideActive = r.onlyInGuide)
+        val wrong = VoiceCommands.rules.filter { VoiceCommands.match(it.helpLabel, st(it))?.id != it.id }
+            .map { "${it.id}: \"${it.helpLabel}\" → ${VoiceCommands.match(it.helpLabel, st(it))?.id}" }
         assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
     }
 

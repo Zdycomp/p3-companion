@@ -275,6 +275,12 @@ object GlassesInputs {
             "One press always takes a photo on the glasses by themselves; the app picks it up."),
     )
 
+    /**
+     * 4.2.2: every other input (another headset's keys, touch pushes, the voice-dial key), under "More inputs" in
+     * Settings, so none is left without a way to change it.
+     */
+    val MORE: List<Gesture> get() = Gesture.values().filter { g -> ROWS.none { it.gesture == g } }
+
     /** The one-line explanation under the list. */
     const val NOTE = "These glasses send the same play/pause signal for a tap, a hold and a swipe forward or back, " +
         "so those four can't do different things. A double tap sends \"next\". The photo button takes its own photo."

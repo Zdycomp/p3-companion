@@ -45,7 +45,23 @@ class FeatureRunner(private val a: MainActivity) {
 
     // ---------------- state the matcher reads ----------------
 
-    var guide: TaskGuide? = TaskGuide.fromJson(prefs.guideJson); private set
+    /**
+     * 4.2.2: the open guide. A guide saved before the app last closed isn't opened by itself (a tap would be "next"
+     * without the owner knowing); "resume the guide" opens it. It closes by itself after [GuidePolicy.IDLE_MS] unused.
+     */
+    var guide: TaskGuide? = null
+        get() {
+            val g = field ?: return null
+            if (GuidePolicy.expired(guideUsedAt, now())) {
+                field = null
+                glasses.addLog("Guide closed: ${GuidePolicy.IDLE_MS / 60_000} minutes without a step (say \"resume the guide\" to go on)")
+                main.post { a.refresh() }
+                return null
+            }
+            return g
+        }
+        private set
+    private var guideUsedAt = 0L
     private var docPages = ArrayList<Uri>()
     var docScanning = false; private set
     var docText: String? = null; private set
@@ -69,21 +85,22 @@ class FeatureRunner(private val a: MainActivity) {
     }
 
     /**
-     * A gesture while a feature is open: during the document scan a tap adds a page, during a guide a tap is
-     * "next" and a double tap repeats, and any tap cancels an SOS countdown or stops the find tone. True when used.
+     * A gesture while a feature is open: during the document scan a tap adds a page and the rear button or a hold
+     * ends it, during a guide a tap is "next" and a double tap (media "next" on these glasses) repeats, and any tap
+     * cancels an SOS countdown or stops the find tone. True when used.
      */
     fun onGesture(action: HwAction, g: Gesture): Boolean {
-        if (sosPending != null) { cancelPending(); return true }
-        if (FindTone.playing) { FindTone.stop(); say("Found them."); return true }
-        val tap = action == HwAction.VOICE_TURN
-        val double = g == Gesture.DOUBLE_TAP || g == Gesture.MEDIA_DOUBLE
-        if (docScanning && tap) { runNow(Match("doc.page")); return true }
-        val gd = guide
-        if (gd != null && !gd.finished) {
-            if (double) { runNow(Match("guide.repeat")); return true }
-            if (tap) { runNow(Match("guide.next")); return true }
+        val use = FeatureGestures.decide(action, g, sosPending != null, FindTone.playing, docScanning, guide?.finished == false)
+        when (use) {
+            FeatureGestures.Use.NONE -> return false
+            FeatureGestures.Use.CANCEL_SOS -> cancelPending()
+            FeatureGestures.Use.STOP_FIND_TONE -> { FindTone.stop(); say("Found them.") }
+            FeatureGestures.Use.DOC_PAGE -> runNow(Match("doc.page"))
+            FeatureGestures.Use.DOC_DONE -> runNow(Match("doc.done"))
+            FeatureGestures.Use.GUIDE_REPEAT -> runNow(Match("guide.repeat"))
+            FeatureGestures.Use.GUIDE_NEXT -> runNow(Match("guide.next"))
         }
-        return false
+        return true
     }
 
     private fun runNow(m: Match) { run(m)?.let { r -> r.say?.let { say(it) }; r.after?.invoke() } }
@@ -96,8 +113,9 @@ class FeatureRunner(private val a: MainActivity) {
         val connectedNow = st == XkGlasses.State.READY || st == XkGlasses.State.BUSY
         if (was == XkGlasses.State.READY && st == XkGlasses.State.IDLE) {
             // 4.2.1: the time is kept even without a location, so "find my glasses" can always say when they were last connected.
-            if (PhonePlace.allowed(a)) PhonePlace.current(a, 6_000, 50f) { loc -> memory.add(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", loc)) }
-            else memory.add(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", null))
+            // 4.2.2: one entry, replaced at each drop (it used to pile up and crowd recall).
+            if (PhonePlace.allowed(a)) PhonePlace.current(a, 6_000, 50f) { loc -> memory.putSingle(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", loc)) }
+            else memory.putSingle(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", null))
         }
         HardwareKeys.refresh(a, assistant.voiceChatOn, prefs.mediaKeysAlways)
         if (!connectedNow && lookOn && st == XkGlasses.State.IDLE) stopLook("the glasses disconnected")
@@ -115,8 +133,9 @@ class FeatureRunner(private val a: MainActivity) {
         "mem.save" -> saveMemory(m.slots["note"], m.slots["photo"] == "1")
         "mem.ask" -> askMemory(m.slots["q"].orEmpty())
         "mem.list" -> reply("Your memories.", after = { a.showFeatures(FeaturesScreen.MEMORY) })
-        "mem.forget_all" -> { memory.clear(); reply("All memories forgotten.") }
-        "mem.forget_last" -> memory.all().lastOrNull()?.let { e -> memory.delete(e.id); reply("Forgot: " + (e.text.ifBlank { e.caption ?: e.kind.label }).take(80) + ".") }
+        "mem.forget_all" -> { memory.forgetAll(); reply("All memories forgotten.") }
+        // 4.2.2: asked with a spoken yes first (VoiceCommands), and never the glasses' last-seen place.
+        "mem.forget_last" -> MemoryRules.lastForgettable(memory.all())?.let { e -> memory.delete(e.id); reply("Forgot: " + (e.text.ifBlank { e.caption ?: e.kind.label }).take(80) + ".") }
             ?: reply("There's nothing to forget.")
 
         // ---- places (#2, #21) ----
@@ -132,9 +151,10 @@ class FeatureRunner(private val a: MainActivity) {
         "rem.set" -> setReminder(m.slots, ReminderKind.REMINDER)
         "checkin.set" -> setReminder(m.slots, ReminderKind.CHECKIN)
         "rem.upcoming" -> reply(Reminders.upcomingLine(reminders.all(), now(), h24 = h24()))
-        "rem.cancel" -> Reminders.upcoming(reminders.all(), now()).lastOrNull()?.let { r ->
+        // 4.2.2: the reminder set most recently, not the one furthest away (that could be a check-in).
+        "rem.cancel" -> Reminders.lastCreated(reminders.all(), now())?.let { r ->
             reminders.delete(r.id); ReminderScheduler.cancel(a, r.id)
-            reply("Cancelled the reminder" + (if (r.text.isNotBlank() && r.kind == ReminderKind.REMINDER) " to ${r.text}" else "") + ".")
+            reply("Cancelled the reminder" + (if (r.text.isNotBlank()) " to ${r.text}" else "") + ".")
         } ?: reply("No reminders to cancel.")
         "checkin.ok" -> {
             val open = reminders.answerCheckIns()
@@ -173,6 +193,7 @@ class FeatureRunner(private val a: MainActivity) {
         "guide.repeat" -> guide?.let { reply(it.spoken()) } ?: reply("No guide is open. Say \"walk me through\" and the task.")
         "guide.left" -> guide?.let { reply(it.leftLine()) } ?: reply("No guide is open.")
         "guide.stop" -> if (guide != null) { setGuide(null); reply("Guide closed.") } else reply("No guide is open.")
+        "guide.resume" -> resumeGuide()
         "guide.check" -> guide?.current?.let { s -> photoAsk("Checking.", FeatureWire.checkStep(s.text, prefs.replyLanguage)) } ?: reply("No guide step to check.")
 
         // ---- seeing (#8, #9, #22, #23) ----
@@ -200,7 +221,12 @@ class FeatureRunner(private val a: MainActivity) {
 
         // ---- sound alerts (#15) ----
         "sound.on" -> if (SoundWatch.running) reply("Already listening for alarms.") else reply("Listening for alarms with the phone's mic. This is not a certified safety device.", after = {
-            a.withMic(forRecording = true) { SoundWatch.start(a) { assistant.phase != Assistant.Phase.IDLE || assistant.voiceChatOn || a.recorder.recording || MeetingRecorder.recording }?.let { say(it) }; a.refresh() }
+            a.withMic(forRecording = true) {
+                // 4.2.2: the check holds the app-wide objects only, never this activity.
+                val asst = assistant; val memo = a.recorder
+                SoundWatch.start(a) { asst.phase != Assistant.Phase.IDLE || asst.voiceChatOn || memo.recording || MeetingRecorder.recording }?.let { say(it) }
+                a.refresh()
+            }
         })
         "sound.off" -> if (!SoundWatch.running) reply("Sound alerts aren't on.") else { SoundWatch.stop(a); a.refresh(); reply("Stopped listening for alarms.") }
 
@@ -242,18 +268,18 @@ class FeatureRunner(private val a: MainActivity) {
         return reply(if (photo) "Remembering this." else MemoryWire.savedLine(MemoryEntry("", 0, MemoryKind.NOTE, text)), after = {
             val e0 = entry(if (photo) MemoryKind.PHOTO else MemoryKind.NOTE, text, null)
             memory.add(e0)
+            // 4.2.2: every later change is made to the entry as it is then (by id), so none undoes another.
             if (PhonePlace.allowed(a)) PhonePlace.current(a, 4_000, 50f) { loc ->
                 if (loc != null) {
-                    val withFix = e0.copy(lat = loc.latitude, lon = loc.longitude, accuracy = loc.accuracy)
-                    memory.update(withFix)
-                    PhonePlace.address(a, loc.latitude, loc.longitude) { addr -> if (addr != null) memory.all().firstOrNull { it.id == e0.id }?.let { memory.update(it.copy(place = addr)) } }
+                    memory.modify(e0.id) { it.copy(lat = loc.latitude, lon = loc.longitude, accuracy = loc.accuracy) }
+                    PhonePlace.address(a, loc.latitude, loc.longitude) { addr -> if (addr != null) memory.modify(e0.id) { it.copy(place = addr) } }
                 }
             }
             if (photo) takePhoto { uri ->
                 if (uri == null) { say("The photo didn't come through, but I kept the note."); return@takePhoto }
-                memory.all().firstOrNull { it.id == e0.id }?.let { memory.update(it.copy(photo = uri.toString())) }
+                memory.modify(e0.id) { it.copy(photo = uri.toString()) }
                 caption(uri) { cap ->
-                    memory.all().firstOrNull { it.id == e0.id }?.let { memory.update(it.copy(caption = cap)) }
+                    memory.modify(e0.id) { it.copy(caption = cap) }
                     say(if (cap != null) "Remembered: $cap" else "Remembered this.")
                 }
             }
@@ -273,7 +299,8 @@ class FeatureRunner(private val a: MainActivity) {
     }
 
     private fun askMemory(q: String): CommandRunner.Reply {
-        val all = memory.all()
+        // 4.2.2: the glasses' last-seen place isn't something the owner asked to remember.
+        val all = MemoryRules.recallable(memory.all())
         if (all.isEmpty()) return reply("Your memory is empty. Say \"remember that\" and something to keep.")
         val k = key() ?: return reply(MemoryWire.best(all, q)?.let { MemoryWire.spokenHit(it, now()) } ?: "I couldn't find that in your memories.")
         return reply("Checking your memories.", after = {
@@ -291,9 +318,9 @@ class FeatureRunner(private val a: MainActivity) {
                 val e = entry(kind, if (kind == MemoryKind.PARKING) "parked here" else "marked spot", loc)
                 memory.add(e)
                 say((if (kind == MemoryKind.PARKING) "Parking spot saved" else "Spot saved") + ", accurate to about ${Geo.spokenDistance(loc.accuracy.toDouble(), prefs.imperialUnits)}.")
-                PhonePlace.address(a, loc.latitude, loc.longitude) { addr -> if (addr != null) memory.update(e.copy(place = addr)) }
+                PhonePlace.address(a, loc.latitude, loc.longitude) { addr -> if (addr != null) memory.modify(e.id) { it.copy(place = addr) } }
                 if (kind == MemoryKind.PARKING && prefs.parkingPhoto && glasses.state == XkGlasses.State.READY) takePhoto { uri ->
-                    if (uri != null) memory.all().firstOrNull { it.id == e.id }?.let { memory.update(it.copy(photo = uri.toString())) }
+                    if (uri != null) memory.modify(e.id) { it.copy(photo = uri.toString()) }
                 }
             }
         }
@@ -337,11 +364,16 @@ class FeatureRunner(private val a: MainActivity) {
         val at = Reminders.at(slots, now()) ?: return reply("When should I remind you?")
         val r = reminders.add(at, if (kind == ReminderKind.CHECKIN) "check-in" else slots["what"].orEmpty(), kind)
         ReminderScheduler.schedule(a, r)
-        val note = if (!ReminderScheduler.exactAllowed(a)) " Allow alarms and reminders on the Features screen so it comes on time." else ""
+        val note = (if (!ReminderScheduler.exactAllowed(a)) " Allow alarms and reminders on the Features screen so it comes on time." else "") +
+            // 4.2.2: a missed check-in offers the SOS text in a notification; say so when notifications are off.
+            (if (kind == ReminderKind.CHECKIN && !FeatureNotify.allowed(a)) " Notifications are off, so a missed check-in can't show its SOS button. Turn them on for P3 Companion." else "")
         return reply(Reminders.setLine(r, now(), h24 = h24()) + note, after = { a.withNotifications { } })
     }
 
     // ---------------- SOS (#18): the owner presses Send in their SMS app ----------------
+
+    /** 4.2.2: the activity is on screen (so it may open another app). */
+    private fun onScreen(): Boolean = GlassesEvents.foreground?.get() === a
 
     private fun sos(): CommandRunner.Reply {
         val numbers = Sos.numbers(prefs.sosContacts)
@@ -361,8 +393,13 @@ class FeatureRunner(private val a: MainActivity) {
         val go = { loc: Location? ->
             val text = Sos.message(loc?.latitude, loc?.longitude, loc?.accuracy, now())
             val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + numbers.joinToString(";"))).putExtra("sms_body", text)
-            a.launch(i)
-            say("Your SOS text is ready. Press Send.")
+            // 4.2.2: Android doesn't let an app in the background open another app, so a notification opens the text then.
+            if (onScreen()) { a.launch(i); say(Sos.openedLine(onScreen = true, notified = false)) }
+            else {
+                val pi = android.app.PendingIntent.getActivity(a, 8, i, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+                val shown = FeatureNotify.show(a, SOS_NOTIFY, "SOS text ready", "Tap to open your SOS text, then press Send.", alert = true, pi)
+                say(Sos.openedLine(onScreen = false, notified = shown))
+            }
         }
         if (PhonePlace.allowed(a)) PhonePlace.current(a, 4_000, 50f) { go(it) } else go(null)
     }
@@ -419,7 +456,7 @@ class FeatureRunner(private val a: MainActivity) {
             a.withMic(forRecording = true) {
                 if (assistant.voiceChatOn) assistant.endVoiceChat("meeting recording")
                 val err = MeetingRecorder.start(a)
-                if (err != null) say(err) else say("Recording started. Everyone here should know this meeting is being recorded.")
+                if (err != null) say(err) else say(FeatureWire.meetingStartLine(geminiKey() != null))
                 a.refresh()
             }
         })
@@ -440,8 +477,18 @@ class FeatureRunner(private val a: MainActivity) {
 
     private fun setGuide(g: TaskGuide?) {
         guide = g
+        guideUsedAt = now()
         prefs.guideJson = g?.toJson()
         a.refresh()
+    }
+
+    /** 4.2.2: "resume the guide": the guide saved before the app closed (or closed itself when idle) opens again. */
+    private fun resumeGuide(): CommandRunner.Reply {
+        guide?.let { return reply("The guide is open. " + it.spoken()) }
+        val saved = TaskGuide.fromJson(prefs.guideJson)?.takeIf { GuidePolicy.resumable(it) }
+            ?: return reply("There's no guide to resume. Say \"walk me through\" and the task.")
+        setGuide(saved)
+        return reply("Back to ${saved.title}. " + saved.spoken())
     }
 
     private fun startGuide(task: String): CommandRunner.Reply {
@@ -479,7 +526,7 @@ class FeatureRunner(private val a: MainActivity) {
         if (!connected()) return reply("Connect the glasses first.")
         docPages = ArrayList(); docText = null; docScanning = true
         a.refresh()
-        return reply("Document reader. Hold the first page in front of you and tap the glasses, or say next page. Say done when you've finished.")
+        return reply(FeatureWire.docStartLine(geminiKey() != null))
     }
 
     private fun docPage(): CommandRunner.Reply = reply("Page ${docPages.size + 1}.", after = {
@@ -569,12 +616,12 @@ class FeatureRunner(private val a: MainActivity) {
         return reply(null, after = {
             val e0 = entry(MemoryKind.LOG, note.orEmpty(), null, log = log)
             memory.add(e0)
-            if (PhonePlace.allowed(a)) PhonePlace.current(a, 4_000, 30f) { loc -> loc?.let { l -> memory.all().firstOrNull { it.id == e0.id }?.let { memory.update(it.copy(lat = l.latitude, lon = l.longitude, accuracy = l.accuracy)) } } }
+            if (PhonePlace.allowed(a)) PhonePlace.current(a, 4_000, 30f) { loc -> loc?.let { l -> memory.modify(e0.id) { it.copy(lat = l.latitude, lon = l.longitude, accuracy = l.accuracy) } } }
             val count = { memory.all().count { it.kind == MemoryKind.LOG && it.log == log } }
             if (glasses.state != XkGlasses.State.READY) { say("Logged in $log, ${count()} items. No photo: the glasses aren't connected."); return@reply }
             takePhoto { uri ->
                 if (uri == null) { say("Logged the note in $log; the photo didn't come through."); return@takePhoto }
-                memory.all().firstOrNull { it.id == e0.id }?.let { memory.update(it.copy(photo = uri.toString())) }
+                memory.modify(e0.id) { it.copy(photo = uri.toString()) }
                 val k = key()
                 if (k == null) { say("Logged in $log, ${count()} items."); return@takePhoto }
                 FeatureStores.io.execute {
@@ -584,7 +631,7 @@ class FeatureRunner(private val a: MainActivity) {
                             listOf(AiTurn(true, "Name the trade item and any visible defect in five words.")), if (prefs.blurFaces) FaceTools.blur(jpeg) else jpeg).trim().take(80)
                     }.getOrNull()
                     main.post {
-                        memory.all().firstOrNull { it.id == e0.id }?.let { memory.update(it.copy(caption = tag)) }
+                        memory.modify(e0.id) { it.copy(caption = tag) }
                         say("Logged in $log, ${count()} items." + (tag?.let { " Tagged: $it." } ?: ""))
                     }
                 }
@@ -648,17 +695,41 @@ class FeatureRunner(private val a: MainActivity) {
         } else glasses.takePhoto(onDone = { done(it) })
     }
 
-    /** A live frame when live view shows one, else a glasses photo, decoded; the result of [use] is spoken. */
+    /**
+     * A live frame when live view shows one, else a glasses photo, decoded; the result of [use] is spoken.
+     * 4.2.2: the decoding (downsampled) and [use] (face finding) run on the feature thread, not the main thread.
+     */
     private fun picture(ack: String, use: (Bitmap) -> String): CommandRunner.Reply {
         val live = a.liveView()?.takeIf { a.currentScreen == MainActivity.SCREEN_LIVE }?.frameBitmap()
-        if (live != null) return reply(use(live).also { live.recycle() })
+        if (live != null) return reply(ack, after = {
+            FeatureStores.io.execute {
+                val line = runCatching { use(live) }.getOrDefault("That didn't work.")
+                live.recycle()
+                main.post { say(line) }
+            }
+        })
         if (glasses.state != XkGlasses.State.READY) return reply(if (glasses.state == XkGlasses.State.BUSY) "The glasses are busy." else "The glasses aren't connected.")
         return reply(ack, after = {
             takePhoto { uri ->
-                val bmp = uri?.let { u -> runCatching { a.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) } }.getOrNull() }
-                say(if (bmp == null) "The photo didn't come through." else use(bmp).also { bmp.recycle() })
+                if (uri == null) { say("The photo didn't come through."); return@takePhoto }
+                FeatureStores.io.execute {
+                    val line = runCatching {
+                        val bmp = decodeSmall(uri, 1280) ?: return@runCatching "The photo didn't come through."
+                        use(bmp).also { bmp.recycle() }
+                    }.getOrDefault("That didn't work.")
+                    main.post { say(line) }
+                }
             }
         })
+    }
+
+    /** A photo decoded at no more than about [maxSide] pixels on its long side. Background thread. */
+    private fun decodeSmall(uri: Uri, maxSide: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        a.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        return a.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
     }
 
     private fun colour(bmp: Bitmap): String {
@@ -715,6 +786,8 @@ class FeatureRunner(private val a: MainActivity) {
     // ---------------- calendar (READ_CALENDAR, asked when first used) ----------------
 
     companion object {
+        const val SOS_NOTIFY = 7_950
+
         /** Today's events (now until midnight, plus any still running). Background thread. */
         fun todayEvents(ctx: android.content.Context, now: Long): List<Briefing.Event> = runCatching {
             val end = Calendar.getInstance().apply { timeInMillis = now; set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59); set(Calendar.SECOND, 59) }.timeInMillis

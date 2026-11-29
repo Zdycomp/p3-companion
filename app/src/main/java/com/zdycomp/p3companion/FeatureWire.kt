@@ -50,21 +50,41 @@ object FeatureWire {
 
     // ---------------- documents (#10) ----------------
 
-    const val FRAME_CHECK = "Is a whole page visible, in focus? Answer yes or which edge is cut off."
+    const val FRAME_CHECK = "Is the whole page visible and sharp? Answer with one word: yes, blurry, or the edge that is cut off (top, bottom, left or right)."
     const val TRANSCRIBE_PAGES = "Transcribe these pages in order, keeping headings and lists. Plain text only."
 
     /** Null when the page is fine, else the spoken framing hint ("The left edge is cut off."). */
     fun framingHint(reply: String): String? {
         val r = reply.trim().lowercase(Locale.ROOT)
         if (r.startsWith("yes")) return null
+        // 4.2.2: "in focus" and "the whole page is visible" are good news; only a real problem is a hint.
+        val blurry = "blur" in r || "out of focus" in r || "not in focus" in r || "not sharp" in r || "unfocused" in r || "isn't sharp" in r
+        val nothingCut = Regex("\\b(?:nothing|no edges?|none)\\b[^.]*\\bcut off\\b").containsMatchIn(r) || "not cut off" in r
         val edge = listOf("top", "bottom", "left", "right").filter { Regex("\\b$it\\b").containsMatchIn(r) }
+        // The one-word answer the prompt asks for ("left", "top and right") names the edges alone.
+        val onlyEdges = edge.isNotEmpty() && r.split(Regex("[^a-z]+")).filter { it.isNotEmpty() && it !in setOf("and", "the", "edge", "edges", "side") }
+            .all { it in setOf("top", "bottom", "left", "right") }
+        val cut = !nothingCut && (onlyEdges || "cut" in r || "missing" in r || "not visible" in r || "outside" in r || r.startsWith("no"))
+        val good = Regex("\\b(?:whole|entire|full|all of the) page is (?:visible|in view)\\b").containsMatchIn(r) || "fully visible" in r
         return when {
-            "blur" in r || "focus" in r -> "The page looks blurry. Hold still and try again."
-            edge.isNotEmpty() -> "The ${edge.joinToString(" and ")} edge" + (if (edge.size > 1) "s are" else " is") + " cut off. Move back a little."
+            blurry -> "The page looks blurry. Hold still and try again."
+            edge.isNotEmpty() && cut -> "The ${edge.joinToString(" and ")} edge" + (if (edge.size > 1) "s are" else " is") + " cut off. Move back a little."
+            good || nothingCut -> null
             r.startsWith("no") -> "The page isn't all in view. Move back a little."
             else -> null
         }
     }
+
+    /** 4.2.2: what the document reader says at the start (the no-key limit is said now, not after the last page). */
+    fun docStartLine(hasGeminiKey: Boolean): String =
+        "Document reader. Hold the first page in front of you and tap the glasses, or say next page. " +
+            "Press the rear button or say done when you've finished." +
+            if (hasGeminiKey) "" else " Without a Gemini key the pages are saved as photos, but I can't read them to you."
+
+    /** 4.2.2: what the meeting recorder says at the start. */
+    fun meetingStartLine(hasGeminiKey: Boolean): String =
+        "Recording started. Everyone here should know this meeting is being recorded." +
+            if (hasGeminiKey) "" else " Without a Gemini key it's kept as audio you can play or share, with no transcript or summary."
 
     fun docQuestion(text: String, question: String, replyLanguage: String): Pair<String, String> =
         ("Answer only from this document. Answer for the ear in ${lang(replyLanguage)}: short, plain text.\n" + AiWire.languageRule(lang(replyLanguage))) to
@@ -277,6 +297,13 @@ object Sos {
     /** The numbers in a contact list setting: "+1 401 555 0100, 401-555-0199" → digits with a leading +. */
     fun numbers(raw: String?): List<String> = raw.orEmpty().split(',', ';', '\n').map { it.trim() }
         .map { n -> (if (n.startsWith("+")) "+" else "") + n.filter { it.isDigit() } }.filter { it.trimStart('+').length in 3..15 }.distinct()
+
+    /** 4.2.2: after the countdown: the text opened on screen, waiting in a notification, or neither. */
+    fun openedLine(onScreen: Boolean, notified: Boolean): String = when {
+        onScreen -> "Your SOS text is ready. Press Send."
+        notified -> "Your SOS text is waiting in a notification. Tap it, then press Send."
+        else -> "I couldn't open your SOS text with the app in the background, and notifications are off. Open P3 Companion to send it."
+    }
 
     fun countdownLine(contacts: Int): String =
         "SOS in $COUNTDOWN_S seconds to " + (if (contacts == 1) "your contact" else "$contacts contacts") + ". Tap the glasses or say stop to cancel."

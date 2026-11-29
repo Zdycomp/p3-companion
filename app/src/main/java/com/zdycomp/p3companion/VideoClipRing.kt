@@ -13,6 +13,8 @@ class VideoClipRing<T>(
     private val maxItems: Int = 4_000,
 ) {
     private val q = ArrayList<T>()
+    /** 4.2.2: the first unit is an entry kept from before a cut (the units right after it were dropped). */
+    private var gapAfterFirst = false
 
     fun add(x: T) = synchronized(q) {
         q += x
@@ -24,8 +26,27 @@ class VideoClipRing<T>(
             if (atNs(y) > cutoff) break
             if (isEntry(y)) keepFrom = i
         }
-        if (keepFrom > 0) q.subList(0, keepFrom).clear()
-        if (q.size > maxItems) q.subList(0, q.size - maxItems).clear()
+        if (keepFrom > 0) { q.subList(0, keepFrom).clear(); gapAfterFirst = false }
+        if (q.size > maxItems) cap()
+    }
+
+    /**
+     * 4.2.2: over [maxItems] the oldest units go, but never the last entry: with rare key pictures (or only the
+     * first) a plain cut dropped every entry and "save that" had nothing to start from after about two minutes.
+     */
+    private fun cap() {
+        val cut = q.size - maxItems
+        if ((cut until q.size).any { isEntry(q[it]) }) {
+            q.subList(0, cut).clear()
+            gapAfterFirst = false
+            return
+        }
+        val e = (cut - 1 downTo 0).firstOrNull { isEntry(q[it]) }
+        if (e == null) { q.subList(0, cut).clear(); return }
+        val entry = q[e]
+        q.subList(0, cut + 1).clear() // one more, so the entry fits within maxItems
+        q.add(0, entry)
+        gapAfterFirst = true
     }
 
     /** The kept units from the first entry on, oldest first; empty before the first entry. */
@@ -37,12 +58,14 @@ class VideoClipRing<T>(
     /** How many seconds a saved clip would hold now. */
     fun seconds(): Int = synchronized(q) {
         val s = snapshot()
-        if (s.size < 2) 0 else ((atNs(s.last()) - atNs(s.first())) / 1_000_000_000L).toInt()
+        // After a cut the kept entry is older than the units that follow it: the clip's length is theirs.
+        val from = if (gapAfterFirst && s.size > 2 && s.first() === q.firstOrNull()) s[1] else s.firstOrNull()
+        if (s.size < 2 || from == null) 0 else ((atNs(s.last()) - atNs(from)) / 1_000_000_000L).toInt()
     }
 
     val size: Int get() = synchronized(q) { q.size }
 
-    fun clear() = synchronized(q) { q.clear() }
+    fun clear() = synchronized(q) { q.clear(); gapAfterFirst = false }
 
     companion object {
         const val DEFAULT_SECONDS = 30

@@ -1335,14 +1335,17 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         speech.pitch = prefs.ttsPitch
     }
 
-    /** Stops listening, thinking or talking right away. */
-    fun stop() {
+    /**
+     * Stops listening, thinking or talking right away. [cancelFeatures]: "stop" also cancels an SOS countdown, the
+     * find tone and a photo timer; 4.2.2: leaving the app doesn't (false).
+     */
+    fun stop(cancelFeatures: Boolean = true) {
         turn++
         endVoiceChat("stopped")
         if (convoOn) endConversation("stopped")
         stopSpp()
         pendingConfirm = null
-        commands?.cancelPending()
+        if (cancelFeatures) commands?.cancelPending()
         speech.cancelListening()
         speech.stopSpeaking()
         phase = Phase.IDLE

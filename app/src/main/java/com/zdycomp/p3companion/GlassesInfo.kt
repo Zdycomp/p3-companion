@@ -72,6 +72,9 @@ object ModelQuirks {
 object SignInReads {
     val NODES = listOf("1017", "2600")
 
+    /** 4.2.2: the reads are due for [device] only once per run of the app ([done]: the devices already read). */
+    fun due(done: Set<String>, device: String): Boolean = device !in done
+
     /** "Sign-in read 2600 (raw, not understood yet): 00 08 00 12 00 3C 00 0C 00 0D 00". */
     fun line(node: String, hex: String?, error: String?): String = when {
         error != null -> "Sign-in read $node: $error"

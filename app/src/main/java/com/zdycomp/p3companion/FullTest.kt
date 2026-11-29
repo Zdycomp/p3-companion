@@ -158,6 +158,13 @@ object FullTest {
         })
 
     /** Echo: how loud the glasses' own speech came back in their mic, against the quiet before it. */
+    /**
+     * 4.2.2: after the 2420 round trip the original language is written back whenever it may have changed: the write
+     * of another tag was accepted (even if the read-back didn't answer), or the read-back shows another tag.
+     */
+    fun mustRestoreLanguage(writeAccepted: Boolean, target: String, original: String, readBack: String?): Boolean =
+        (writeAccepted && target != original) || (readBack != null && readBack != original)
+
     fun echoLine(quietDb: Double, duringDb: Double, bargeThresholdDb: Double = 12.0): Result {
         val rise = duringDb - quietDb
         val verdict = when {
