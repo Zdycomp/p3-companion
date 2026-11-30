@@ -362,6 +362,10 @@ class SettingsScreen(private val a: MainActivity) : Screen {
             "does something there (a photo, a burst, the flashlight or volume). My music app: they always go to your music app."))
         g.addView(ui.switchRow("Media keys always", "The glasses' play/pause and skip keys control the app whenever it's open (music apps won't get them then)",
             p.mediaKeysAlways, R.drawable.ic_play) { p.mediaKeysAlways = it; HardwareKeys.refresh(a, a.assistant.voiceChatOn, it) })
+        // 4.2.4: the 4.2.3 silent loop, now a choice (off: one short clip claims the keys; live view and voice get the link).
+        g.addView(ui.switchRow("Keep audio link open for taps", "Plays silence all the time the app holds the glasses' keys (as 4.2.3 did). " +
+            "Only turn on if taps stop arriving without it: it slows live view. It pauses during live view, voice and photos.",
+            p.keepAudioLink, R.drawable.ic_play) { p.keepAudioLink = it; HardwareKeys.audioCheck() })
         if (learned.isNotEmpty()) g.addView(ui.listRow("Forget learned touch codes", null, R.drawable.ic_delete, null) {
             p.gestureCodes = emptyMap(); a.gesturesChanged(); a.refresh()
         })

@@ -2,15 +2,23 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.2.3"
+    const val VERSION = "4.2.4"
 
     val headlines = listOf(
-        "Every glasses tap reaches the app again while it's open",
-        "A tap, a hold and both swipes are the tap; a double tap is the double tap, whichever key the glasses send",
-        "The Full glasses test holds the buttons for the whole test and says which key each step sent",
+        "No more silent audio playing all the time: live view and voice get the Bluetooth link back",
+        "Without a Gemini key, a tap listens for a voice command and tells you out loud what it heard and which mic listened",
+        "Diagnostics › Quick check: one button, about a minute, checks live view, voice and taps",
     )
 
     val details = listOf(
+        "4.2.4" to listOf(
+            "4.2.3 kept a silent clip looping the whole time the app was open, so the glasses' tap would reach the app. That kept the phone's Bluetooth media audio streaming non-stop, next to live video, the glasses' mic, photos, call audio and speech. Now the app plays one short silent clip when it takes the buttons (and when you open it, or after another app played), keeps telling the glasses it's playing, and loops nothing.",
+            "The app's own silent audio never plays during live view, a voice question, voice chat, call audio, the glasses' mic, speech, a photo coming over or a recording; a clip that's due waits until they finish (in live view it still plays once if another app's music took the buttons, or no tap would arrive).",
+            "Settings › Glasses buttons › \"Keep audio link open for taps\" (off): turn it on only if taps stop arriving; it brings back the 4.2.3 loop (still paused during live view, voice and photos).",
+            "Taps: one press that arrives as two keys (play and pause together) counts once, so a voice question isn't started and ended at once. A tap in live view keeps live view open (the answer is spoken). The playback state is no longer sent to the glasses again after every key.",
+            "Without a Gemini key: the voice button listens for a voice command like a tap (it used to show the key message only); voice commands always work then, even with the voice-commands switch off; the glasses' mic (call audio) is tried first, the phone's if it carries no sound; the app shows which mic is listening, and says out loud when it heard no command, with the mic it used.",
+            "Diagnostics › Quick check (about a minute): live view for 15 s without app audio and 15 s with the audio link open, then \"say: take a picture\" (heard and matched, not run), then three taps when asked. One screen of results and a log you can share.",
+        ),
         "4.2.3" to listOf(
             "Your 4.2.2 test: a tap and a long press did nothing, the swipes came as pause and a double tap as \"previous\". The glasses send play or pause (and next or previous) depending on whether the phone says something is playing, and 4.2.2 let that go, so a play went to another app. Now, while the app is open, the Full glasses test runs or a glasses feature runs (voice chat, a guide, a page scan, a meeting, look with me), the app stays the phone's media player: its media session says \"playing\" after every key and a silent clip keeps looping, so the glasses keep sending the same key.",
             "Every key counts: play, pause, play/pause and the headset button are the tap; next and previous are both the double tap. Every key is logged with its time.",

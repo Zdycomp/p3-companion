@@ -292,14 +292,20 @@ object GlassesInputs {
  * the rear button has an action a play/pause waits [holdMs] for a C101 before it counts as a tap. A C101 that
  * comes after a play/pause already ran still runs the rear action (the tap can't be taken back).
  */
-class RearButtonFilter(val windowMs: Long = 1_000, val holdMs: Long = 350, private val rearUsed: Boolean = true) {
+class RearButtonFilter(val windowMs: Long = 1_000, val holdMs: Long = 350, private val rearUsed: Boolean = true, val mergeMs: Long = 300) {
     private var lastRearAt = -1L
     private var heldAt = -1L
+    private var lastKeyAt = -1L
 
     /** A media-key gesture. Returns the gestures to run now; a held play/pause comes from [poll]. */
     fun key(g: Gesture, now: Long): List<Gesture> {
         if (g != Gesture.MEDIA_PLAY_PAUSE) return listOf(g)
         if (lastRearAt >= 0 && now - lastRearAt <= windowMs) return emptyList()
+        // 4.2.4: a second play/pause within [mergeMs] of the last is the same press (a headset that sends play and pause
+        // together, or a key and a controller call): one tap, so a voice turn isn't started and at once ended by it.
+        // A real double tap on these glasses comes as "next", and two presses meant as a double are paired upstream.
+        if (lastKeyAt >= 0 && now - lastKeyAt in 0 until mergeMs) return emptyList()
+        lastKeyAt = now
         if (!rearUsed || holdMs <= 0) return listOf(g)
         val out = if (heldAt >= 0) listOf(Gesture.MEDIA_PLAY_PAUSE) else emptyList()
         heldAt = now

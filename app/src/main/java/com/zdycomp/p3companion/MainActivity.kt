@@ -91,6 +91,18 @@ class MainActivity : Activity() {
             KeyOwnership.featureRunning(asst.voiceChatOn, asst.convoOn, MeetingRecorder.recording,
                 f?.docScanning == true, f?.guide?.finished == false, f?.lookOn == true)
         }
+        // 4.2.4: the app's own audio for the keys (a claim clip, or the optional loop) stays off the Bluetooth link while
+        // live view, a photo, call audio, the glasses' mic, voice, speech or a recording uses it. App-wide objects only.
+        val gl0 = glasses
+        val rec0 = recorder
+        HardwareKeys.audioBusy = {
+            MediaKeys.audioBusy(liveView = gl0.preview != XkGlasses.Preview.OFF || gl0.liveOpening || gl0.probing,
+                photoTransfer = gl0.photoBusy, callAudio = asst.route.active, glassesMic = gl0.micStreaming,
+                voiceChat = asst.voiceChatOn || asst.convoOn, voiceTurn = asst.phase != Assistant.Phase.IDLE,
+                speaking = asst.speech.speaking, recording = rec0.recording || MeetingRecorder.recording)
+        }
+        glasses.addListener(HardwareKeys.glassesWatch)
+        assistant.addListener(HardwareKeys.assistantWatch)
         // 4.2 bystander privacy: faces blurred before a photo goes to the AI, unless the question is about a person.
         // 4.2.2: the app-wide assistant keeps only the application context (it used to keep this activity).
         val app = applicationContext
@@ -595,6 +607,8 @@ class MainActivity : Activity() {
         }
         // 4.2.1: a Gemini feature used with no key: the AI setup button, and the prompt spoken once (4.2.2: set while on screen).
         assistant.onNeedKey = { voice -> keyNudge(voice) }
+        // 4.2.4: without a key, which mic listens for the offline command is shown when it's chosen.
+        assistant.onMicChosen = { mic -> snack(NoKey.listeningLine(mic)) }
         val gl = glasses
         HardwareKeys.log = { gl.addLog(it) }
         HardwareKeys.onGesture = { onKeyGesture(it) }
@@ -644,6 +658,7 @@ class MainActivity : Activity() {
         }
         assistant.onVoiceChatChanged = null
         assistant.onNeedKey = null
+        assistant.onMicChosen = null
         // The microphone can't be used from the background, so end any voice turn.
         // (Not while the system speech dialog is open for this voice turn: it hands back the words.)
         if (speechDelivery == null) {
@@ -834,8 +849,9 @@ class MainActivity : Activity() {
             return
         }
         val screen = screens[TAB_ASSISTANT] as? AssistantScreen
-        // 4.2: look with me keeps live view on screen (its pictures ride on each question).
-        if (!features.lookOn && (current != TAB_ASSISTANT || screen?.section != AssistantScreen.SECTION_VOICE)) {
+        // 4.2: look with me keeps live view on screen (its pictures ride on each question). 4.2.4: so does any tap in
+        // live view (it used to leave live view and close the video for every question; the answer is spoken anyway).
+        if (!features.lookOn && current != SCREEN_LIVE && (current != TAB_ASSISTANT || screen?.section != AssistantScreen.SECTION_VOICE)) {
             screen?.section = AssistantScreen.SECTION_VOICE
             show(TAB_ASSISTANT)
         }

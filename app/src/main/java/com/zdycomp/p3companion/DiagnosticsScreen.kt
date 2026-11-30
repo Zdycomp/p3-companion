@@ -62,6 +62,14 @@ class DiagnosticsScreen(private val a: MainActivity) : Screen {
             .apply { isEnabled = !running })
         if (running) runRow.addView(ui.spinner(24), LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)).apply { marginStart = ui.dp(16) })
         card.addView(runRow, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = ui.dp(8) })
+        // 4.2.4: one button, about a minute: live view with and without the audio link, one voice command, three taps.
+        card.addView(ui.button("Quick check (1 min)", Btn.TONAL, R.drawable.ic_check_circle, full = false) { a.withMic { quickCheck() } }
+            .apply { isEnabled = !running })
+        card.addView(ui.body(
+            "Quick check: live view for 15 s without app audio and 15 s with the audio link open, then \"say: take a picture\" " +
+                "(matched, not run), then three taps when asked. Keep the glasses on and connected. One screen of results and a log to share.",
+            muted = true, sizeSp = 12f,
+        ).apply { setPadding(0, ui.dp(4), 0, 0) })
         card.addView(ui.button("Test without key", Btn.OUTLINED, R.drawable.ic_lock, full = false) { a.withBluetooth { testWithoutKey() } }
             .apply { isEnabled = !running })
         card.addView(ui.body(
@@ -410,6 +418,29 @@ class DiagnosticsScreen(private val a: MainActivity) : Screen {
                 append(sb)
             }
             report = sb.toString()
+            running = false
+            if (visible) a.refresh()
+        }.run()
+    }
+
+    /** 4.2.4: the Quick check ([QuickCheckRun]): a one-screen summary and its log to share. */
+    private fun quickCheck() {
+        if (running) return
+        running = true
+        liveReport = null
+        testLog = null
+        val sb = StringBuilder()
+        fun line(s: String) {
+            sb.appendLine(s)
+            val text = sb.toString()
+            liveReport = text
+            if (visible) renderResults(text)
+        }
+        a.refresh()
+        line("Quick check")
+        QuickCheckRun(a, ::line) { summary, log ->
+            testLog = log
+            report = redact(summary.joinToString("\n"))
             running = false
             if (visible) a.refresh()
         }.run()

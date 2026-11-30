@@ -93,6 +93,67 @@ object MediaKeys {
      */
     fun stateAfterKey(mode: KeyMode): Int? = if (mode == KeyMode.RELEASE) null else STATE_PLAYING
 
+    /**
+     * 4.2.4: whether the session's playback state needs setting again: only when it isn't "playing" or the session
+     * isn't active. 4.2.3 set it after every key down and up (with a new time each time), so every tap sent the
+     * glasses a fresh play-status report over AVRCP.
+     */
+    fun needsPlayingState(current: Int?, active: Boolean): Boolean = current != STATE_PLAYING || !active
+
+    /**
+     * 4.2.4: what the app plays to keep the media keys. [loop]: the silent clip loops (4.2.3, now only with Settings ›
+     * "Keep audio link open for taps", or the Quick check's audio-link phase). [clip]: one short silent clip, so Android
+     * counts the app as the latest media player and routes the keys to its session.
+     */
+    data class AudioPlan(val loop: Boolean, val clip: Boolean)
+
+    /** 4.2.4: what is using the Bluetooth link now, so the app's own audio keeps off it. */
+    enum class Busy(val label: String) {
+        LIVE_VIEW("live view"),
+        PHOTO("a photo is coming over"),
+        CALL_AUDIO("call audio is up"),
+        GLASSES_MIC("the glasses' mic is streaming"),
+        VOICE_CHAT("voice chat"),
+        VOICE_TURN("a voice turn"),
+        SPEAKING("speech is playing"),
+        RECORDING("a recording"),
+    }
+
+    /**
+     * 4.2.4: the app's own audio for the keys. A looping clip keeps the Bluetooth media link (A2DP) streaming all the
+     * time the app is open, sharing the air with live video, the glasses' mic and photos, and with call audio and
+     * speech. So by default the app plays one short clip when it takes the keys (or comes on screen, or after another
+     * app played), keeps "playing" in its session's state, and loops nothing. While something is [busy] nothing
+     * plays and a needed clip waits, with one exception: in live view, when another app's music has taken the keys
+     * ([keysLost]), the short clip still plays, or no tap would reach the app for as long as live view stays open.
+     * [testLink] (the Quick check) loops whatever else runs.
+     */
+    fun audioPlan(mode: KeyMode, keepLink: Boolean, busy: Busy?, claimNeeded: Boolean, keysLost: Boolean = false,
+                  testLink: Boolean = false): AudioPlan = when {
+        testLink -> AudioPlan(loop = true, clip = false)
+        mode == KeyMode.RELEASE -> AudioPlan(loop = false, clip = false)
+        busy != null -> AudioPlan(loop = false, clip = claimNeeded && keysLost && busy == Busy.LIVE_VIEW)
+        mode == KeyMode.OWN && keepLink -> AudioPlan(loop = true, clip = false)
+        else -> AudioPlan(loop = false, clip = claimNeeded)
+    }
+
+    /** 4.2.4: what uses the Bluetooth link now (the first that applies), or null when it's free. */
+    fun audioBusy(liveView: Boolean, photoTransfer: Boolean, callAudio: Boolean, glassesMic: Boolean, voiceChat: Boolean,
+                  voiceTurn: Boolean, speaking: Boolean, recording: Boolean): Busy? = when {
+        callAudio -> Busy.CALL_AUDIO
+        glassesMic -> Busy.GLASSES_MIC
+        photoTransfer -> Busy.PHOTO
+        voiceChat -> Busy.VOICE_CHAT
+        voiceTurn -> Busy.VOICE_TURN
+        speaking -> Busy.SPEAKING
+        recording -> Busy.RECORDING
+        liveView -> Busy.LIVE_VIEW
+        else -> null
+    }
+
+    /** 4.2.4: the claim clip's length: long enough for Android to see the app play, short enough to free the link at once. */
+    const val CLAIM_MS = 400
+
     /** 4.2.3: MediaSession.Callback calls (a controller's play, pause, …), by name, as the key they stand for. */
     const val CB_PLAY = "onPlay"
     const val CB_PAUSE = "onPause"
@@ -124,7 +185,7 @@ object MediaKeys {
 
     /**
      * 4.2.3: whether another app plays music, from the number of music streams playing now. The app's own silent
-     * loop is a music stream too (so Android and the glasses count the app as playing); [ownLoop] takes it out.
+     * loop (4.2.4: or claim clip) is a music stream too (so Android counts the app as playing); [ownLoop] takes it out.
      */
     fun otherMusic(musicStreams: Int, ownLoop: Boolean): Boolean = musicStreams - (if (ownLoop) 1 else 0) > 0
 

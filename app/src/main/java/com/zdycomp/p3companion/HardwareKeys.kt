@@ -22,6 +22,10 @@ import android.view.KeyEvent
  * - Media keys (AVRCP play/pause, next, previous, and the headset hook) reach a [MediaSession] that is
  *   active only during voice chat, or always when Settings asks for it, so music apps keep their keys
  *   otherwise. Each key press is logged with its key code (hardware test T1) and handed to [onGesture].
+ * - 4.2.4: the app claims the keys with one short silent clip (Android routes them to the app that played last) and
+ *   keeps "playing" in its session's state; it loops no audio unless Settings › "Keep audio link open for taps" asks,
+ *   and plays nothing while voice, call audio, the glasses' mic, speech, a photo or live view uses the Bluetooth link
+ *   (in live view one clip only after another app's music took the keys; [MediaKeys.audioPlan]).
  * - The phone's media and call volume are watched; each change is logged with the glasses' name
  *   (hardware test T8: whether the glasses follow it as absolute volume); during voice chat on call
  *   audio the call stream is kept at the same loudness as media, so the reply sounds the same.
@@ -85,6 +89,7 @@ object HardwareKeys {
             val p = Prefs(app)
             p.tapsControl == TapsControl.APP && p.keepConnectedInBackground && KeyOwnership.tapWorksInBackground(p.gestureMap, p.aiKey() != null)
         }
+        keepAudioLink = { Prefs(app).keepAudioLink }
     }
     /** Double press of play/pause has an action (otherwise a press fires at once). */
     @Volatile var waitForDouble = true
@@ -121,13 +126,30 @@ object HardwareKeys {
     @Volatile var featureActive: () -> Boolean = { false }
     /** 4.2.3: how the keys are held now ([MediaKeys.KeyMode]). */
     @Volatile var mode = MediaKeys.KeyMode.RELEASE; private set
-    /** 4.2.3: the looping silent clip, while the app owns the keys ([MediaKeys.KeyMode.OWN]). */
+    /**
+     * 4.2.4: why the app's own audio must stay off the Bluetooth link now ([MediaKeys.audioBusy]: live view, a photo,
+     * call audio, the glasses' mic, voice, speech, a recording), or null. Set by the activity.
+     */
+    @Volatile var audioBusy: () -> MediaKeys.Busy? = { null }
+    /** 4.2.4: Settings › "Keep audio link open for taps" (off by default): the 4.2.3 silent loop while the app owns the keys. */
+    @Volatile var keepAudioLink: () -> Boolean = { false }
+    /** 4.2.4: the Quick check's "audio link open" phase: the silent loop plays whatever else runs. */
+    @Volatile private var testLink = false
+    /**
+     * 4.2.4: a claim clip is due: the app just took the keys, came on screen, or another app played music since. It
+     * plays as soon as nothing is [audioBusy].
+     */
+    @Volatile private var claimNeeded = false
+    /** 4.2.4: another app's music played since the app last claimed the keys, so they may be that app's now. */
+    @Volatile private var keysLost = false
+    /** The looping silent clip (the setting, or the Quick check). */
     private var loop: AudioTrack? = null
     @Volatile private var loopOn = false
-    /** When the loop last stopped: a moment after, a change report may still list it. */
-    @Volatile private var loopStoppedAt = -LOOP_GRACE_MS
-    /** 4.2.3: another app's music played since the loop last (re)started, so it may have the keys: start it again. */
-    private var musicSinceKick = false
+    /** 4.2.4: the short claim clip is playing. */
+    @Volatile private var clipOn = false
+    /** When the app's own audio last stopped: a moment after, a change report may still list it. */
+    @Volatile private var ownStoppedAt = -LOOP_GRACE_MS
+    private var lastBusy: MediaKeys.Busy? = null
     private var appContext: Context? = null
     private val tick = Runnable { appContext?.let { refresh(it, lastVoiceChat, lastAlways) } }
 
@@ -142,13 +164,20 @@ object HardwareKeys {
 
     /** 4.2.3: what holds the keys now, in words, for the log and the Full glasses test. */
     fun describe(): String = when (mode) {
-        MediaKeys.KeyMode.OWN -> "owned: session ${if (session?.isActive == true) "active" else "not active"}, state playing, silent loop " +
-            if (loopPlaying()) "playing" else "not playing"
+        MediaKeys.KeyMode.OWN -> "owned: session ${if (session?.isActive == true) "active" else "not active"}, state playing, " + audioWords()
         MediaKeys.KeyMode.HOLD -> "held (background hand-off): session ${if (session?.isActive == true) "active" else "not active"}"
         MediaKeys.KeyMode.RELEASE -> "handed back to other apps"
     }
 
-    private fun loopPlaying(): Boolean = runCatching { loop?.playState == AudioTrack.PLAYSTATE_PLAYING }.getOrDefault(false)
+    private fun audioWords(): String = when {
+        loopPlaying() -> "silent loop playing (audio link kept open)"
+        clipOn -> "claim clip playing"
+        claimNeeded -> "claim clip waiting" + (lastBusy?.let { " (${it.label})" } ?: "")
+        else -> "no app audio (claimed with a short clip)"
+    }
+
+    /** 4.2.4: true while the app's silent loop plays (the setting or the Quick check), for the Quick check's log. */
+    fun loopPlaying(): Boolean = runCatching { loop?.playState == AudioTrack.PLAYSTATE_PLAYING }.getOrDefault(false)
 
     /** Holds or hands back the media keys for the current state (screen, features, connection, music, the setting). */
     fun refresh(context: Context, voiceChat: Boolean, always: Boolean) {
@@ -163,16 +192,30 @@ object HardwareKeys {
             otherMusicPlaying || yieldedToMusic, always, worksInBackground()))
     }
 
-    /** 4.2.2: the app came on screen: keys given to another app's music (now stopped) may come back. */
+    /**
+     * 4.2.2: the app came on screen: keys given to another app's music (now stopped) may come back. 4.2.4: and a claim
+     * clip is due (another app, a podcast or a video, may have played since without counting as music).
+     */
     fun reclaim(context: Context, voiceChat: Boolean, always: Boolean) {
         yieldedToMusic = false
+        claimNeeded = true
         refresh(context, voiceChat, always)
     }
 
-    /** Music streams in [AudioManager.getActivePlaybackConfigurations], the app's own loop taken out: another app's music. */
+    /**
+     * 4.2.4: something that may use the Bluetooth link started or stopped (live view, voice, a photo): the app's own
+     * audio follows at once (the loop stops, or a waiting claim clip plays). Any thread.
+     */
+    fun audioCheck() { main.post { if (mode != MediaKeys.KeyMode.RELEASE || loop != null) applyAudio(allowClip = true) } }
+
+    /** 4.2.4: the glasses' and the assistant's changes, for [audioCheck] (static, so no screen is kept). */
+    val glassesWatch = XkGlasses.Listener { audioCheck() }
+    val assistantWatch = Assistant.Listener { audioCheck() }
+
+    /** Music streams in [AudioManager.getActivePlaybackConfigurations], the app's own audio taken out: another app's music. */
     private fun musicIn(configs: List<AudioPlaybackConfiguration>): Boolean =
         !FindTone.playing && MediaKeys.otherMusic(configs.count { MediaKeys.isMusic(it.audioAttributes.usage, it.audioAttributes.contentType) },
-            loopOn || SystemClock.elapsedRealtime() - loopStoppedAt < LOOP_GRACE_MS)
+            loopOn || clipOn || SystemClock.elapsedRealtime() - ownStoppedAt < LOOP_GRACE_MS)
 
     private fun watchPlayback(context: Context) {
         if (playbackWatch != null) return
@@ -193,11 +236,13 @@ object HardwareKeys {
         otherMusicPlaying = music
         if (music) {
             yieldedToMusic = true
-            musicSinceKick = true
+            // 4.2.4: the other app is now the latest player; a claim clip makes the app the latest again when it may.
+            claimNeeded = true
+            keysLost = true
             if (mode == MediaKeys.KeyMode.OWN) {
-                // 4.2.3: on screen (or a feature running) the keys stay with the app; the loop starts again to keep them.
+                // 4.2.3: on screen (or a feature running) the keys stay with the app.
                 log?.invoke("Headset keys: music is playing in another app; the app keeps the keys while it's on screen or a feature runs")
-                kickLoop()
+                if (loopOn) kickLoop() else applyAudio(allowClip = true)
             } else {
                 log?.invoke("Headset keys: music is playing in another app, so its play/pause keys stay with it")
                 refresh(app, lastVoiceChat, lastAlways)
@@ -208,50 +253,69 @@ object HardwareKeys {
         }
     }
 
-    /** 4.2.3: after the loop stops, whether other music plays is read again (the loop no longer counts). */
+    /** 4.2.3: after the app's own audio stops, whether other music plays is read again (it no longer counts). */
     private fun recheckMusic(app: Context) {
         val am = app.getSystemService(AudioManager::class.java) ?: return
         runCatching { musicIn(am.activePlaybackConfigurations) }.getOrNull()?.let { musicChanged(app, it) }
     }
 
-    /** A short silent clip so Android routes media buttons to this app's session (it picks the app that played last). */
-    fun playSilent(context: Context) {
-        val pcm = MediaKeys.silentPcm(300)
-        Thread {
-            runCatching {
-                val t = AudioTrack.Builder()
-                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                    .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(16_000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                    .setBufferSizeInBytes(pcm.size * 2).setTransferMode(AudioTrack.MODE_STATIC).build()
-                t.write(pcm, 0, pcm.size)
-                t.play()
-                Thread.sleep(450)
-                t.stop(); t.release()
-            }.onFailure { e -> main.post { log?.invoke("Headset keys: the silent clip didn't play (${e.javaClass.simpleName})") } }
-        }.apply { isDaemon = true }.start()
+    private fun silentTrack(ms: Int, rate: Int): Pair<AudioTrack, Int> {
+        val pcm = MediaKeys.silentPcm(ms, rate = rate)
+        // A real media player (music), so Android counts the app as the one that played last.
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            .setBufferSizeInBytes(pcm.size * 2).setTransferMode(AudioTrack.MODE_STATIC).build()
+        t.write(pcm, 0, pcm.size)
+        return t to pcm.size
     }
 
     /**
-     * 4.2.3: a silent clip that loops while the app owns the keys: a real media player ([AudioAttributes.USAGE_MEDIA],
-     * music), so Android keeps routing the keys to the app's session and the glasses see audio playing (they send
-     * pause, not play, for a tap). Half a second of 8 kHz silence, looped in place: no work per loop.
+     * A short silent clip so Android routes media buttons to this app's session (it picks the app that played last).
+     * 4.2.4: a music stream ([MediaKeys.CLAIM_MS]; 4.2.2's was a "sonification" one, which Android may not count as a
+     * media player), on the main thread's schedule, never while [audioBusy].
+     */
+    fun playSilent(context: Context) {
+        appContext = context.applicationContext
+        main.post { if (!clipOn) playClaim() }
+    }
+
+    private fun playClaim() {
+        claimNeeded = false
+        keysLost = false
+        clipOn = true
+        val t = runCatching { silentTrack(MediaKeys.CLAIM_MS, LOOP_RATE).first }.getOrElse { e ->
+            clipOn = false
+            log?.invoke("Headset keys: the claim clip didn't play (${e.javaClass.simpleName})")
+            return
+        }
+        runCatching { t.play() }.onFailure { e -> log?.invoke("Headset keys: the claim clip didn't play (${e.javaClass.simpleName})") }
+        log?.invoke("Headset keys: short claim clip played (the app is the latest media player; no audio loops)")
+        main.postDelayed({
+            runCatching { t.stop() }
+            runCatching { t.release() }
+            clipOn = false
+            ownStoppedAt = SystemClock.elapsedRealtime()
+            appContext?.let { app -> main.postDelayed({ recheckMusic(app) }, LOOP_GRACE_MS + 200) }
+        }, MediaKeys.CLAIM_MS + 150L)
+    }
+
+    /**
+     * 4.2.3: a silent clip that loops while the app owns the keys (4.2.4: only with "Keep audio link open for taps",
+     * and never while [audioBusy]). Half a second of 8 kHz silence, looped in place: no work per loop.
      */
     private fun startLoop() {
         if (loopPlaying()) return
-        loop?.let { t -> runCatching { loopOn = true; t.play() }; if (loopPlaying()) { musicSinceKick = false; return }; stopLoop(recheck = false) }
+        loop?.let { t -> runCatching { loopOn = true; t.play() }; if (loopPlaying()) { claimNeeded = false; return }; stopLoop(recheck = false) }
         runCatching {
-            val pcm = MediaKeys.silentPcm(500, rate = LOOP_RATE)
-            val t = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(LOOP_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(pcm.size * 2).setTransferMode(AudioTrack.MODE_STATIC).build()
-            t.write(pcm, 0, pcm.size)
-            t.setLoopPoints(0, pcm.size, -1)
+            val (t, n) = silentTrack(500, LOOP_RATE)
+            t.setLoopPoints(0, n, -1)
             loopOn = true
             loop = t
             t.play()
-            musicSinceKick = false
-            log?.invoke("Headset keys: silent loop playing (the app is the media player while it owns the keys)")
+            claimNeeded = false
+            keysLost = false
+            log?.invoke("Headset keys: silent loop playing (the audio link stays open while the app owns the keys)")
         }.onFailure { e -> loopOn = false; loop = null; log?.invoke("Headset keys: the silent loop didn't start (${e.javaClass.simpleName})") }
     }
 
@@ -259,7 +323,8 @@ object HardwareKeys {
     private fun kickLoop() {
         val t = loop ?: return startLoop()
         runCatching { t.pause(); t.play() }
-        musicSinceKick = false
+        claimNeeded = false
+        keysLost = false
         if (!loopPlaying()) { stopLoop(recheck = false); startLoop() }
     }
 
@@ -269,33 +334,63 @@ object HardwareKeys {
         runCatching { t.pause(); t.flush(); t.stop() }
         runCatching { t.release() }
         loopOn = false
-        loopStoppedAt = SystemClock.elapsedRealtime()
+        ownStoppedAt = SystemClock.elapsedRealtime()
         if (recheck) appContext?.let { app ->
             log?.invoke("Headset keys: silent loop stopped")
             main.postDelayed({ recheckMusic(app) }, LOOP_GRACE_MS + 200)
         }
     }
 
-    /** 4.2.3: "playing" again, with every transport action, so the glasses keep sending the same key. */
+    /**
+     * 4.2.4: the app's own audio for the keys, now ([MediaKeys.audioPlan]): the loop on or off, a due claim clip.
+     * [allowClip] false (right after a key): no clip, as the tap's own action (a voice turn) is about to use the link.
+     */
+    private fun applyAudio(allowClip: Boolean) {
+        val busy = if (testLink || mode == MediaKeys.KeyMode.RELEASE) null else runCatching { audioBusy() }.getOrNull()
+        if (busy != lastBusy) {
+            if (busy != null && (loopOn || claimNeeded)) log?.invoke("Headset keys: the app's audio waits while ${busy.label} uses the link")
+            lastBusy = busy
+        }
+        val plan = MediaKeys.audioPlan(mode, runCatching { keepAudioLink() }.getOrDefault(false), busy, claimNeeded, keysLost, testLink)
+        if (plan.loop) { if (claimNeeded && loopOn) kickLoop() else startLoop() } else stopLoop()
+        if (plan.clip && allowClip && !clipOn) playClaim()
+    }
+
+    /**
+     * 4.2.4: the Quick check's audio-link phase: [on] plays the silent loop (as 4.2.3 always did on screen) whatever
+     * else runs, so live view can be measured with and without it; off puts the usual rule back.
+     */
+    fun testAudioLink(context: Context, on: Boolean) {
+        appContext = context.applicationContext
+        main.post { testLink = on; applyAudio(allowClip = false) }
+    }
+
+    /** 4.2.3: "playing" with every transport action, so the glasses keep sending the same key. 4.2.4: only when it changed. */
     private fun assertPlaying(s: MediaSession) {
         val state = MediaKeys.stateAfterKey(mode) ?: return
         runCatching {
+            if (!MediaKeys.needsPlayingState(s.controller.playbackState?.state, s.isActive)) return
             s.setPlaybackState(PlaybackState.Builder().setActions(MediaKeys.ACTIONS)
                 .setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f, SystemClock.elapsedRealtime()).build())
             if (!s.isActive) s.isActive = true
         }
     }
 
-    /** 4.2.3: after every key or call: playing again, and in [MediaKeys.KeyMode.OWN] the loop kept (or made the latest) player. */
+    /** 4.2.3: after every key or call: playing again. 4.2.4: no clip right after a key (its action may need the link). */
     private fun afterKey() {
         session?.let { assertPlaying(it) }
-        if (mode == MediaKeys.KeyMode.OWN) { if (musicSinceKick) kickLoop() else startLoop() }
+        applyAudio(allowClip = false)
     }
 
     /** 4.2.3: the Full glasses test's media-key step: the keys made the app's again, now. */
     fun reassertNow(context: Context) {
         appContext = context.applicationContext
-        main.post { if (mode == MediaKeys.KeyMode.OWN) { session?.let { assertPlaying(it) }; kickLoop() } }
+        main.post {
+            if (mode != MediaKeys.KeyMode.OWN) return@post
+            session?.let { assertPlaying(it) }
+            claimNeeded = true
+            if (loopOn) kickLoop() else applyAudio(allowClip = true)
+        }
     }
 
     /** One raw key (down or up) from the session: logged with its time, recorded, and turned into gestures. */
@@ -334,7 +429,8 @@ object HardwareKeys {
                 val now = SystemClock.elapsedRealtime()
                 onRawKey(KeyEvent.keyCodeToString(ev.keyCode), ev.keyCode, MediaKeys.kindOf(ev.keyCode), down, ev.repeatCount,
                     (ev.flags and KeyEvent.FLAG_LONG_PRESS) != 0, now)
-                if (ev.repeatCount == 0) afterKey()
+                // 4.2.4: once a press (on the down; some headsets send no up), not on both the down and the up.
+                if (ev.repeatCount == 0 && down) afterKey()
                 return true
             }
             override fun onPlay() = onCallback(MediaKeys.CB_PLAY)
@@ -371,7 +467,7 @@ object HardwareKeys {
             when (m) {
                 MediaKeys.KeyMode.RELEASE -> {
                     main.removeCallbacks(tick)
-                    stopLoop()
+                    applyAudio(allowClip = false)
                     if (session != null) {
                         runCatching { session?.isActive = false; session?.release() }
                         session = null
@@ -384,17 +480,11 @@ object HardwareKeys {
                         session = newSession(context)
                         log?.invoke("Headset keys: the glasses' media keys now control the app")
                     }.onFailure { log?.invoke("Headset keys: couldn't take the media keys (${it.javaClass.simpleName})") }
-                    val s = session
-                    if (s != null) {
-                        assertPlaying(s)
-                        if (m == MediaKeys.KeyMode.OWN) startLoop()
-                        else {
-                            // 4.2.2's background hand-off: the session, and a short clip when it starts (no loop).
-                            stopLoop()
-                            if (created) playSilent(context)
-                        }
-                    }
-                    // While the keys are held the state is checked again every few seconds (a feature ended, the loop died).
+                    // 4.2.4: a claim clip when the keys are taken (not a loop): Android then routes them here.
+                    if (created || was == MediaKeys.KeyMode.RELEASE) claimNeeded = true
+                    session?.let { assertPlaying(it) }
+                    applyAudio(allowClip = true)
+                    // While the keys are held the state is checked again every few seconds (a feature ended, the link freed).
                     main.removeCallbacks(tick)
                     main.postDelayed(tick, TICK_MS)
                 }

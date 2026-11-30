@@ -212,6 +212,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             prefs.micRouteScores, route.headsetConnected(),
             linked = sppLinked(), useGlasses = prefs.useGlassesAudio,
         )
+        // 4.2.4: without a key, an offline command tries the glasses' call audio first even before Test voice proved it.
+        if (m == Mode.CHAT) routes = NoKey.offlineRoutes(routes, hasKey(), prefs.useGlassesAudio, route.headsetConnected(),
+            prefs.micRouteScores[MicRoute.GLASSES_SCO] ?: 0)
         // 3.7: the data-link mic proven by Test voice but nothing here can turn its audio into words.
         if (prefs.useGlassesAudio && glasses.state == XkGlasses.State.READY && (prefs.micRouteScores[MicRoute.GLASSES_SPP] ?: 0) > 0 &&
             sppMode() == VoiceChoice.SppMode.NONE) glasses.addLog("Voice mic: ${SPP_NEEDS_GEMINI}; using another mic")
@@ -263,7 +266,47 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         micNote = note
         micInUse = r.label
         glasses.addLog("Voice mic: $note")
+        // 4.2.4: without a key (offline commands) the app says which mic listens.
+        if (!hasKey() && mode == Mode.CHAT && session == null) main.post { onMicChosen?.invoke(r.label) }
         changed()
+    }
+
+    /** 4.2.4: told (main thread) which mic an offline command listen uses; set by the activity while it's on screen. */
+    var onMicChosen: ((String) -> Unit)? = null
+
+    /** 4.2.4: the Quick check's voice step: what's heard goes to the offline matcher only, nothing is run. */
+    private var probe: ((CommandProbe) -> Unit)? = null
+
+    private fun probeFailed(why: String) {
+        val p = probe ?: return
+        probe = null
+        val mic = micInUse; val glassesMic = throughGlasses
+        main.post { p(CommandProbe(null, null, mic, glassesMic, why)) }
+    }
+
+    /**
+     * 4.2.4: one voice command round trip for the Quick check: listens like a tap does (the same mics, the offline
+     * matcher first), says what it heard and which command that is, and runs nothing. [onDone] gets the outcome.
+     */
+    fun checkCommand(onDone: (CommandProbe) -> Unit) {
+        if (phase != Phase.IDLE || session != null) { onDone(CommandProbe(null, null, null, false, "the assistant was busy")); return }
+        probe = onDone
+        micInUse = null
+        startTurn(Mode.CHAT)
+        if (phase == Phase.IDLE) probeFailed(chat.lastOrNull { it.who == Who.ERROR }?.text ?: "couldn't start listening")
+    }
+
+    /** 4.2.4: speaks [text] as the end of this turn (no "Command:" line), then [after]. */
+    private fun turnSay(my: Int, text: String, after: (() -> Unit)? = null) {
+        phase = Phase.SPEAKING
+        changed()
+        tune()
+        speech.speak(text, replyTag(), throughCall = throughCallNow(), leadInMs = leadIn()) { err ->
+            if (my != turn) return@speak
+            if (err != null) add(chat, Who.NOTE, err)
+            endTurn()
+            after?.invoke()
+        }
     }
 
     /** 3.7: ends the Gemini route's recording now (a tap while listening). */
@@ -292,8 +335,10 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             stopSpp()
             releaseRouteNow()
             add(log(m), Who.ERROR, "No mic worked" + (lastWhy?.let { ": $it" } ?: ".") + " Run Test voice in Diagnostics to see which one does.")
+            lastVoiceError = "no mic worked" + (lastWhy?.let { ": $it" } ?: "")
             if (m == Mode.CONVERSATION) { convoErrors = CONVO_MAX_ERRORS; convoMic = null }
-            endTurn()
+            // 4.2.4: without a key (offline commands) this is spoken too.
+            if (m == Mode.CHAT && session == null && !hasKey()) turnSay(my, "No mic worked for the voice command.") else endTurn()
             return
         }
         routeNow = r
@@ -594,7 +639,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                     pendingConfirm = null
                     add(lines, Who.NOTE, "Cancelled.")
                 } else add(lines, Who.ERROR, msg + (speech.lastErrorDetail?.let { "\n[$it]" } ?: ""))
-                endTurn()
+                // 4.2.4: without a key (offline commands) the miss is spoken too, with the mic that listened.
+                if (m == Mode.CHAT && session == null && (!hasKey() || probe != null)) turnSay(my, NoKey.missLine(null, routeNow?.label))
+                else endTurn()
             },
             audio = feed,
             // 3.7: the glasses' call audio and piped audio: Google's network recognizer first.
@@ -615,10 +662,23 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             askAi(my, m, text)
             return
         }
+        // 4.2.4: the Quick check: matched, said, never run.
+        probe?.let { p ->
+            probe = null
+            pendingConfirm = null
+            val match = runCatching { commands?.let { VoiceCommands.match(text, it.state()) } ?: VoiceCommands.match(text) }.getOrNull()
+            val label = match?.let { VoiceCommands.rule(it.id)?.helpLabel ?: it.id }
+            val mic = micInUse; val glassesMic = throughGlasses
+            turnSay(my, if (label != null) "I heard: $text. That's the command $label. The check doesn't run it." else NoKey.missLine(text, mic)) {
+                p(CommandProbe(text, match?.id, mic, glassesMic, null))
+            }
+            return
+        }
         val pend = pendingConfirm?.takeIf { SystemClock.elapsedRealtime() < it.expiresAt }
         pendingConfirm = null
         val runner = commands
-        if (runner != null && prefs.voiceCommands) {
+        // 4.2.4: without a key the offline commands are always on (nothing else can use what was said).
+        if (runner != null && NoKey.commandsOn(prefs.voiceCommands, hasKey())) {
             val match = runCatching { VoiceCommands.match(text, runner.state().copy(pendingConfirm = pend?.match?.id)) }.getOrNull()
             if (pend != null) {
                 if (match?.id == "sys.yes") runCommand(my, pend.match, confirmed = true)
@@ -632,7 +692,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         }
         if (!hasKey()) {
             add(lines, Who.ERROR, needKey(voice = true) + " Voice commands like \"take a picture\" work without it.")
-            endTurn(); return
+            // 4.2.4: spoken too, with the mic that listened.
+            turnSay(my, NoKey.missLine(text, micInUse)); return
         }
         askAi(my, m, text)
     }
@@ -1341,6 +1402,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
      */
     fun stop(cancelFeatures: Boolean = true) {
         turn++
+        probeFailed("stopped")
         endVoiceChat("stopped")
         if (convoOn) endConversation("stopped")
         stopSpp()
@@ -1356,6 +1418,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
     private fun endTurn() {
         stopSpp()
+        probeFailed(lastVoiceError ?: "nothing was heard")
         phase = Phase.IDLE
         partial = null
         val loop = convoOn && !convoPaused

@@ -116,7 +116,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
             }
         }
         // 4.2.1: pinned, so nothing hands the keys back during the pass (4.2.0's media-key step lost them).
-        // 4.2.3: pinned owns them (session playing, silent loop) from the start to the end, whatever the hand-off says.
+        // 4.2.3: pinned owns them (session playing; 4.2.4: claimed with a short clip, no loop) from the start to the end.
         HardwareKeys.pinned = true
         HardwareKeys.setActive(a, true)
         main.post { a.glasses.addLog("Full test keys: " + HardwareKeys.describe()) }

@@ -1,5 +1,59 @@
 # Changelog
 
+## 4.2.4 (versionCode 22)
+
+After 4.2.3 ("THE COMPANION APP IS AMAZING", then "still issues: voice, taps and live view", no details yet, no Gemini
+key set). Investigated from the code (`git diff 432e4c9 bacbb13` and the voice, live view and key paths); what is
+confirmed in the code is fixed, what needs the glasses to tell is measured by the new Quick check.
+
+**Found**
+- Confirmed: 4.2.3's `OWN` mode looped a silent `USAGE_MEDIA` music clip the whole time the app was on screen (or a
+  feature ran), so A2DP streamed without a break next to SPP live video (~350 kbps), the glasses' Opus mic and photo
+  transfers, and across call audio (SCO) and speech. Suspected (to measure): fewer live view pictures a second and
+  stalls; SCO and speech starting while A2DP streams.
+- Confirmed: the session's playback state was set again on every key down and up, with a new time each time (an AVRCP
+  play-status report to the glasses for every tap).
+- Confirmed: without a key the voice key (`VOICE_CHAT_TOGGLE`, its default) only showed the key message; offline
+  commands were skipped when the voice-commands switch was off (so a no-key tap did nothing useful); a missed command
+  was written on screen but not spoken.
+- Confirmed: a tap in live view left live view (closing the video) for every question.
+- Suspected: one press arriving as two play/pause keys (play and pause) started a voice turn and ended it 350 ms later.
+
+**Keys without a loop** (`MediaKeys.audioPlan`, `MediaKeys.audioBusy`, `HardwareKeys`)
+- The keys are claimed with one short silent clip (`MediaKeys.CLAIM_MS`, 400 ms, a music stream so Android counts the
+  app as the latest player; 4.2.2's clip was "sonification"): when the app takes the keys, comes on screen
+  (`reclaim`), or after another app's music started. The session keeps `STATE_PLAYING`; nothing loops.
+- The app's own audio stays off the link while it's busy (`MediaKeys.Busy`: call audio, the glasses' mic, a photo,
+  voice chat, a voice turn, speech, a recording, live view); a due clip waits for it, except in live view after
+  another app's music took the keys. The glasses' and the assistant's changes re-check at once
+  (`HardwareKeys.audioCheck`), and every 3 s while the keys are held.
+- No clip right after a key (its action, often a voice turn, is about to use the link).
+- Settings › Glasses buttons › "Keep audio link open for taps" (`Prefs.keepAudioLink`, off, backed up) brings back the
+  4.2.3 loop for phones that need it, still paused while busy.
+- The playback state is set only when it isn't already "playing" and active (`MediaKeys.needsPlayingState`), once per
+  press (on the down).
+
+**Taps** (`RearButtonFilter`, `MainActivity`)
+- A second play/pause within 300 ms of the last is the same press (`RearButtonFilter.mergeMs`).
+- A tap in live view keeps live view on screen (as look with me already did); the answer is spoken.
+
+**Without a Gemini key** (`NoKey`, `Assistant`, `MainActivity`)
+- `NoKey.action`: voice chat → one offline listen (`VOICE_TURN`), like a tap.
+- `NoKey.commandsOn`: offline commands always run without a key.
+- The mic chosen for an offline listen is shown (`Assistant.onMicChosen`, `NoKey.listeningLine`); a miss, no speech or
+  no working mic is spoken (`NoKey.missLine`, naming the mic).
+- `NoKey.offlineRoutes`: the glasses' call-audio mic is tried first for an offline command even before Test voice
+  proved it (when the glasses are the headset and the route policy allows; live view, a photo or a fresh link keep the
+  phone's mic); its sound probe and the usual scoring decide, so two misses leave it out. Else the phone's mic.
+
+**Diagnostics › Quick check** (`QuickCheck`, `QuickCheckRun`, `Assistant.checkCommand`, `HardwareKeys.testAudioLink`)
+- One button, about a minute: live view's pictures a second for 15 s without app audio and 15 s with the audio link
+  open; "say: take a picture" (heard, matched offline, spoken back, never run); three guided taps (keys, gestures,
+  time after the prompt). One screen (PASS/WARN/FAIL per part and what to do about the setting) and a log to share.
+
+**Also**
+- 17 new tests in `Keys424Test` (535 in all); no existing test changed.
+
 ## 4.2.3 (versionCode 21)
 
 A fix for the glasses' taps after Rick's 4.2.2 Full glasses test (app on screen, test screen open): a tap and a long

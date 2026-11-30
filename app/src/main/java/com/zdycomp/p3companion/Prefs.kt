@@ -507,6 +507,14 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getBoolean("media_keys_always", false)
         set(v) = sp.edit().putBoolean("media_keys_always", v).apply()
 
+    /**
+     * 4.2.4: "Keep audio link open for taps": the 4.2.3 silent loop while the app owns the glasses' keys (some phones may
+     * need it for every tap to arrive). Off by default: the loop keeps the Bluetooth media link busy, which costs live view.
+     */
+    var keepAudioLink: Boolean
+        get() = sp.getBoolean("keys_audio_link", false)
+        set(v) = sp.edit().putBoolean("keys_audio_link", v).apply()
+
     /** Mic audio the glasses start by themselves (their own button or wake word) starts voice chat. */
     var adoptGlassesMic: Boolean
         get() = sp.getBoolean("adopt_glasses_mic", true)

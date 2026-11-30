@@ -33,8 +33,42 @@ object NoKey {
     /** Said once a run when a tap can't start a voice question at all. */
     const val TALK = "Add a Gemini key to talk to me."
 
-    /** "What am I looking at" needs the AI: without a key the same input takes a photo instead. */
-    fun action(a: HwAction, hasKey: Boolean): HwAction = if (!hasKey && a == HwAction.LOOK) HwAction.TAKE_PHOTO else a
+    /**
+     * "What am I looking at" needs the AI: without a key the same input takes a photo instead. 4.2.4: hands-free voice
+     * chat needs Gemini to write down what's said, so without a key its input listens for one offline voice command
+     * (like a tap) instead of only showing the key message.
+     */
+    fun action(a: HwAction, hasKey: Boolean): HwAction = when {
+        hasKey -> a
+        a == HwAction.LOOK -> HwAction.TAKE_PHOTO
+        a == HwAction.VOICE_CHAT_TOGGLE -> HwAction.VOICE_TURN
+        else -> a
+    }
+
+    /** 4.2.4: without a key, offline voice commands are always on (nothing else can use what's said). */
+    fun commandsOn(setting: Boolean, hasKey: Boolean): Boolean = setting || !hasKey
+
+    /**
+     * 4.2.4: what's spoken when an offline listen (no key) gave no command: says which mic listened, so you know
+     * whether the glasses' mic or the phone's was used, and one command to try.
+     */
+    fun missLine(heard: String?, mic: String?): String {
+        val on = mic?.let { " on the $it" } ?: ""
+        return if (heard.isNullOrBlank()) "I didn't hear a command$on. Try: take a picture."
+        else "That's not a command I know$on. Try: take a picture."
+    }
+
+    /**
+     * 4.2.4: without a key, the glasses' call-audio mic is tried for an offline command when the glasses are the phone's
+     * headset and Test voice never tried it ([scoScore] 0), before the phone's mic; the probe for sound and the usual
+     * scoring then decide (two misses and it's left out, as after Test voice). With a key, or once scored, [routes] stays.
+     */
+    fun offlineRoutes(routes: List<MicRoute>, hasKey: Boolean, useGlasses: Boolean, headset: Boolean, scoScore: Int): List<MicRoute> =
+        if (hasKey || !useGlasses || !headset || scoScore != 0 || MicRoute.GLASSES_SCO in routes) routes
+        else listOf(MicRoute.GLASSES_SCO) + routes
+
+    /** 4.2.4: the line shown when a tap starts an offline listen: which mic listens for the command. */
+    fun listeningLine(mic: String): String = "Listening for a voice command on the $mic"
 
     enum class Tap {
         /** The usual voice question (an AI key is set). */
