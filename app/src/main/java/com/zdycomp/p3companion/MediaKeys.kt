@@ -51,11 +51,89 @@ object MediaKeys {
         else -> glassesConnected
     }
 
+    /**
+     * 4.2.3: how the app holds the media keys. [OWN]: the session is active, reports "playing" and a silent clip
+     * really loops, so Android and the glasses treat the app as the player and every tap reaches it. [HOLD]: the
+     * 4.2.2 background hand-off (the session only, a short clip when it starts). [RELEASE]: another app has them.
+     */
+    enum class KeyMode { OWN, HOLD, RELEASE }
+
+    /**
+     * 4.2.3: the ownership decision. A capturing test ([pinned]) always owns. "My music app" never holds the keys
+     * otherwise. "P3 Companion" owns them while the app is on screen ([foreground]) or a glasses feature runs
+     * ([featureRunning]: voice chat, a guide, a page scan, a meeting, look with me), as long as the glasses are
+     * connected (or voice chat or the "always" switch is on); other apps' music doesn't take them away then. With
+     * none of that, the 4.2.2 rules ([shouldHold] off screen) decide between [KeyMode.HOLD] and [KeyMode.RELEASE].
+     */
+    fun keyMode(control: TapsControl, pinned: Boolean, foreground: Boolean, featureRunning: Boolean, glassesConnected: Boolean,
+                voiceChat: Boolean, otherMusicPlaying: Boolean, always: Boolean, worksInBackground: Boolean): KeyMode = when {
+        pinned -> KeyMode.OWN
+        control == TapsControl.MUSIC -> KeyMode.RELEASE
+        (foreground || featureRunning) && (glassesConnected || voiceChat || always) -> KeyMode.OWN
+        shouldHold(control, glassesConnected, voiceChat, otherMusicPlaying, always, foreground = false, worksInBackground = worksInBackground) -> KeyMode.HOLD
+        else -> KeyMode.RELEASE
+    }
+
+    // PlaybackState values (kept as numbers so this file needs no android classes).
+    const val STATE_PLAYING = 3
+    const val ACTION_STOP = 1L
+    const val ACTION_PAUSE = 2L
+    const val ACTION_PLAY = 4L
+    const val ACTION_SKIP_TO_PREVIOUS = 16L
+    const val ACTION_SKIP_TO_NEXT = 32L
+    const val ACTION_PLAY_PAUSE = 512L
+
+    /** 4.2.3: every transport action the session says it handles, so no key is "not supported" and sent elsewhere. */
+    const val ACTIONS = ACTION_PLAY or ACTION_PAUSE or ACTION_PLAY_PAUSE or ACTION_SKIP_TO_NEXT or ACTION_SKIP_TO_PREVIOUS or ACTION_STOP
+
+    /**
+     * 4.2.3: the playback state to set again after a key: always "playing" while the app holds the keys, so the
+     * glasses (which send play or pause from the state the phone reports) keep sending the same key for a tap.
+     * Null: the keys aren't held, nothing to set.
+     */
+    fun stateAfterKey(mode: KeyMode): Int? = if (mode == KeyMode.RELEASE) null else STATE_PLAYING
+
+    /** 4.2.3: MediaSession.Callback calls (a controller's play, pause, …), by name, as the key they stand for. */
+    const val CB_PLAY = "onPlay"
+    const val CB_PAUSE = "onPause"
+    const val CB_STOP = "onStop"
+    const val CB_NEXT = "onSkipToNext"
+    const val CB_PREVIOUS = "onSkipToPrevious"
+
+    fun callbackKind(name: String): Kind? = when (name) {
+        CB_PLAY, CB_PAUSE, CB_STOP -> Kind.PLAY_PAUSE
+        CB_NEXT -> Kind.NEXT
+        CB_PREVIOUS -> Kind.PREVIOUS
+        else -> null
+    }
+
+    /**
+     * 4.2.3: the gesture a key press stands for on these glasses. Play, pause, play/pause and the headset hook are
+     * the tap (a tap, a hold and both swipes); next and previous are the double tap (the glasses send one or the
+     * other depending on the playback state the phone reports), so both run the "Double tap" row.
+     */
+    fun forGlasses(g: Gesture): Gesture = if (g == Gesture.MEDIA_PREVIOUS) Gesture.MEDIA_NEXT else g
+
+    /** 4.2.3: the gesture one key code arrives as, after [forGlasses] (null: not a key the app uses). */
+    fun gestureOf(keyCode: Int): Gesture? = when (kindOf(keyCode)) {
+        Kind.PLAY_PAUSE -> Gesture.MEDIA_PLAY_PAUSE
+        Kind.NEXT, Kind.PREVIOUS -> Gesture.MEDIA_NEXT
+        Kind.VOICE -> Gesture.VOICE_KEY
+        null -> null
+    }
+
+    /**
+     * 4.2.3: whether another app plays music, from the number of music streams playing now. The app's own silent
+     * loop is a music stream too (so Android and the glasses count the app as playing); [ownLoop] takes it out.
+     */
+    fun otherMusic(musicStreams: Int, ownLoop: Boolean): Boolean = musicStreams - (if (ownLoop) 1 else 0) > 0
+
     // AudioAttributes values (kept as numbers so this file needs no android classes).
     const val USAGE_MEDIA = 1
     const val USAGE_GAME = 14
     const val CONTENT_TYPE_SPEECH = 1
     const val CONTENT_TYPE_SONIFICATION = 4
+    const val CONTENT_TYPE_MUSIC = 2
 
     /** 4.2.2: whether one playing stream is another app's music (beeps, tones and speech aren't). */
     fun isMusic(usage: Int, contentType: Int): Boolean =
@@ -63,6 +141,9 @@ object MediaKeys {
 
     /** A short silent clip (16-bit mono PCM) that makes Android route media buttons to the app's session. */
     fun silentPcm(ms: Int, rate: Int = 16_000): ShortArray = ShortArray((rate.toLong() * ms.coerceIn(50, 2_000) / 1000).toInt())
+
+    /** 4.2.3: the time and the key mode after a key's log line: " at 81234 ms (keys own)". */
+    fun rawSuffix(atMs: Long, mode: String): String = " at $atMs ms (keys ${mode.lowercase()})"
 
     /** One log line for a key: "KEYCODE_MEDIA_PLAY_PAUSE (85) up, held 120 ms, 830 ms after the last key → Media key: play/pause". */
     fun logLine(name: String, code: Int, down: Boolean, heldMs: Long, gapMs: Long, gestures: List<Gesture>): String =

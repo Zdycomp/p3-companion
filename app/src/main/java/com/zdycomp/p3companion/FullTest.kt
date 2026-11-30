@@ -123,24 +123,33 @@ object FullTest {
      * reported "nothing" that way although every guided step had caught keys). [holding] whether the app's
      * session held the keys when the step started (null: unknown).
      */
-    fun mediaKeyVerdict(caps: List<Capture>, taps: Int = 5, earlier: List<Capture> = emptyList(), holding: Boolean? = null): Result {
+    fun mediaKeyVerdict(caps: List<Capture>, taps: Int = 5, earlier: List<Capture> = emptyList(), holding: Boolean? = null,
+                        byStep: Map<FullStep, List<String>> = emptyMap(), held: String? = null): Result {
         val keys = caps.filter { it.source == "key" }
         val spp = caps.filter { it.source == "spp" }
         val codes = keys.groupingBy { it.code }.eachCount()
         val before = earlier.filter { it.source == "key" }
+        // 4.2.3: which key each guided step got, and how the app held the keys during this step.
+        val tail = (if (byStep.isEmpty()) "" else "; per step: " + keysByStep(byStep)) + (held?.let { "; keys $it" } ?: "")
         return when {
             keys.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.PASS,
                 "taps arrive as media keys (AVRCP): ${keys.size} key events for $taps taps (" + codes.entries.joinToString { "${it.key} ×${it.value}" } + ")" +
-                    if (spp.isNotEmpty()) "; also ${spp.size} link pushes" else "")
+                    (if (spp.isNotEmpty()) "; also ${spp.size} link pushes" else "") + tail)
             before.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.FAIL,
-                "no media key reached the app in this step, but the guided steps caught ${before.size} (" +
+                "no media key reached the app's session in this step, but the guided steps caught ${before.size} (" +
                     before.groupingBy { it.code }.eachCount().entries.joinToString { "${it.key} ×${it.value}" } + "): taps do arrive as media keys; " +
-                    (if (holding == false) "the app's media session had been handed back" else "the keys went to another app") +
-                    if (spp.isNotEmpty()) "; ${spp.size} link pushes" else "")
-            spp.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.INFO, "no media keys; ${spp.size} link pushes (" + spp.map { it.code }.distinct().joinToString() + ")")
-            else -> Result(FullStep.MEDIA_KEYS, Status.NONE, "no media key and no push: the taps go somewhere else (another app, or the glasses' own prompts)")
+                    (if (holding == false) "the app's media session had been handed back" else "the app held the session, so Android gave the keys to another app or the glasses sent none") +
+                    (if (spp.isNotEmpty()) "; ${spp.size} link pushes" else "") + tail)
+            spp.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.INFO, "no media keys; ${spp.size} link pushes (" + spp.map { it.code }.distinct().joinToString() + ")" + tail)
+            else -> Result(FullStep.MEDIA_KEYS, Status.NONE, "no media key and no push: the taps go somewhere else (another app, or the glasses' own prompts)" + tail)
         }
     }
+
+    /** 4.2.3: "Tap once: KEYCODE_MEDIA_PAUSE; Double tap: KEYCODE_MEDIA_NEXT; Long press: none", in step order. */
+    fun keysByStep(byStep: Map<FullStep, List<String>>): String =
+        byStep.entries.sortedBy { it.key.ordinal }.joinToString("; ") { (step, codes) ->
+            step.title + ": " + if (codes.isEmpty()) "none" else codes.groupingBy { it }.eachCount().entries.joinToString(", ") { if (it.value == 1) it.key else "${it.key} ×${it.value}" }
+        }
 
     /** "1017: 4 B 00 00 00 00 (BIN)" / "1007: INVALID_URN" / "5712: no answer". */
     fun readLine(node: String, answered: Boolean, error: String?, hex: String?, json: String?): String = when {

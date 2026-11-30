@@ -881,7 +881,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
      * meaning isn't known yet). Nothing is written.
      */
     private fun readSignInFacts() {
-        runCatching { request("5712", Xk.ACTION_READ, ByteArray(0), 1_000) }.getOrNull()?.let { f ->
+        runCatching { request("5712", Xk.ACTION_READ, ByteArray(0), SignInReads.STORAGE_TIMEOUT_MS) }.getOrNull()?.let { f ->
             val info = GlassesStorage.parse(Xk.jsonObject(f)) ?: GlassesStorage.parseText(f.json())
             if (info != null) { storage = info; addLog(info.line + " (5712: ${info.freeBytes} of ${info.totalBytes} bytes)") }
             else addLog("Glasses storage (5712): no usable answer" + (f.errCode?.takeIf { it != 0 }?.let { " (${Xk.errorText(it)})" } ?: ""))

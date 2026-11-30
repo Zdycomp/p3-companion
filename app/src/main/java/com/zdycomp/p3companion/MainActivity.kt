@@ -82,6 +82,15 @@ class MainActivity : Activity() {
         assistant = Assistant.get(this, prefs)
         recorder = VoiceRecorder.get(this, prefs)
         features = FeatureRunner(this)
+        // 4.2.3: while a glasses feature runs (voice chat, conversation, a guide, a page scan, a meeting, look with me)
+        // the app owns the media keys, on screen or not. Weak, so the keys code never keeps this activity.
+        val asst = assistant
+        val fr = java.lang.ref.WeakReference(features)
+        HardwareKeys.featureActive = {
+            val f = fr.get()
+            KeyOwnership.featureRunning(asst.voiceChatOn, asst.convoOn, MeetingRecorder.recording,
+                f?.docScanning == true, f?.guide?.finished == false, f?.lookOn == true)
+        }
         // 4.2 bystander privacy: faces blurred before a photo goes to the AI, unless the question is about a person.
         // 4.2.2: the app-wide assistant keeps only the application context (it used to keep this activity).
         val app = applicationContext
@@ -621,9 +630,12 @@ class MainActivity : Activity() {
         if (!isChangingConfigurations) {
             HardwareKeys.foreground = false
             val app = applicationContext
-            val keep = HardwareKeys.worksInBackground() && HardwareKeys.glassesConnected()
+            // 4.2.3: a glasses feature still running (a meeting, a guide, a page scan) keeps the keys too.
+            val featureOn = runCatching { HardwareKeys.featureActive() }.getOrDefault(false)
+            val keep = (HardwareKeys.worksInBackground() || featureOn) && HardwareKeys.glassesConnected()
             if (keep) {
-                HardwareKeys.onGesture = { g -> backgroundGesture(app, g) }
+                val fr = java.lang.ref.WeakReference(features)
+                HardwareKeys.onGesture = { g -> backgroundKeyGesture(app, fr.get(), g) }
                 // The keys go back to the music app if the glasses disconnect while the app is in the background.
                 bgKeys?.let { glasses.removeListener(it) }
                 bgKeys = XkGlasses.Listener { main.post { HardwareKeys.refresh(app, false, Prefs(app).mediaKeysAlways) } }.also { glasses.addListener(it) }
@@ -740,6 +752,14 @@ class MainActivity : Activity() {
             HwAction.SAVE_CLIP -> runFeature(Match("clip.save"))
             HwAction.NOTHING -> {}
         }
+    }
+
+    /** 4.2.3: a key in the background: a running guide or page scan takes it first, then the screen-free actions. */
+    private fun backgroundKeyGesture(app: android.content.Context, f: FeatureRunner?, g: Gesture) {
+        val p = Prefs(app)
+        val action = NoKey.action(GestureMap.actionFor(p.gestureMap, g), p.aiKey() != null)
+        if (f != null && runCatching { f.onGesture(action, g) }.getOrDefault(false)) return
+        backgroundGesture(app, g)
     }
 
     /** 4.2: a tap while the app is in the background (the glasses stay connected): only screen-free actions. */

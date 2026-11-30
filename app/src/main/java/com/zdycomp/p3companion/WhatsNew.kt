@@ -2,17 +2,22 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.2.2"
+    const val VERSION = "4.2.3"
 
     val headlines = listOf(
-        "Fewer bugs: this version fixes the problems found in 4.2.1",
-        "Your music app keeps the glasses' buttons whenever it needs them",
-        "Works without a Gemini key: a double tap takes a photo, a tap listens for voice commands",
-        "\"Forget that\" asks first, and SOS starts only when you say \"SOS\"",
-        "Meeting recordings can be played, shared and deleted",
+        "Every glasses tap reaches the app again while it's open",
+        "A tap, a hold and both swipes are the tap; a double tap is the double tap, whichever key the glasses send",
+        "The Full glasses test holds the buttons for the whole test and says which key each step sent",
     )
 
     val details = listOf(
+        "4.2.3" to listOf(
+            "Your 4.2.2 test: a tap and a long press did nothing, the swipes came as pause and a double tap as \"previous\". The glasses send play or pause (and next or previous) depending on whether the phone says something is playing, and 4.2.2 let that go, so a play went to another app. Now, while the app is open, the Full glasses test runs or a glasses feature runs (voice chat, a guide, a page scan, a meeting, look with me), the app stays the phone's media player: its media session says \"playing\" after every key and a silent clip keeps looping, so the glasses keep sending the same key.",
+            "Every key counts: play, pause, play/pause and the headset button are the tap; next and previous are both the double tap. Every key is logged with its time.",
+            "With the app closed and nothing running, the buttons go back to your music app as in 4.2.2 (or stay with the app when a tap does something there).",
+            "Full glasses test: the buttons are held from start to end; the media-key step counts the keys the app really got, says how it held them, and lists which key each step sent.",
+            "The glasses' storage read at sign-in waits a little longer (it answered just too late).",
+        ),
         "4.2.2" to listOf(
             "Glasses buttons and music: the app holds the buttons only while it's open, or in the background when a tap does something there (a photo, a burst, the flashlight, volume). When another app plays music its buttons stay with it, also after you pause it, so a tap can resume it. Music already playing is noticed. \"My music app\" gives the buttons to your music app all the time.",
             "Without a Gemini key: a double tap takes a photo instead of asking for the key; a tap listens for voice commands like \"take a picture\". The full key prompt is spoken at most once each time you open the app; after that a spoken question without a key gets one short line.",

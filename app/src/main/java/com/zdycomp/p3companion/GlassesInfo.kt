@@ -72,6 +72,9 @@ object ModelQuirks {
 object SignInReads {
     val NODES = listOf("1017", "2600")
 
+    /** 4.2.3: how long the sign-in storage read (5712) waits; 1 s was just too short on an E13C-5 (it answered late). */
+    const val STORAGE_TIMEOUT_MS = 2_500L
+
     /** 4.2.2: the reads are due for [device] only once per run of the app ([done]: the devices already read). */
     fun due(done: Set<String>, device: String): Boolean = device !in done
 

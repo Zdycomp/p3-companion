@@ -1,5 +1,45 @@
 # Changelog
 
+## 4.2.3 (versionCode 21)
+
+A fix for the glasses' taps after Rick's 4.2.2 Full glasses test (app on screen, test screen open): a tap and a long
+press arrived as nothing, both swipes as `KEYCODE_MEDIA_PAUSE`, a double tap as `KEYCODE_MEDIA_PREVIOUS` (4.2.0:
+everything `MEDIA_PAUSE`, double tap `MEDIA_NEXT`), and the media-key step failed with "the keys went to another app"
+while the log said the session held them.
+
+**Why** (from the code; the device behaviour is the leading explanation, still to confirm on the glasses)
+- The E13C-5 sends play or pause, and next or previous, by the playback state the phone reports over AVRCP. The app
+  was only the media player for the 300 ms silent clip when its session started; nothing kept it the player after
+  that, so once the phone stopped reporting the app as playing a tap came as `MEDIA_PLAY`, which Android hands to the
+  last media app (media resumption), and the double tap flipped to "previous".
+- The session had no transport callbacks, so a controller's `play`/`pause` (rather than a key event) did nothing.
+- The media-key step's "holds the keys" only meant the session object existed.
+
+**Fix** (`MediaKeys.keyMode`, `HardwareKeys`, `KeyOwnership.featureRunning`, `MainActivity`, `FeatureRunner`)
+- Three modes. `OWN` while the app is on screen, the Full glasses test (or a hardware test) runs, or a glasses
+  feature runs (voice chat, conversation, a guide, a page scan, a meeting, look with me), with the glasses connected
+  (or voice chat or "Media keys always"): the session is active with `STATE_PLAYING` and every action (play, pause,
+  play/pause, next, previous, stop), and a silent clip really loops (`USAGE_MEDIA`, music, 0.5 s of 8 kHz silence
+  looped in place). `HOLD`: the 4.2.2 background hand-off, unchanged. `RELEASE`: loop stopped, session released.
+- After every key and session call the state is set to playing again (and the loop restarted if another app played
+  since), so the glasses keep sending the same key. A 3 s check while the keys are held catches a feature ending or
+  the loop stopping.
+- Every key is a gesture: play, pause, play/pause and the headset hook (and `onPlay`/`onPause`/`onStop`) are the
+  tap; next and previous (and `onSkipToNext`/`onSkipToPrevious`) are both the "Double tap" row
+  (`MediaKeys.forGlasses`). Every raw key and call is logged with its time and the key mode, and recorded.
+- The app's own loop isn't counted as another app's music (`MediaKeys.otherMusic`), also for a moment after it stops.
+- In the background, a running feature keeps the keys; a guide or page scan takes the key first, then the
+  screen-free actions.
+
+**Full glasses test**
+- Owned from start to end (pinned). The media-key step re-asserts the keys, counts the keys the session itself got
+  (`HardwareKeys.rawSince`), says how they were held (`HardwareKeys.describe`), and lists the key each guided step
+  got (`FullTest.keysByStep`).
+
+**Also**
+- The sign-in storage read (5712) waits 2.5 s instead of 1 s (`SignInReads.STORAGE_TIMEOUT_MS`).
+- 11 new tests in `MediaKeys423Test` (518 in all); no existing test changed.
+
 ## 4.2.2 (versionCode 20)
 
 A stability release after "there's too many bugs" in 4.2.1. Two read-only reviews' findings were checked in the

@@ -29,6 +29,8 @@ class FullTestScreen(private val a: MainActivity) : Screen {
     private val caps = ArrayList<Capture>()
     /** 4.2.1: the media keys the guided steps caught, for the media-key step's verdict. */
     private val guidedKeys = ArrayList<Capture>()
+    /** 4.2.3: the key codes each guided step got (downs only), for the report. */
+    private val stepKeys = LinkedHashMap<FullStep, List<String>>()
     private var stepStart = 0L
     private val pushCounts = HashMap<String, Int>()
     private var report: String? = null
@@ -100,7 +102,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         if (running) return
         val hasGemini = a.prefs.aiKey(AiProvider.GEMINI) != null
         plan = FullTestPlan.make(connected(), hasGemini, optLanguage, optFind)
-        results.clear(); report = null; pushCounts.clear(); guidedKeys.clear()
+        results.clear(); report = null; pushCounts.clear(); guidedKeys.clear(); stepKeys.clear()
         running = true
         if (a.assistant.voiceChatOn) a.assistant.endVoiceChat("full glasses test")
         // Capture instead of acting: media keys, touch pushes and the photo button go to the test while it runs.
@@ -114,8 +116,10 @@ class FullTestScreen(private val a: MainActivity) : Screen {
             }
         }
         // 4.2.1: pinned, so nothing hands the keys back during the pass (4.2.0's media-key step lost them).
+        // 4.2.3: pinned owns them (session playing, silent loop) from the start to the end, whatever the hand-off says.
         HardwareKeys.pinned = true
         HardwareKeys.setActive(a, true)
+        main.post { a.glasses.addLog("Full test keys: " + HardwareKeys.describe()) }
         a.touchTap = { _, _ -> }
         a.glasses.onButtonPush = null
         a.glasses.pushTap = { node, data ->
@@ -141,16 +145,22 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         when (step) {
             in FullStep.GESTURES -> { say(step.prompt); after(step.windowMs) {
                 guidedKeys += caps.filter { it.source == "key" }
+                stepKeys[step] = HardwareKeys.rawSince(stepStart).filter { it.down }.map { it.name }
                 done(FullTest.gestureLine(step, caps.toList(), stepStart))
             } }
             FullStep.MEDIA_KEYS -> {
                 // 4.2.1: make sure the app's media session is the one holding the keys now (it's retaken if it was let go),
                 // and count every key from the step's start, the spoken prompt included.
+                // 4.2.3: the verdict counts the keys the session itself got (its own raw record), and says how it held them.
                 val held = HardwareKeys.holding
-                a.glasses.addLog("Full test media keys: the app's media session " + if (held) "holds the keys" else "had let them go; taking them again")
-                if (held) HardwareKeys.playSilent(a) else HardwareKeys.setActive(a, true)
+                if (held) HardwareKeys.reassertNow(a) else HardwareKeys.setActive(a, true)
+                main.post { a.glasses.addLog("Full test media keys: " + HardwareKeys.describe()) }
                 say(step.prompt)
-                after(step.windowMs) { done(FullTest.mediaKeyVerdict(caps.toList(), earlier = guidedKeys.toList(), holding = held)) }
+                after(step.windowMs) {
+                    val got = HardwareKeys.rawSince(stepStart).filter { it.down }.map { Capture("key", it.name, it.atMs) }
+                    done(FullTest.mediaKeyVerdict(got + caps.filter { it.source != "key" }, earlier = guidedKeys.toList(), holding = held,
+                        byStep = stepKeys.toMap(), held = HardwareKeys.describe()))
+                }
             }
             FullStep.READS -> reads()
             FullStep.CUSTOM_2B -> done(FullTest.customLine(a.glasses.customCmdCounts.toMap()))

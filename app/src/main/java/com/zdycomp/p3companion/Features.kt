@@ -103,6 +103,9 @@ class FeatureRunner(private val a: MainActivity) {
         return true
     }
 
+    /** 4.2.3: a feature started or ended: the media keys follow (owned while one runs, [KeyOwnership.featureRunning]). */
+    private fun keysChanged() = HardwareKeys.refresh(a, assistant.voiceChatOn, prefs.mediaKeysAlways)
+
     private fun runNow(m: Match) { run(m)?.let { r -> r.say?.let { say(it) }; r.after?.invoke() } }
 
     /** Called when the glasses' link changes: a drop saves where they were last seen (#17). */
@@ -422,6 +425,7 @@ class FeatureRunner(private val a: MainActivity) {
         if (lookOn) return reply("Look with me is on. Just ask.")
         return reply("Look with me on. Ask about anything you see; say stop looking to end.", after = {
             lookOn = true
+            keysChanged()
             lookStartedAt = SystemClock.elapsedRealtime()
             assistant.frameSource = { a.liveView()?.takeIf { a.currentScreen == MainActivity.SCREEN_LIVE }?.frameJpeg() }
             main.removeCallbacks(lookIdle); main.postDelayed(lookIdle, 15_000)
@@ -432,6 +436,7 @@ class FeatureRunner(private val a: MainActivity) {
 
     private fun stopLook(why: String?) {
         lookOn = false
+        keysChanged()
         assistant.frameSource = null
         main.removeCallbacks(lookIdle)
         why?.let { glasses.addLog("Look with me ended: $it") }
@@ -457,6 +462,7 @@ class FeatureRunner(private val a: MainActivity) {
                 if (assistant.voiceChatOn) assistant.endVoiceChat("meeting recording")
                 val err = MeetingRecorder.start(a)
                 if (err != null) say(err) else say(FeatureWire.meetingStartLine(geminiKey() != null))
+                keysChanged()
                 a.refresh()
             }
         })
@@ -464,6 +470,7 @@ class FeatureRunner(private val a: MainActivity) {
 
     private fun stopMeeting(): CommandRunner.Reply {
         val d = MeetingRecorder.stop(a) ?: return reply("No meeting is recording.")
+        keysChanged()
         a.refresh()
         return reply("Recording stopped." + if (geminiKey() != null) " Writing the transcript and summary." else "", after = {
             MeetingRecorder.process(a, d, prefs) { summary, err ->
@@ -479,6 +486,7 @@ class FeatureRunner(private val a: MainActivity) {
         guide = g
         guideUsedAt = now()
         prefs.guideJson = g?.toJson()
+        keysChanged()
         a.refresh()
     }
 
@@ -525,6 +533,7 @@ class FeatureRunner(private val a: MainActivity) {
     private fun startDoc(): CommandRunner.Reply {
         if (!connected()) return reply("Connect the glasses first.")
         docPages = ArrayList(); docText = null; docScanning = true
+        keysChanged()
         a.refresh()
         return reply(FeatureWire.docStartLine(geminiKey() != null))
     }
@@ -549,6 +558,7 @@ class FeatureRunner(private val a: MainActivity) {
 
     private fun docDone(): CommandRunner.Reply {
         docScanning = false
+        keysChanged()
         a.refresh()
         if (docPages.isEmpty()) return reply("No pages were kept.")
         val k = geminiKey() ?: return reply("${docPages.size} pages saved in your gallery. Reading them needs a Gemini key.")

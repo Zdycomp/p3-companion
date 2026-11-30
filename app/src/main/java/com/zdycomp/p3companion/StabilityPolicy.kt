@@ -19,6 +19,13 @@ object KeyOwnership {
      */
     fun tapWorksInBackground(map: Map<Gesture, HwAction>, hasKey: Boolean): Boolean =
         worksInBackground(NoKey.action(GestureMap.actionFor(map, Gesture.MEDIA_PLAY_PAUSE), hasKey))
+
+    /**
+     * 4.2.3: a glasses feature is running, so the app owns the media keys whether it's on screen or not: voice chat,
+     * conversation translate, a meeting recording, a page scan, a step-by-step guide, or look with me.
+     */
+    fun featureRunning(voiceChat: Boolean, conversation: Boolean, meeting: Boolean, docScan: Boolean, guide: Boolean, look: Boolean): Boolean =
+        voiceChat || conversation || meeting || docScan || guide || look
 }
 
 /** What the glasses' inputs do while no AI key is set, so the defaults still do something useful. */
