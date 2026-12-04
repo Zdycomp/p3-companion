@@ -17,6 +17,82 @@ Evidence used, and how each verdict is labelled:
 Recommendations: **KEEP** (in the main UI), **HIDE** (Settings › Advanced, off by default or reached only by voice),
 **CUT** (deleted from the app; the code stays in git history).
 
+Rick's follow-up: "Find what doesn't work at all. Then fix that first. Continue the process exactly this way until all
+features work. Tighten up and restylize the settings options and the user interface." Section 0 is that work order,
+sections 1-3 are the audit, the speed work and the Compose plan, and section 4 is the new Settings and the UI style.
+
+Also read: the 4.2.5 notes at the top of `CHANGELOG.md` (in progress: Gemini STT 15 s limit and one retry, Gemini's
+voice blocked 12 h after a billing refusal, the glasses' voice button `5760`, Full test step timing) and
+`docs/FIRMWARE-RESEARCH.md` (no firmware newer than 1.0.0 found; updates only through LensMoo, so no hardware limit
+below can be fixed by a firmware update from this app).
+
+---
+
+## 0. Work order: fix what doesn't work, prove the rest, repeat
+
+The loop, run once per release until section 0.2 is empty:
+
+1. Take the top of the "Doesn't work at all" list (0.1). Fix the root cause, or CUT it when the hardware makes it
+   impossible. Nothing new is added while this list has an item that can be fixed.
+2. Ship, then run the one device pass (0.2) on Rick's glasses. One button, one shared report.
+3. Every UNPROVEN item that passes moves to WORKS. Every item that fails moves to the top of 0.1 with the failure from
+   the report as its evidence. An item that is skipped twice for lack of a setup (no billing, no Claude key) stays
+   HIDE and leaves the pass.
+4. Repeat from 1. Done when 0.1 holds only CUT items and 0.2 is empty.
+
+### 0.1 Doesn't work at all (ranked: what Rick hits most first)
+
+| Rank | What | Root cause (evidence) | Fix |
+|---|---|---|---|
+| 1 | Voice on the glasses' data-link mic stalls or fails when Gemini is busy | One 60 s read timeout restarted by every byte, no overall limit, no retry; 4.2.4 Full test: Ogg Opus 503 "busy", WAV fallback took 51,302 ms (CHANGELOG 4.2.5) | 4.2.5 (in progress): 15 s hard limit, one retry, spoken "Gemini is busy". Then 2.3: phone recognizer first for phone and call-audio mics, glasses audio sent inside the chat request (one round trip, not two), thinking off for transcription, keep-alive |
+| 2 | Gemini's voice (every reply tried it first, then fell back) | The Google AI key has no billing; Gemini TTS models refuse unbilled keys (4.2.4 Full test "Gemini TTS refused for billing"); retry window was 60 s | 4.2.5: 12 h block after a billing refusal. Next: default **off**, block until the key changes, Advanced › "Gemini's voice (needs billing on your Google account)" with a test button. Phone voice is the voice |
+| 3 | Voice commands by free speech, and the glasses' data-link mic, with Claude chosen as the AI | The app sends function tools only to Gemini (`askAi`: `tools = … provider == GEMINI`), and Claude takes no audio (`TRANSCRIBE_MODEL` is Gemini) | Claude stays in Advanced; when chosen, transcription still uses the phone recognizer (or Gemini when a Gemini key exists), the offline matcher still runs first, and Settings says plainly that "do things by talking" needs Gemini |
+| 4 | Record video on the glasses (button, voice, `record` tool) | `57A0` refused with status 03; `7110` says no storage device; `5713` counts stay 0 (LOG-11-23, HARDWARE-MAP §9) | CUT. Video is recorded on the phone from live view (UNPROVEN, 0.2 step P9) |
+| 5 | Import tab (copy from the glasses' drive) | No storage on the glasses; the pogo connector is charge-only (HARDWARE-MAP rows 22, 24) | CUT |
+| 6 | Full-size photos, "Find full-size photos" | The firmware sends 640x480 JPEGs over Bluetooth only; album and stored-transfer nodes (`7200`, `7310`, `7600`) are silent (FULL-RES-PLAN, HARDWARE-MAP row 23) | CUT. Sharper results only from stacking (burst, HIDE) |
+| 7 | Higher live-view quality, "Try higher quality" | Every `5720` variant gives 320x240; `[02]`/`[03]` give no video (LOG-11-25-v360) | CUT. Pin Smooth `[01]` |
+| 8 | Wi-Fi screen, joining or waking the glasses over Wi-Fi | No Wi-Fi on the glasses (no node, none found in scans; HARDWARE-MAP row 29) | CUT, with the Wi-Fi permissions |
+| 9 | Find my glasses by making them ring (`5110`/`5120`) | The E13C-5 answers status 04, not supported (`GlassesInfo.E13C5_UNSUPPORTED`) | CUT the ring. The phone-made tone over the glasses' speaker stays HIDE and is checked in 0.2 step P15 |
+| 10 | Scan with SupRevolt | The server was never deployed, so every scan fails | CUT from the app; it comes back only with a deployed server (the SupRevolt project) |
+| 11 | Glasses audio piped into the phone's recognizer | The recognizer service ignored `EXTRA_AUDIO_SOURCE` twice (3.4 phone mic, 3.6 data link: ERROR_NO_MATCH); `pipeState` UNUSABLE | CUT. Glasses data-link audio goes to Gemini (works) |
+| 12 | Gesture rows that never fire: touch-pad `C107` tap, double, long, swipes; `MEDIA_PREVIOUS`, `MEDIA_DOUBLE`, `MEDIA_LONG`; voice-dial key | The E13C-5 sends every touch as AVRCP `PAUSE` or `NEXT` (4.2.0-4.2.5 Full tests) | CUT the rows; keep the key logging |
+| 13 | "Use the mic when the glasses start it" (a `0x1F` stream the glasses open themselves) | Never seen in any log; the glasses' button shows up as `5760` instead (4.2.5) | CUT; the 4.2.5 voice button replaces it |
+| 14 | Probes with no answer: `5770`, `1007`, `2B` frame decoding, `2420` round trip, `7100` gating | Unsupported or no reply on this unit (HARDWARE-MAP §9) | CUT |
+| 15 | Snapshot (JPEG) live mode, ack-strategy search, 6 s auto probe | Video works with `PER_FRAGMENT`; the fallbacks are from before it did | CUT; one plain re-open instead |
+| 16 | Firmware update from this app | Not possible safely; only LensMoo's own update screen (FIRMWARE-RESEARCH) | Never in the app; About says "Firmware updates: LensMoo" |
+
+After items 1-3 are fixed, everything left in 0.1 is a CUT: the hardware or a missing server makes it impossible.
+
+### 0.2 UNPROVEN: one device pass to prove the rest
+
+One pass, about 15 minutes, run from **Advanced › Device check** (the 4.2.4 Quick check grown to cover the steps
+below). It speaks each prompt, waits for the result, marks PASS / FAIL / SKIPPED, logs the timings in 2.8, and ends
+with one Share button. Setup: glasses on and connected, Gemini key set, phone on the media volume Rick uses, outside
+or near a window for step P16.
+
+| Step | Item (section) | What Rick does | PASS when |
+|---|---|---|---|
+| P1 | Background link, reconnect (1.2) | Lock the phone 30 s, fold and unfold the glasses, unlock | Connected again within 10 s, no tap needed |
+| P2 | Tap → talk on each mic: phone recognizer with partials, glasses call audio (SCO), glasses data link (1.4) | Tap once, say "what time is it"; the pass switches the mic between three tries | Each route: words heard, answer spoken; logs key → mic open → transcript → first audio |
+| P3 | Voice button `5760` (4.2.5) and photo button double press (1.4) | Press the voice button once; then double-press the photo button | A voice turn starts once (no double run); the double press shows what it sends |
+| P4 | Rear button repeat / stop (1.4) | Ask "say a long sentence", press the rear button while it speaks | Speech stops; a second press repeats the answer |
+| P5 | Barge-in, clean up the mic, pause live view to listen (1.4) | Talk over a long answer | Answer stops and the new question is heard |
+| P6 | What am I looking at (double tap) with and without live view; look with me (1.3, 1.5) | Double tap at a labelled object; then open live view and ask "what is this" | The answer names the object; with live view the photo is the live frame (no 5.7 s wait) |
+| P7 | Ask about a photo, one-shot translate, live web answers (1.4) | "Describe my last photo"; "how do you say thank you in Spanish"; "what's the weather today" | Three spoken answers; the web answer names a source |
+| P8 | Photo while live view is open (T14) and self-timer (1.2, 1.3) | In live view press Take photo; then "take a photo in 5 seconds" | Photo saved whole, live view comes back; timer photo saved after 5 s |
+| P9 | Record live view to MP4 with sound, save the last 30 s (1.3) | In live view: record 10 s; then "save that" | Two playable clips in the gallery |
+| P10 | Live sharpen, keep the last 16 pictures, sharp snapshot, burst (1.3) | Turn each on in Advanced, take one of each | Each saves a picture; the report keeps the fps with sharpen on (FAIL below 20 fps) |
+| P11 | Voice memo (1.2) | "Start a memo", speak 5 s, "stop the memo" | A playable recording |
+| P12 | Flashlight, timer, alarm, volume (1.8) | "Flashlight on", "set a timer for one minute", "volume up" | Each happens on the phone |
+| P13 | Remember this, ask my memory; parking, where am I (1.5) | "Remember my room is 412", "what's my room number"; "I parked here", "where did I park" | Correct spoken answers, the map opens |
+| P14 | Inspection log, blur faces (1.5) | "Log this: test"; with blur on, ask about a photo with a face | Log entry with photo and place; the sent picture has the face blurred (shown in the report) |
+| P15 | Find my glasses tone (1.5) | Put the glasses down, say on the phone "find my glasses" | Tone heard from the glasses, volume restored after |
+| P16 | Low battery alert, app lock, hide in Recents (1.6) | Report reads the threshold; lock and reopen the app | Lock asks for the fingerprint; Recents shows a blank card |
+| P17 | Gemini's voice (only when billing is on) and Claude (only with a Claude key) | — | SKIPPED unless set up; two skips and they stay Advanced-only and leave the pass |
+
+Each FAIL moves to the top of 0.1 for the next release with the report line as evidence; each PASS moves the item to
+WORKS and, where section 1 says HIDE only for lack of proof (P6, P8, P11, P13), it can come back to the main UI.
+
 ---
 
 ## 1. Feature audit
@@ -215,14 +291,14 @@ Default tool count: 12 instead of 33.
 
 Counting each row in 1.1-1.7 once (commands and tool lists in 1.8-1.9 follow the features they belong to):
 
-| | Count |
+| | Rows |
 |---|---|
-| CUT | 57 |
-| KEEP | 50 |
-| HIDE (Advanced or voice only) | 37 |
+| KEEP | 46 |
+| CUT | 43 |
+| HIDE (Advanced or voice only) | 32 |
+| No app feature (wake word) | 1 |
 
-By evidence: WORKS 38, UNPROVEN 79, DOESN'T WORK 18, done or obsolete 9. Main UI after the cut: 3 tabs and about a
-quarter of today's switches. Source files that go away entirely: `ImportScreen`, `MediaImporter`, `WifiScreen`,
+Main UI after the cut: 3 tabs, and the Settings screen in section 4. Source files that go away entirely: `ImportScreen`, `MediaImporter`, `WifiScreen`,
 `WifiControl`, `WifiFinder`, `WifiMath`, `SupRevolt`, `SupRevoltClient`, `SupRevoltScreen`, `SupRevoltWire`,
 `HardwareTestsScreen`, `FullRes`, `ConversationScreen` (and the conversation mode in `Assistant`), `FeaturesScreen`,
 `SoundAlerts`, the `MeetingRecorder`/`SoundWatch`/`NotificationReader` parts of `FeatureServices`, and in the end
@@ -277,7 +353,10 @@ Speedups:
 | Path | Today | Source |
 |---|---|---|
 | On-phone recognizer: 700 ms completion silence + final result | 0.8-1.4 s | code (`EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS` 700) + est. |
-| Gemini STT: VAD end 900 ms (`GEMINI_END_MS`), new TLS connection, upload (WAV about 32 KB/s; Ogg about 2 KB/s), full Flash model with default thinking, no streaming | 2-5 s, more when Gemini is busy (503) | code + est. ("slow or busy") |
+| Gemini STT: VAD end 900 ms (`GEMINI_END_MS`), new TLS connection, upload (WAV about 32 KB/s; Ogg about 2 KB/s), full Flash model with default thinking, no streaming | 2-5 s; 4.2.4 Full test: Ogg got 503 "busy", the WAV fallback took 51,302 ms | code + est. + CHANGELOG 4.2.5 |
+
+4.2.5 (in progress) caps each transcription at 15 s and retries a busy answer once; that stops the 51 s stall but
+still leaves two network round trips per turn.
 
 Speedups:
 - **On-phone recognizer first** for the phone mic and call-audio routes (it already worked on this phone), with partial
@@ -330,7 +409,8 @@ is warmed at Assistant start. A 350 ms lead-in silence is added when the call li
 
 Speedups:
 - **Phone voice by default, and remember a billing or permission refusal** (403, 429 with a billing message) until the
-  key changes or the owner presses "Try Gemini's voice again" in Advanced. Saves 0.3-0.8 s per answer.
+  key changes or the owner presses "Try Gemini's voice again" in Advanced. Saves 0.3-0.8 s per answer. 4.2.5 (in
+  progress) already blocks Gemini's voice for 12 h after a billing refusal; the next step is default off and no expiry.
 - Speak the first clause sooner: let the splitter release at a comma or after about 60 characters for the first piece
   only. Saves 0.2-0.5 s on long first sentences.
 - Answer on the route already open (stay on call audio for the reply when the question came over call audio) to skip
@@ -403,7 +483,7 @@ independent of the UI. They can ship in the first, View-based release (3.6 step 
 | **Assistant** (tab) | Conversation list, a large mic FAB, ask about a photo, one-shot translate, "What can I say?" |
 | **Gallery** (tab) | Lazy grid, photo viewer with share and delete, details |
 | **Settings** (top-bar action) | Connection, Glasses buttons (4 rows), Voice and AI (key, voice, language, rate), Photos, Notifications, Privacy, Appearance, Advanced, About |
-| **Advanced** (from Settings) | Quick check, Test voice, Full glasses test, logs and share, opt-ins (1.3-1.5 HIDE rows), Gemini's voice, AI provider, model, history, backup |
+| **Advanced** (from Settings) | Device check (0.2, the grown Quick check), Test voice, Full glasses test, logs and share, opt-ins (1.3-1.5 HIDE rows), Gemini's voice, AI provider, model, history, backup |
 | **Setup** (first run, or from the Home card) | Pair, key (bug-report flow), quick test |
 
 Navigation: a `NavigationBar` with Home, Assistant, Gallery; Settings as a top app bar action. No navigation library:
@@ -541,10 +621,132 @@ dependencies {
 | Step | Version | What | Risk |
 |---|---|---|---|
 | 0 | 4.2.5 | Finish the release in progress | — |
-| 1 | 4.3.0 | **Cut** (section 1) in the current View app, and **all of section 2's logic speedups**. No Compose yet. Smaller app, faster answers, same look. | Low; mostly deletions, each speedup has a test |
+| 1 | 4.3.0 | Section 0.1 items 1-3 fixed, every other 0.1 item and section 1's CUT rows removed, section 2's logic speedups, the Device check (0.2), Settings regrouped as in 4.1 (still Views). No Compose yet. | Low; mostly deletions, each speedup has a test |
+| 1b | 4.3.x | Rick runs the Device check; its FAILs become the new 0.1 and are fixed first (the section 0 loop) | — |
 | 2 | 4.3.1 | Build switch: Compose plugin and dependencies, `MainActivity : ComponentActivity`, `AppHost` seam, harness exclude. UI still the View screens. | Build only |
 | 3 | 4.4.0 | Compose shell: `P3Theme`, `Scaffold`, `NavigationBar` (3 tabs), route back stack; each destination hosts the old View screen through `AndroidView` until ported | Medium; interop |
 | 4 | 4.4.x | Port one destination per release: Settings → Advanced → Gallery → Assistant → Home and Setup → Live view (last, most hardware-sensitive). Delete each old `*Screen` as it's replaced. | Low each |
 | 5 | 5.0.0 | Delete `Ui.kt`, `Themes`, the `Screen` interface and the leftover View code; R8 on for release; README and notices updated | Low |
 
-Each step goes through the Quick check on the glasses (live view fps, a spoken command, three taps) before the next.
+Each step goes through the Device check (0.2) on the glasses before the next; its FAILs go to the top of 0.1.
+
+---
+
+## 4. Settings and UI style
+
+### 4.1 Settings, tightened
+
+Today: about 40 rows across Appearance, Connection, Photos, Live view, Voice, Import and Privacy, plus 13 gesture rows,
+the AI setup card on the Assistant tab and Features switches on their own screen. New: one
+screen of 8 short groups, 27 rows, every name a plain description of what happens. Everything else is in Advanced
+(4.2) or gone (section 1). "(changed)" marks a default that differs from today.
+
+**Glasses**
+
+| Row | Control | Default |
+|---|---|---|
+| NovaSight P3 · connected · 76% | Status row; opens Setup (pair, key, forget these glasses) | — |
+| Stay connected | Switch. Replaces "Connect when the app opens", "Reconnect after a drop" and "Keep connected in the background" | On |
+| Warn when the battery is low | Choice: Off, 10%, 20%, 30% | 20% |
+
+**Glasses buttons** (one row per input that actually arrives; tap a row for a bottom sheet of actions)
+
+| Row | Default |
+|---|---|
+| Tap | Talk |
+| Double tap | What am I looking at |
+| Rear button | Repeat or stop the answer |
+| Voice button | Talk (4.2.5 `5760`) |
+| Photo button | Takes a photo (info only; the glasses do it) |
+| Taps control | Segmented: This app / My music app. Default This app |
+
+**Voice and assistant**
+
+| Row | Control | Default |
+|---|---|---|
+| Gemini key | Set / Change, masked | — |
+| Answer language | Choice; replaces "Reply language" | Phone's language |
+| Read answers aloud | Switch | On |
+| Speaking speed | Slider 0.5x-2x | 1.0x |
+| Microphone | Segmented: Automatic / Phone / Glasses. Replaces the route scores and the call-audio and data-link options | Automatic |
+| Answers from the web | Switch; replaces "Live web answers" | On |
+
+**Photos and live view**
+
+| Row | Control | Default |
+|---|---|---|
+| Shutter sound on the phone | Switch | Off |
+| Vibrate when a photo is saved | Switch | On |
+| Open the photo after taking it | Switch | Off |
+| Self-timer | Segmented: Off, 3 s, 5 s, 10 s | Off |
+| Keep the screen on in live view | Switch | On |
+
+**Privacy**
+
+| Row | Control | Default |
+|---|---|---|
+| Lock the app | Choice: Off, at once, after 1 min, after 5 min (merges "Lock the app" and "Lock after") | Off |
+| Hide the app in Recents | Switch; replaces "Hide content in Recents" | Off |
+
+**Appearance**
+
+| Row | Control | Default |
+|---|---|---|
+| Theme | Segmented: System / Light / Dark | System (changed: today Dark) |
+| Colors from your wallpaper | Switch (Android 12+; hidden on Android 11) | On |
+| Pure black | Switch (dark only) | Off |
+
+**Advanced ›** one row. **About ›** one row (version, what's new, firmware updates through LensMoo, licences).
+
+Dropped from Settings (section 1): accent colors, high contrast, text size, reduce motion, vibrate on taps (the system
+settings apply), start tab, connection notification and photo-saved notification (the connection notification is
+required for the background service and stays without a switch; photo-saved becomes the vibration), all Import rows,
+show connection log, live view size, reply volume follows the noise, "no louder than", the 9 gesture rows that never
+fire, voice-dial key, media keys always and keep audio link open (Advanced), "Use the mic when the glasses start it".
+
+### 4.2 Advanced (one level, one screen)
+
+| Group | Rows |
+|---|---|
+| Check and share | Device check (0.2), Test voice, Full glasses test, Connection log, Share log, Bluetooth quick fixes |
+| Experiments (each off; a row says "not proven on your glasses yet" until 0.2 passes it) | Remember things, Parking and where am I, Inspection log, Save the last 30 seconds, Record live view, Sharpen live view, Keep the last 16 live pictures (changed: today on), Burst photo, Blur faces before sending, Find my glasses tone, Voice memo, Flashlight by voice |
+| Voice | Gemini's voice (needs billing) with voice picker and test, Interrupt by talking (On), Clean up the mic (On), Pause live view to listen (Off) |
+| AI | Provider (Gemini / Claude), model override, how many earlier messages to send (12) |
+| Keys | Media keys always (Off), Keep audio link open for taps (Off) |
+| Settings file | Back up, Restore, Hide keys completely (Off) |
+
+### 4.3 UI style (Material 3)
+
+- **Color**: dynamic color from the wallpaper on Android 12+ (`dynamicLight/DarkColorScheme`); on Android 11 a
+  fallback scheme from the existing `Tonal` math with the app's current default seed. Pure black swaps `background`,
+  `surface` and `surfaceContainer*` to black in dark theme. Status uses roles, not raw colors: connected =
+  `primary`, connecting = `tertiary`, disconnected or failed = `error`, low battery = `error` on `errorContainer`.
+- **Type**: the M3 type scale with the system font and font scale. Screen titles `titleLarge`; Settings group
+  headers `titleSmall` in `primary`; row titles `bodyLarge`, row descriptions `bodyMedium` in `onSurfaceVariant`;
+  the battery and fps numbers `labelLarge` with tabular figures; assistant answers `bodyLarge`.
+- **Spacing**: 4 dp grid. 16 dp side margins, 8 dp between items in a card, 12 dp between cards, 24 dp before a
+  group header, 48 dp minimum touch targets, 56-72 dp list rows (M3 `ListItem` heights). One column on phones; no
+  horizontal scrolling.
+- **Shapes**: M3 defaults (cards 12 dp, buttons full rounding, sheets 28 dp top corners).
+- **Components**:
+  - `NavigationBar` with 3 items (Home, Assistant, Gallery), icons from the app's own vector drawables
+    (`painterResource`; no extra icon library).
+  - Home: `TopAppBar` with a Settings action; an `ElevatedCard` for the glasses status (name, battery, connect /
+    disconnect as a `FilledTonalButton`); a large `Button` "Take photo" and an `OutlinedButton` "Live view"; the last
+    photo as a rounded thumbnail; a setup `Card` in `secondaryContainer` only when setup is unfinished.
+  - Assistant: a `LazyColumn` of messages (yours right-aligned on `primaryContainer`, answers left on
+    `surfaceContainerHigh`), the live partial transcript in italics, and a `LargeFloatingActionButton` mic whose
+    container shows the phase (listening `primary`, thinking `tertiary`, speaking `secondary`) with a
+    `LinearProgressIndicator` while thinking.
+  - Gallery: `LazyVerticalGrid` (3 columns, 2 dp gaps), full-screen viewer with a bottom action row.
+  - Live view: full bleed, black background, controls in a translucent bottom bar (`surfaceContainer` at 70%), the
+    shutter as a `LargeFloatingActionButton`, the fps line as a small `AssistChip` that hides after 3 s.
+  - Settings and Advanced: `LargeTopAppBar` that collapses on scroll; rows are `ListItem` with a trailing `Switch`,
+    choices open a `ModalBottomSheet` of radio rows, 2-4 options use `SingleChoiceSegmentedButtonRow`, speed uses
+    `Slider` with steps.
+  - Feedback: `SnackbarHost` for results ("Photo saved", "Glasses connected"); `AlertDialog` only for destructive
+    actions (delete photo, forget glasses, restore settings).
+- **Motion**: M3 defaults; `AnimatedContent` fade-through between destinations; nothing animates when the system
+  animator scale is 0.
+- **Accessibility**: every icon button has a `contentDescription`; status changes are announced with
+  `LiveRegionMode.Polite`; touch targets stay 48 dp at the largest font scale.
