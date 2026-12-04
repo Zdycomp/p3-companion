@@ -22,7 +22,7 @@ class AssistantScreen(private val a: MainActivity) : Screen {
 
     /** Which part is open: [SECTION_VOICE], [SECTION_TRANSLATE] or [SECTION_PHOTO]. */
     var section = SECTION_VOICE
-    private var showSetup = false
+    var showSetup = false
     /** 4.2.1: opens the AI setup card (from the no-key prompt). */
     fun openSetup() { showSetup = true }
     private var question = ""

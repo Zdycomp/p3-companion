@@ -46,8 +46,24 @@ val rStub = tasks.register("rStub") {
         File(out, "R.kt").writeText(text)
     }
 }
+// 5.0.0: the activity extends AndroidX's ComponentActivity (for Compose); outside the Android build it's a plain
+// Activity, so a stub of the class stands in. The Compose code itself (package ...ui) isn't type-checked here.
+val androidxStubDir = layout.buildDirectory.dir("generated/androidxstub")
+val androidxStub = tasks.register("androidxStub") {
+    outputs.dir(androidxStubDir)
+    doLast {
+        val out = File(androidxStubDir.get().asFile, "androidx/activity")
+        out.mkdirs()
+        File(out, "ComponentActivity.kt").writeText(
+            "package androidx.activity\n\nopen class ComponentActivity : android.app.Activity()\n"
+        )
+    }
+}
 sourceSets {
-    main { kotlin.srcDir("../app/src/main/java"); kotlin.srcDir(rStubDir) }
+    main {
+        kotlin.srcDir("../app/src/main/java"); kotlin.srcDir(rStubDir); kotlin.srcDir(androidxStubDir)
+        kotlin.exclude("com/zdycomp/p3companion/ui/**")
+    }
     test { kotlin.srcDir("../app/src/test/java"); resources.srcDir("../app/src/test/resources") }
 }
-tasks.named("compileKotlin") { dependsOn(rStub) }
+tasks.named("compileKotlin") { dependsOn(rStub, androidxStub) }

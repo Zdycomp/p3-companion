@@ -11,7 +11,20 @@ import android.widget.LinearLayout
 class DeviceCheckScreen(private val a: MainActivity) : Screen {
     override val label = "Device check"
 
-    private var run: DeviceCheckRun? = null
+    /** The check in progress or done (5.0.0: the Compose screen draws the same run). */
+    var run: DeviceCheckRun? = null
+        private set
+
+    /** Starts a new check (after the mic permission). */
+    fun start() {
+        a.withMic {
+            run = DeviceCheckRun(a) { a.runOnUiThread { a.refresh() } }.also { it.start() }
+            a.refresh()
+        }
+    }
+
+    /** "Run again": back to the start page. */
+    fun reset() { run = null; a.refresh() }
 
     override fun build(): View {
         val ui = a.ui
@@ -34,12 +47,8 @@ class DeviceCheckScreen(private val a: MainActivity) : Screen {
         val left = DeviceCheck.leftOut(a.prefs.deviceCheckSkips)
         if (left.isNotEmpty()) card.addView(ui.body("Left out (skipped twice for a missing setup): " + left.joinToString(), muted = true, sizeSp = 13f)
             .apply { setPadding(0, ui.dp(8), 0, 0) })
-        card.addView(ui.button("Start the Device check", Btn.FILLED, R.drawable.ic_play) {
-            a.withMic {
-                run = DeviceCheckRun(a) { a.runOnUiThread { a.refresh() } }.also { it.start() }
-                a.refresh()
-            }
-        }, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = ui.dp(12) })
+        card.addView(ui.button("Start the Device check", Btn.FILLED, R.drawable.ic_play) { start() },
+            LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = ui.dp(12) })
         col.addView(card)
         a.prefs.deviceCheckReport?.let { rep ->
             col.addView(ui.sectionLabel("Last report"))
@@ -88,7 +97,7 @@ class DeviceCheckScreen(private val a: MainActivity) : Screen {
         if (fix.isNotEmpty()) card.addView(ui.body("Fix first:\n" + fix.joinToString("\n") { "• $it" }, sizeSp = 14f).apply { setPadding(0, ui.dp(8), 0, 0) })
         card.addView(ui.buttonRow(
             ui.button("Share report", Btn.FILLED, R.drawable.ic_share, full = false) { share(r.report ?: "") },
-            ui.button("Run again", Btn.TEXT, R.drawable.ic_refresh, full = false) { run = null; a.refresh() },
+            ui.button("Run again", Btn.TEXT, R.drawable.ic_refresh, full = false) { reset() },
         ).apply { setPadding(0, ui.dp(12), 0, 0) })
         col.addView(card)
         r.report?.let { col.addView(reportCard(it)) }

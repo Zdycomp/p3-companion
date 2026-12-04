@@ -1,7 +1,6 @@
 package com.zdycomp.p3companion
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.os.SystemClock
 import android.content.pm.ActivityInfo
@@ -29,7 +28,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import java.lang.ref.WeakReference
 
-class MainActivity : Activity(), AppHost {
+/**
+ * The one activity. 5.0.0: a ComponentActivity so the Compose shell ([UiShell], package ui) can draw the app with
+ * Material 3; the glasses, keys, permissions and the back stack stay here.
+ */
+class MainActivity : androidx.activity.ComponentActivity(), AppHost {
 
     override lateinit var prefs: Prefs
         private set
@@ -47,7 +50,7 @@ class MainActivity : Activity(), AppHost {
     override val context: android.content.Context get() = this
 
     private lateinit var content: FrameLayout
-    private lateinit var shell: LinearLayout
+    private lateinit var viewShell: LinearLayout
     private lateinit var navBar: LinearLayout
     private lateinit var overlay: FrameLayout
     private lateinit var screens: List<Screen>
@@ -60,6 +63,10 @@ class MainActivity : Activity(), AppHost {
     private var pendingAction: String? = null
     private var snackView: View? = null
     private var bottomInset = 0
+    /** 5.0.0: the Compose shell, or null for the View UI. */
+    private var shell: UiShell? = null
+    /** 5.0.0: the Compose shell draws the screens. */
+    val composeUi: Boolean get() = shell != null
     private val main = Handler(Looper.getMainLooper())
 
     /** A key search is unpacking a bug report into the cache (Clear temporary files must wait). */
@@ -114,21 +121,26 @@ class MainActivity : Activity(), AppHost {
         )
 
         overlay = FrameLayout(this).apply { setBackgroundColor(ui.s.surface) }
-        shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        viewShell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content = FrameLayout(this)
-        shell.addView(content, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
+        viewShell.addView(content, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
         navBar = buildNav()
-        shell.addView(navBar, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
-        overlay.addView(shell, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        viewShell.addView(navBar, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
         content.id = View.generateViewId()
         navBar.accessibilityTraversalAfter = content.id
 
+        // 5.0.0: the Compose shell draws everything and handles the window insets itself.
+        shell = UiShell.create(this)
+        val composeView = shell?.install()
+        if (composeView != null) overlay.addView(composeView, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        else overlay.addView(viewShell, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+
         // Edge to edge: the app draws behind the bars and keeps its content clear of them.
-        overlay.setOnApplyWindowInsetsListener { _, insets ->
+        if (composeView == null) overlay.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars())
             val ime = insets.getInsets(WindowInsets.Type.ime())
             val typing = insets.isVisible(WindowInsets.Type.ime())
-            shell.setPadding(bars.left, bars.top, bars.right, if (typing) ime.bottom else 0)
+            viewShell.setPadding(bars.left, bars.top, bars.right, if (typing) ime.bottom else 0)
             navBar.setPadding(0, 0, 0, bars.bottom)
             navBar.visibility = if (typing || liveFullscreen) View.GONE else View.VISIBLE
             bottomInset = if (typing) ime.bottom else bars.bottom
@@ -418,8 +430,19 @@ class MainActivity : Activity(), AppHost {
     override fun show(route: Route) = when (route) {
         Route.LIVE -> showLiveView()
         Route.FULL_TEST -> showFullTest()
+        // 5.0.0: Home is drawn in Compose; setup (pairing, the glasses key) is the 4.3.0 Glasses screen, hosted.
+        Route.SETUP -> show(if (shell != null) SCREEN_SETUP else TAB_HOME)
         else -> show(indexOf(route))
     }
+
+    /** 5.0.0: the View screen for an index (the setup screen is the Glasses screen). */
+    private fun screenAt(i: Int): Screen? = screens.getOrNull(if (i == SCREEN_SETUP) TAB_HOME else i)
+
+    /** 5.0.0: builds the View screen [index] for the Compose shell to host. */
+    fun buildScreen(index: Int): View = screenAt(index)!!.build()
+
+    /** 5.0.0: the View screen object (its state is shared with the Compose screen drawn in its place). */
+    fun screenObject(index: Int): Screen? = screenAt(index)
 
     override fun recreateUi() = recreate()
 
@@ -442,11 +465,12 @@ class MainActivity : Activity(), AppHost {
         if (index != SCREEN_LIVE && liveFullscreen) setLiveFullscreen(false)
         val drillIn = switching && index >= TAB_COUNT && current < TAB_COUNT
         val drillOut = switching && current >= TAB_COUNT && index < TAB_COUNT
-        if (current in screens.indices) screens[current].onHidden()
+        screenAt(current)?.onHidden()
         // 4.2.2: leaving the Full glasses test's screen ends the test (it holds the keys and the glasses' pushes).
         if (switching && current == SCREEN_FULL_TEST) (screens[current] as? FullTestScreen)?.left()
         if (current in 0 until TAB_COUNT && index >= TAB_COUNT) returnTab = if (index == SCREEN_ABOUT) TAB_SETTINGS else current
         current = index
+        shell?.let { it.show(index); return }
         val view = screens[index].build()
         content.removeAllViews()
         content.addView(view, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
@@ -505,10 +529,12 @@ class MainActivity : Activity(), AppHost {
             c?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             c?.hide(WindowInsets.Type.systemBars())
             navBar.visibility = View.GONE
+            shell?.navVisible(false)
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             c?.show(WindowInsets.Type.systemBars())
             navBar.visibility = View.VISIBLE
+            shell?.navVisible(true)
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         overlay.requestApplyInsets()
@@ -520,13 +546,14 @@ class MainActivity : Activity(), AppHost {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val lv = screens.getOrNull(current) as? LiveViewScreen
+        val lv = screenAt(current) as? LiveViewScreen
         if (lv != null) lv.onConfigChanged() else refresh()
     }
 
     @Deprecated("Framework back handling")
     override fun onBackPressed() {
-        if (current in screens.indices && screens[current].onBack()) return
+        if (screenAt(current)?.onBack() == true) return
+        if (shell?.onBack(current) == true) return
         if (current >= TAB_COUNT) show(returnTab)
         else @Suppress("DEPRECATION") super.onBackPressed()
     }
@@ -834,7 +861,7 @@ class MainActivity : Activity(), AppHost {
     private var noKeyTalkSaid = false
 
     override fun onPause() {
-        if (current in screens.indices) screens[current].onHidden()
+        screenAt(current)?.onHidden()
         super.onPause()
     }
 
@@ -1217,7 +1244,7 @@ class MainActivity : Activity(), AppHost {
             action = action,
         )
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQ_PERMS) return
         val pending = pendingPermission ?: return
@@ -1256,7 +1283,7 @@ class MainActivity : Activity(), AppHost {
             }
         }
         snackView = bar
-        val navH = if (navBar.visibility == View.VISIBLE && navBar.height > 0) navBar.height else bottomInset
+        val navH = shell?.bottomPx() ?: if (navBar.visibility == View.VISIBLE && navBar.height > 0) navBar.height else bottomInset
         overlay.addView(bar, FrameLayout.LayoutParams(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM).apply {
             leftMargin = ui.dp(16); rightMargin = ui.dp(16); bottomMargin = navH + ui.dp(8)
         })
@@ -1329,6 +1356,8 @@ class MainActivity : Activity(), AppHost {
         const val SCREEN_ABOUT = 6
         const val SCREEN_FULL_TEST = 7
         const val SCREEN_DEVICE_CHECK = 8
+        /** 5.0.0 (Compose only): pairing and the glasses key, the 4.3.0 Glasses screen. */
+        const val SCREEN_SETUP = 9
 
         /** 4.3.0: the screen index for a [Route] (Setup lives on Home in the View UI). */
         fun indexOf(r: Route): Int = when (r) {
@@ -1352,6 +1381,7 @@ class MainActivity : Activity(), AppHost {
             SCREEN_ABOUT -> Route.ABOUT
             SCREEN_FULL_TEST -> Route.FULL_TEST
             SCREEN_DEVICE_CHECK -> Route.DEVICE_CHECK
+            SCREEN_SETUP -> Route.SETUP
             else -> Route.HOME
         }
 

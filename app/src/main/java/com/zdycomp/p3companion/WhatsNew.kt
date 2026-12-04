@@ -2,15 +2,23 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.3.0"
+    const val VERSION = "5.0.0"
 
     val headlines = listOf(
-        "Faster answers: a tap starts listening at once, the phone's recognizer listens first, the glasses' audio goes in the question itself, and Gemini doesn't stop to think for voice turns",
-        "Leaner app: Home, Assistant and Gallery, a Settings page of 8 groups and 27 rows, and everything else one level down in Advanced",
-        "One Device check (Settings › Advanced) proves each feature on your glasses and makes one report to share",
+        "A new look: Material 3 with colors from your wallpaper, three tabs (Home, Assistant, Gallery) and Settings from the top bar",
+        "Home shows your glasses and the one button that matters now, then the camera, live view and talking",
+        "Everything from 4.3.0 is still here: the quicker voice, the Device check and the tightened Settings",
     )
 
     val details = listOf(
+        "5.0.0" to listOf(
+            "The app is drawn with Jetpack Compose and Material 3: dynamic color from your wallpaper on Android 12 and later (Settings › Appearance), the Material 3 type scale, and a 4 dp spacing grid.",
+            "Three tabs: Home, Assistant and Gallery. Settings opens from the gear at the top; Advanced, the Device check and About are one level down, and Back returns to where you were.",
+            "Home: the glasses' status with Connect, Cancel or Disconnect, the camera (last photo, Take photo with the self-timer, Live view) and Talk. Pairing and the glasses key are on the Setup page.",
+            "Assistant: one big mic button (tap, or hold when Hold to talk is on), hands-free voice chat, Translate and Photo questions, with the conversation underneath.",
+            "Settings and Advanced draw the same 8 groups and 27 rows as 4.3.0 with Material 3 switches, segmented buttons, sliders and choice dialogs.",
+            "Live view, the Gallery, Setup, About and the full glasses test keep their 4.3.0 screens inside the new app for now (live view still uses its own video surface).",
+        ),
         "4.3.0" to listOf(
             "Quicker voice: a tap that starts a question runs at once (it used to wait a third of a second to rule out the rear button; a rear-button press right after takes it back silently). With the phone or call-audio mic the phone's recognizer listens first and a short command like \"take a picture\" ends the listen as soon as it's heard; Gemini listens only if the recognizer heard nothing.",
             "With the glasses' own mic, your words go to Gemini inside the question (one round trip instead of two); the chat shows what you said a moment later. Voice turns ask Gemini not to think first, connections to Gemini stay open between questions, and each earlier answer sent along is kept short.",

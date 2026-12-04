@@ -19,8 +19,11 @@ import android.widget.TextView
 class AdvancedScreen(private val a: MainActivity) : Screen {
     override val label = "Advanced"
 
-    @Volatile private var running = false
-    @Volatile private var testText: String? = null
+    /** Test voice is running; its lines so far (5.0.0: the Compose screen shows the same). */
+    @Volatile var running = false
+        private set
+    @Volatile var testText: String? = null
+        private set
     private var resultsBox: LinearLayout? = null
     private var logView: TextView? = null
     private var showLog = false
@@ -44,7 +47,7 @@ class AdvancedScreen(private val a: MainActivity) : Screen {
 
         SpecViews.draw(a, col, SettingsSpec.advanced(a.prefs, SpecViews.env(a))) { action ->
             when (action) {
-                SettingsSpec.Action.TEST_VOICE -> { if (!running) a.withMic { voiceTest() }; true }
+                SettingsSpec.Action.TEST_VOICE -> { startVoiceTest(); true }
                 SettingsSpec.Action.CONNECTION_LOG -> { showLog = !showLog; a.refresh(); true }
                 else -> false
             }
@@ -97,6 +100,9 @@ class AdvancedScreen(private val a: MainActivity) : Screen {
         return if (lines.isEmpty()) "Nothing yet." else redact(lines.joinToString("\n"))
     }
 
+    /** Test voice: each mic in turn (after the mic permission). */
+    fun startVoiceTest() { if (!running) a.withMic { voiceTest() } }
+
     private fun voiceTest() {
         if (running) return
         running = true
@@ -105,7 +111,7 @@ class AdvancedScreen(private val a: MainActivity) : Screen {
         fun line(s: String) {
             sb.appendLine(s)
             testText = sb.toString()
-            if (visible) render(testText)
+            if (visible) render(testText) else if (a.composeUi) a.refresh()
         }
         testText = sb.toString()
         a.refresh()

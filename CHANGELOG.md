@@ -1,5 +1,29 @@
 # Changelog
 
+## 5.0.0 (versionCode 25)
+
+The next iteration's UI (plan §3-4): Jetpack Compose with Material 3, on top of 4.3.0's logic.
+
+- Build: the Compose compiler plugin (`org.jetbrains.kotlin.plugin.compose` 2.1.21), the Compose BOM 2025.06.01
+  (Material 3, Foundation, UI, core icons), `activity-compose` 1.10.1 and `lifecycle-viewmodel-compose` 2.9.1;
+  `android.useAndroidX=true`. Everything else is still Android's own framework.
+- `MainActivity` is a `ComponentActivity` and keeps the logic (glasses, keys, permissions, back stack). It draws
+  through `UiShell`; `ui.ComposeShell` (created by reflection, so the JVM type check never needs Compose) is a
+  `Scaffold` with a `NavigationBar` of three tabs (Home, Assistant, Gallery). Settings opens from the top bar.
+- Compose screens (package `ui`): Home (status card with Connect/Cancel/Disconnect, camera card with the last photo,
+  Take photo and the self-timer, Live view, Talk, a Setup card when the glasses or the key are missing), Assistant
+  (Talk/Translate/Photo, a big mic button with hold to talk, hands-free voice chat, the conversation as bubbles,
+  the AI setup card hosted when there's no key), Settings and Advanced (drawn from `SettingsSpec`: switches,
+  segmented buttons, sliders, choice dialogs, links; the last Device check, Test voice and the connection log),
+  and the Device check (the same `DeviceCheckRun` as the View screen).
+- `P3Theme`: dynamic color on Android 12+ when "Colors from your wallpaper" is on, else the app's own seed scheme
+  mapped to Material 3 roles; pure black in the dark theme; the M3 type scale; `Space` for the 4 dp grid.
+- Hosted 4.3.0 Views (`AndroidView`): Live view (its `TextureView` and decoder), Gallery, Setup (pairing and the
+  glasses key), About and the full glasses test, rebuilt on every refresh as before.
+- `ShellViewModel` keeps the photo question, "take a new photo first" and the open log across a theme change.
+- Typecheck harness: `ui/**` is excluded and a generated `androidx.activity.ComponentActivity` stub stands in.
+- CI: built and unit-tested on the `next/compose` branch (pushes to `next/**` don't publish).
+
 ## 4.3.0 (versionCode 24)
 
 Follows `docs/NEXT-ITERATION-PLAN.md`: fix what doesn't work first, cut what can't work on the E13C-5, take the

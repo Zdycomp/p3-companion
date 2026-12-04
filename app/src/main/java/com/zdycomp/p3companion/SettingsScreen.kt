@@ -134,7 +134,7 @@ object SpecViews {
         val p = a.prefs
         when (action) {
             SettingsSpec.Action.SETUP -> {
-                val items = mutableListOf(SheetItem("Set up or connect glasses", R.drawable.ic_bluetooth) { a.show(MainActivity.TAB_HOME) })
+                val items = mutableListOf(SheetItem("Set up or connect glasses", R.drawable.ic_bluetooth) { a.show(Route.SETUP) })
                 if (p.glassesAddress != null) items += SheetItem("Forget these glasses", R.drawable.ic_delete, p.glassesName, danger = true) {
                     a.confirm("Forget glasses?", "You'll pick them again from your paired devices.", "Forget") {
                         a.glasses.disconnect()
