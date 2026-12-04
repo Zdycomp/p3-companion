@@ -26,12 +26,20 @@ class FullTestScreen(private val a: MainActivity) : Screen {
     private var stepIndex = -1
     private var now: String? = null
     private val results = ArrayList<FullTest.Result>()
-    private val caps = ArrayList<Capture>()
     /** 4.2.1: the media keys the guided steps caught, for the media-key step's verdict. */
     private val guidedKeys = ArrayList<Capture>()
     /** 4.2.3: the key codes each guided step got (downs only), for the report. */
     private val stepKeys = LinkedHashMap<FullStep, List<String>>()
     private var stepStart = 0L
+    /** 4.2.5: every key and push of the pass with its time; each guided step's time on screen ([GuidedSteps]). */
+    private val allCaps = ArrayList<Capture>()
+    private val windows = ArrayList<GuidedSteps.Window>()
+    /** 4.2.5: the step being waited for (a gesture or the media keys), polled every 250 ms. */
+    private var waitingFor: FullStep? = null
+    private var mediaWanted = 5
+    private val poll = object : Runnable {
+        override fun run() { if (running) { tick(); if (waitingFor != null) main.postDelayed(this, 250) } }
+    }
     private val pushCounts = HashMap<String, Int>()
     private var report: String? = null
     private var visible = false
@@ -102,17 +110,18 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         if (running) return
         val hasGemini = a.prefs.aiKey(AiProvider.GEMINI) != null
         plan = FullTestPlan.make(connected(), hasGemini, optLanguage, optFind)
-        results.clear(); report = null; pushCounts.clear(); guidedKeys.clear(); stepKeys.clear()
+        results.clear(); report = null; pushCounts.clear(); guidedKeys.clear(); stepKeys.clear(); allCaps.clear(); windows.clear()
         running = true
         if (a.assistant.voiceChatOn) a.assistant.endVoiceChat("full glasses test")
         // Capture instead of acting: media keys, touch pushes and the photo button go to the test while it runs.
         saved = Saved(HardwareKeys.onGesture, a.touchTap, a.glasses.onButtonPush)
         HardwareKeys.onGesture = { }
+        // 4.2.5: every key of the pass is kept with the time of its DOWN; steps take theirs by time ([GuidedSteps.stepFor]).
         HardwareKeys.keyTap = { name, _, down, t ->
-            if (down) caps += Capture("key", name, t)
+            if (down) allCaps += Capture("key", name, t)
             else {
-                val i = caps.indexOfLast { it.source == "key" && it.code == name && it.heldMs < 0 }
-                if (i >= 0) caps[i] = caps[i].copy(heldMs = t - caps[i].atMs) else caps += Capture("key", "$name (up only)", t)
+                val i = allCaps.indexOfLast { it.source == "key" && it.code == name && it.heldMs < 0 }
+                if (i >= 0) allCaps[i] = allCaps[i].copy(heldMs = t - allCaps[i].atMs) else allCaps += Capture("key", "$name (up only)", t)
             }
         }
         // 4.2.1: pinned, so nothing hands the keys back during the pass (4.2.0's media-key step lost them).
@@ -124,7 +133,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         a.glasses.onButtonPush = null
         a.glasses.pushTap = { node, data ->
             if (node in SafeNodes.LISTEN) pushCounts.merge(node, 1, Int::plus)
-            if (node in SafeNodes.LISTEN) caps += Capture("spp", node + if (data.isNotEmpty() && data.size <= 8) ":" + XkGlasses.hex(data).replace(" ", "") else "", SystemClock.elapsedRealtime())
+            if (node in SafeNodes.LISTEN) allCaps += Capture("spp", node + if (data.isNotEmpty() && data.size <= 8) ":" + XkGlasses.hex(data).replace(" ", "") else "", SystemClock.elapsedRealtime())
         }
         a.glasses.addLog("Full glasses test started (" + plan!!.steps.joinToString(", ") { it.name } + ")")
         stepIndex = -1
@@ -139,28 +148,30 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         stepIndex++
         val step = p.steps.getOrNull(stepIndex) ?: run { finish(null); return }
         now = step.prompt
-        caps.clear()
         stepStart = SystemClock.elapsedRealtime()
         redraw()
         when (step) {
-            in FullStep.GESTURES -> { say(step.prompt); after(step.windowMs) {
-                guidedKeys += caps.filter { it.source == "key" }
-                stepKeys[step] = HardwareKeys.rawSince(stepStart).filter { it.down }.map { it.name }
-                done(FullTest.gestureLine(step, caps.toList(), stepStart))
-            } }
+            in FullStep.GESTURES -> {
+                // 4.2.5: the step waits for its gesture (up to 10 s), then listens a moment more for the rest of it.
+                windows += GuidedSteps.Window(step, stepStart)
+                say(step.prompt)
+                startWaiting(step)
+            }
             FullStep.MEDIA_KEYS -> {
                 // 4.2.1: make sure the app's media session is the one holding the keys now (it's retaken if it was let go),
                 // and count every key from the step's start, the spoken prompt included.
                 // 4.2.3: the verdict counts the keys the session itself got (its own raw record), and says how it held them.
+                // 4.2.5: it says what to do, ends once the taps arrived, and passes when the guided steps already proved the keys.
                 val held = HardwareKeys.holding
+                mediaHeld = held
                 if (held) HardwareKeys.reassertNow(a) else HardwareKeys.setActive(a, true)
                 main.post { a.glasses.addLog("Full test media keys: " + HardwareKeys.describe()) }
-                say(step.prompt)
-                after(step.windowMs) {
-                    val got = HardwareKeys.rawSince(stepStart).filter { it.down }.map { Capture("key", it.name, it.atMs) }
-                    done(FullTest.mediaKeyVerdict(got + caps.filter { it.source != "key" }, earlier = guidedKeys.toList(), holding = held,
-                        byStep = stepKeys.toMap(), held = HardwareKeys.describe()))
-                }
+                val proven = guidedKeys.isNotEmpty()
+                mediaWanted = FullTest.mediaKeysWanted(proven)
+                now = FullTest.mediaKeysPrompt(proven)
+                redraw()
+                say(now!!)
+                startWaiting(step)
             }
             FullStep.READS -> reads()
             FullStep.CUSTOM_2B -> done(FullTest.customLine(a.glasses.customCmdCounts.toMap()))
@@ -174,6 +185,57 @@ class FullTestScreen(private val a: MainActivity) : Screen {
     }
 
     private fun after(ms: Long, then: () -> Unit) = main.postDelayed({ if (running) then() }, ms)
+
+    private var mediaHeld = false
+
+    private fun startWaiting(step: FullStep) {
+        waitingFor = step
+        main.removeCallbacks(poll)
+        main.postDelayed(poll, 250)
+    }
+
+    /** 4.2.5: one look at the step being waited for: still waiting (the countdown on screen), or close it. */
+    private fun tick() {
+        val step = waitingFor ?: return
+        val t = SystemClock.elapsedRealtime()
+        val mine = allCaps.filter { it.atMs >= stepStart }
+        if (step == FullStep.MEDIA_KEYS) {
+            val keys = HardwareKeys.rawSince(stepStart).count { it.down }
+            val limit = stepStart + if (mediaWanted == 1) GuidedSteps.WAIT_MS else step.windowMs
+            if (keys >= mediaWanted || t >= limit) { waitingFor = null; after(GuidedSteps.SETTLE_MS) { closeMediaKeys() }; return }
+            now = FullTest.mediaKeysPrompt(mediaWanted == 1) + "\n" + "$keys of $mediaWanted, ${(limit - t + 999) / 1000} s left"
+            redraw()
+            return
+        }
+        val closeAt = GuidedSteps.closeAt(step, stepStart, mine)
+        if (t >= closeAt) {
+            waitingFor = null
+            val i = windows.indexOfLast { it.step == step && it.endMs == GuidedSteps.OPEN }
+            if (i >= 0) windows[i] = windows[i].copy(endMs = t)
+            now = step.prompt + "\n" + "Done listening."
+            redraw()
+            // A key that arrives up to a second after the step closed still counts for it.
+            after(GuidedSteps.LATE_MS + 50) { closeGesture(step, t) }
+            return
+        }
+        val text = step.prompt + "\n" + GuidedSteps.waitingText(step, closeAt - t, mine.isNotEmpty())
+        if (text != now) { now = text; redraw() }
+    }
+
+    private fun closeGesture(step: FullStep, endMs: Long) {
+        val got = GuidedSteps.attribute(windows, allCaps)[step].orEmpty()
+        val keys = got.filter { it.source == "key" }
+        guidedKeys += keys
+        stepKeys[step] = keys.map { it.code }
+        done(GuidedSteps.line(step, got, stepStart, endMs))
+    }
+
+    private fun closeMediaKeys() {
+        val got = HardwareKeys.rawSince(stepStart).filter { it.down }.map { Capture("key", it.name, it.atMs) }
+        val pushes = allCaps.filter { it.source != "key" && it.atMs >= stepStart }
+        done(FullTest.mediaKeyVerdict(got + pushes, taps = mediaWanted, earlier = guidedKeys.toList(), holding = mediaHeld,
+            byStep = stepKeys.toMap(), held = HardwareKeys.describe(), provenPasses = true))
+    }
 
     private fun done(r: FullTest.Result) {
         if (!running) return
@@ -265,12 +327,22 @@ class FullTestScreen(private val a: MainActivity) : Screen {
                 FeatureStores.io.execute {
                     val model = a.prefs.geminiTextAuto ?: AiWire.TRANSCRIBE_MODEL
                     val lang = Languages.byName(a.prefs.replyLanguage).name
+                    // 4.2.5: each format within 15 s (4.2.4's WAV waited 51 s on a busy Gemini); a busy answer is tried once more after 1 s.
                     fun one(bytes: ByteArray, mime: String): Pair<Boolean, String> {
                         val t0 = SystemClock.elapsedRealtime()
-                        val r = runCatching { AiClient.transcribe(key, bytes, lang, model, mime) }
+                        var r = runCatching { AiClient.transcribe(key, bytes, lang, model, mime, GeminiStt.TOTAL_MS) }
+                        var note = ""
+                        if (GeminiStt.outcome(r.getOrNull(), r.exceptionOrNull()) == GeminiStt.Outcome.BUSY) {
+                            val left = GeminiStt.TOTAL_MS - (SystemClock.elapsedRealtime() - t0) - GeminiStt.RETRY_DELAY_MS
+                            if (left >= GeminiStt.MIN_TRY_MS) {
+                                Thread.sleep(GeminiStt.RETRY_DELAY_MS)
+                                note = " (busy at first, asked again after 1 s)"
+                                r = runCatching { AiClient.transcribe(key, bytes, lang, model, mime, left) }
+                            }
+                        }
                         val ms = SystemClock.elapsedRealtime() - t0
                         val ok = r.getOrNull()?.isNotBlank() == true
-                        return ok to ("$mime ${bytes.size / 1024} KB, $ms ms: " + r.fold({ "\"${it ?: "(nothing)"}\"" }, { "failed (${(it as? AiException)?.httpCode ?: ""} ${it.message})" }))
+                        return ok to ("$mime ${bytes.size / 1024} KB, $ms ms$note: " + r.fold({ "\"${it ?: "(nothing)"}\"" }, { "failed (${(it as? AiException)?.httpCode ?: ""} ${it.message})" }))
                     }
                     val (oggOk, oggLine) = one(OggOpus.build(packets), OggOpus.MIME)
                     val (_, wavLine) = one(Wav.pcm16(pcm, MicCapture.RATE), "audio/wav")
@@ -324,6 +396,8 @@ class FullTestScreen(private val a: MainActivity) : Screen {
     private fun finish(why: String?) {
         if (!running) return
         running = false
+        waitingFor = null
+        main.removeCallbacks(poll)
         now = why?.let { "Stopped." } ?: "Finished."
         saved?.let { HardwareKeys.onGesture = it.onGesture; a.touchTap = it.touchTap; a.glasses.onButtonPush = it.button }
         saved = null

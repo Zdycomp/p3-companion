@@ -105,6 +105,8 @@ enum class Gesture(val label: String) {
     // 4.2: taps that arrive as media keys, told apart by the app (MediaKeyMapper).
     MEDIA_DOUBLE("Media key: double press"),
     MEDIA_LONG("Media key: long press"),
+    // 4.2.5: a 5760 voice-memo state change the app's own 5750 didn't cause ([VoiceButton]).
+    GLASSES_VOICE_BUTTON("Glasses voice button"),
 }
 
 /** What a gesture can do. */
@@ -155,6 +157,8 @@ object GestureMap {
         // Two play/pause presses or one held never arrive from these glasses (a double tap is "next"); nothing, so a tap talks at once.
         Gesture.MEDIA_DOUBLE to HwAction.NOTHING,
         Gesture.MEDIA_LONG to HwAction.NOTHING,
+        // 4.2.5: the glasses' voice button (a 5760 change the app didn't cause) starts or stops a voice turn.
+        Gesture.GLASSES_VOICE_BUTTON to HwAction.VOICE_TURN,
     )
 
     /** The 4.2.0 defaults, so [migrate421] can tell an untouched choice from one the owner made. */
@@ -272,7 +276,8 @@ object GlassesInputs {
         Row("Double tap", Gesture.MEDIA_NEXT, "Sends \"next\"."),
         Row("Rear button", Gesture.REAR_BUTTON, "Sends play/pause and its own push; only this action runs."),
         Row("Photo button, double press", Gesture.PHOTO_DOUBLE_PRESS,
-            "One press always takes a photo on the glasses by themselves; the app picks it up."),
+            "One press always takes a photo on the glasses by themselves; the app picks it up. The voice-memo signal (5760) " +
+                "these glasses send is \"Glasses voice button\" under More inputs."),
     )
 
     /**

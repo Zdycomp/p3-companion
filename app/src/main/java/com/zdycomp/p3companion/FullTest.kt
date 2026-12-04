@@ -59,7 +59,7 @@ enum class FullStep(val title: String, val prompt: String, val windowMs: Long) {
     SWIPE_BACK("Swipe back", "Swipe back on the touch pad now.", 7_000),
     PHOTO_BUTTON("Photo button", "Press the photo button once now.", 12_000),
     REAR_BUTTON("Rear button", "Press the rear button once now.", 7_000),
-    MEDIA_KEYS("Media keys", "Tap the touch pad five times, about five seconds apart.", 30_000),
+    MEDIA_KEYS("Media keys", "Tap the touch pad five times, slowly, about one tap a second. The step ends when five taps have arrived.", 20_000),
     READS("Safe reads", "Reading 1017, 5712, 5770, 1007, 2600 and 4110 (read only).", 15_000),
     CUSTOM_2B("2B frames", "Counting the 2B frames and their command ids since the glasses connected (never answered).", 0),
     LANGUAGE("Prompt language round trip", "Reading the prompt language, setting it to the same or English, reading it back, and setting it back.", 12_000),
@@ -124,7 +124,7 @@ object FullTest {
      * session held the keys when the step started (null: unknown).
      */
     fun mediaKeyVerdict(caps: List<Capture>, taps: Int = 5, earlier: List<Capture> = emptyList(), holding: Boolean? = null,
-                        byStep: Map<FullStep, List<String>> = emptyMap(), held: String? = null): Result {
+                        byStep: Map<FullStep, List<String>> = emptyMap(), held: String? = null, provenPasses: Boolean = false): Result {
         val keys = caps.filter { it.source == "key" }
         val spp = caps.filter { it.source == "spp" }
         val codes = keys.groupingBy { it.code }.eachCount()
@@ -135,6 +135,11 @@ object FullTest {
             keys.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.PASS,
                 "taps arrive as media keys (AVRCP): ${keys.size} key events for $taps taps (" + codes.entries.joinToString { "${it.key} ×${it.value}" } + ")" +
                     (if (spp.isNotEmpty()) "; also ${spp.size} link pushes" else "") + tail)
+            // 4.2.5: the guided steps already proved the taps reach the app's session: that is what this step checks.
+            before.isNotEmpty() && provenPasses -> Result(FullStep.MEDIA_KEYS, Status.PASS,
+                "taps reach the app's media session: the guided steps caught ${before.size} media keys (" +
+                    before.groupingBy { it.code }.eachCount().entries.joinToString { "${it.key} ×${it.value}" } + "); none in this step itself" +
+                    (if (spp.isNotEmpty()) "; ${spp.size} link pushes" else "") + tail)
             before.isNotEmpty() -> Result(FullStep.MEDIA_KEYS, Status.FAIL,
                 "no media key reached the app's session in this step, but the guided steps caught ${before.size} (" +
                     before.groupingBy { it.code }.eachCount().entries.joinToString { "${it.key} ×${it.value}" } + "): taps do arrive as media keys; " +
@@ -144,6 +149,17 @@ object FullTest {
             else -> Result(FullStep.MEDIA_KEYS, Status.NONE, "no media key and no push: the taps go somewhere else (another app, or the glasses' own prompts)" + tail)
         }
     }
+
+    /**
+     * 4.2.5: what the media-key step asks. When the guided steps already got media keys it only asks for one more tap
+     * (and passes without it); otherwise five slow taps.
+     */
+    fun mediaKeysPrompt(proven: Boolean): String =
+        if (proven) "The guided steps already got your taps as media keys. Tap the touch pad once more to confirm, or just wait."
+        else FullStep.MEDIA_KEYS.prompt
+
+    /** 4.2.5: how many key presses end the media-key step early. */
+    fun mediaKeysWanted(proven: Boolean): Int = if (proven) 1 else 5
 
     /** 4.2.3: "Tap once: KEYCODE_MEDIA_PAUSE; Double tap: KEYCODE_MEDIA_NEXT; Long press: none", in step order. */
     fun keysByStep(byStep: Map<FullStep, List<String>>): String =

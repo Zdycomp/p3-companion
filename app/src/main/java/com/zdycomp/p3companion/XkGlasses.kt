@@ -1278,12 +1278,16 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             "5710" -> if (f.data.isNotEmpty()) onPreviewState(f.data[0].toInt() and 0xFF)
             "5760" -> {
                 val v = f.data.firstOrNull()?.toInt()
+                // 4.2.5: a state change with no 5750 from the app in the last 5 s is the glasses' voice button ([VoiceButton]).
+                val now = SystemClock.elapsedRealtime()
+                val verdict = voiceButton.on5760(v, now)
+                val since = voiceButton.sinceApp(now)
                 // 4.2.1: every 5760 state with its time, and how long after the app's mic stream started (seen at mic start on the E13C-5).
-                addLog(MemoState.line(v, System.currentTimeMillis(), if (micStreaming) SystemClock.elapsedRealtime() - micStartAt else null) +
-                    if (!micStreaming) " (not started by the app: a double press on the glasses?)" else "")
-                recordHw("5760 ${v ?: "-"}" + if (!micStreaming) " unsolicited" else "")
-                // 4.1: a 5760 = 1 the app didn't ask for is the photo button's double press (HARDWARE-MAP §2.9).
-                if (!micStreaming && v == 1) onButtonPush?.let { cb -> main.post { cb("5760", f.data.copyOf()) } }
+                addLog(MemoState.line(v, System.currentTimeMillis(), if (micStreaming) now - micStartAt else null) + ": " + verdict.note +
+                    (since?.let { String.format(java.util.Locale.US, " (the app's last 5750 %.1f s before)", it / 1000.0) } ?: "") +
+                    if (verdict == VoiceButton.Verdict.GESTURE) (if (onButtonPush == null) "; nothing set to run it now" else " → Glasses voice button") else "")
+                recordHw("5760 ${v ?: "-"} " + verdict.name.lowercase(java.util.Locale.US))
+                if (verdict == VoiceButton.Verdict.GESTURE) onButtonPush?.let { cb -> main.post { cb("5760", f.data.copyOf()) } }
             }
             // Video-preview state per the vendor SDK (0 off, 1 on). Recorded only; the live view decides by frames.
             "57A0" -> if (f.replyType == Xk.FMT_BIN && f.data.isNotEmpty()) {
@@ -1319,8 +1323,10 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     // ---- 4.1 hardware hooks (main thread) ----
     /** Every touch push with its node and payload, for the gesture classifier; when set, [onTouch] isn't called. */
     @Volatile var onTouchEvent: ((String, ByteArray) -> Unit)? = null
-    /** A button push the app didn't ask for (node 5760 = 1: the photo button's double press). */
+    /** A button push the app didn't ask for (4.2.5: node 5760, a voice-memo state change the app's 5750 didn't cause). */
     @Volatile var onButtonPush: ((String, ByteArray) -> Unit)? = null
+    /** 4.2.5: tells the glasses' voice button (5760) from the app's own mic commands, and from the same press's media key. */
+    val voiceButton = VoiceButton()
     /** The glasses pushed a battery change: level, charging, and whether it was charging before (null: unknown). */
     @Volatile var onBattery: ((Int, Boolean, Boolean?) -> Unit)? = null
     /** The glasses started streaming their mic by themselves (head-0x1F audio the app didn't ask for). */
@@ -2846,6 +2852,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         link?.parser?.onSkipRun = { run -> micBytes("unframed bytes", run) }
         startSniff("glasses mic stream")
         io.execute {
+            voiceButton.appCommand(SystemClock.elapsedRealtime())
             val r = runCatching { request("5750", Xk.ACTION_EXECUTE, byteArrayOf(1), 2_000) }.getOrNull()
             val code = r?.errCode
             val msg = when {
@@ -2997,7 +3004,10 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         micSink = null
         link?.parser?.onSkipRun = null
         if (!probing && preview == Preview.OFF) stopSniff()
-        if (sendStop && link != null) runCatching { request("5750", Xk.ACTION_EXECUTE, byteArrayOf(0), 2_000) }
+        if (sendStop && link != null) {
+            voiceButton.appCommand(SystemClock.elapsedRealtime())
+            runCatching { request("5750", Xk.ACTION_EXECUTE, byteArrayOf(0), 2_000) }
+        }
         addLog("Glasses mic stream stopped. " + micStreamReport())
     }
 

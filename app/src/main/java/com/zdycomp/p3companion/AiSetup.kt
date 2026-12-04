@@ -183,6 +183,17 @@ object AiSetup {
             else "Needs a Gemini key (AI setup). Until then the phone's Google voice reads answers",
             p.geminiVoiceOn, R.drawable.ic_volume_up, enabled = gem,
         ) { p.geminiVoiceOn = it; a.refresh() })
+        // 4.2.5: Gemini's voice was refused for billing: say so, and a button to try it again now.
+        val now = System.currentTimeMillis()
+        if (gem && p.geminiVoiceOn && TtsBilling.blocked(TtsBilling.blockedThisRun, p.geminiVoiceBillingUntil, now)) {
+            g.addView(padded(a, ui.row().apply {
+                addView(ui.banner(TtsBilling.setupLine(p.geminiVoiceBillingUntil, now), Tone.WARN, "Try Gemini voice again") {
+                    a.assistant.speech.retryGeminiVoice()
+                    a.refresh()
+                    previewVoice(a, p.geminiVoice)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }))
+        }
         if (gem && p.geminiVoiceOn) {
             g.addView(ui.listRow("Gemini voice", "${p.geminiVoice} · tap to choose from ${GeminiVoice.VOICES.size}", R.drawable.ic_volume_up,
                 ui.button("Preview", Btn.TEXT, R.drawable.ic_play, full = false) { previewVoice(a, p.geminiVoice) }) {

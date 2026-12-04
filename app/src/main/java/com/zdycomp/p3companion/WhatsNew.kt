@@ -2,15 +2,23 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.2.4"
+    const val VERSION = "4.2.5"
 
     val headlines = listOf(
-        "No more silent audio playing all the time: live view and voice get the Bluetooth link back",
-        "Without a Gemini key, a tap listens for a voice command and tells you out loud what it heard and which mic listened",
-        "Diagnostics › Quick check: one button, about a minute, checks live view, voice and taps",
+        "Full glasses test: each tap step waits for your tap (up to 10 s) and a tap that arrives a moment late still counts",
+        "The glasses' voice button (5760) now starts or stops a voice question, and never runs twice with the tap of the same press",
+        "Gemini busy? It's asked again once, then as WAV, all within 15 s (no more 51 s waits), and Gemini's voice without billing switches to the phone's voice for 12 h",
     )
 
     val details = listOf(
+        "4.2.5" to listOf(
+            "Your 4.2.4 test: the tap step said nothing and its pause key arrived 0.2 s into the double-tap step. Now each tap, hold, swipe and button step shows \"Now: Tap once. Waiting…\" with a countdown, waits until something arrives (up to 10 s), listens a moment more, and counts each key for the step that was on screen when the key went down. A key up to a second after a step closed still counts for it.",
+            "Each step's report line lists its keys with how long they were held, whether a 5760 push came, and the other pushes.",
+            "The Media keys step says what to do and ends as soon as the taps arrive. When the guided steps already got your taps as media keys it asks for one more tap and passes either way (4.2.4 failed it although the keys reached the app).",
+            "The glasses' voice button: a voice-memo signal (5760) that the app's own mic command didn't cause in the last 5 s is \"Glasses voice button\" (Settings › Glasses buttons › More inputs; default: start or stop a voice question). A play/pause from the same press within 1 s doesn't run as well. Every 5760 is logged with what it was.",
+            "Gemini writing down what you said: a busy answer (503 or 429) is asked again once after a second, then sent as WAV once, all within 15 s; then it says \"Gemini is busy, try again\". 4.2.4's WAV took 51 s because each request could wait up to a minute; now every request has a hard limit. The log shows each try and its time.",
+            "Gemini's voice refused because the Google account has no billing: replies use the phone's Google voice for the rest of the run and 12 hours, said once (\"Gemini's voice needs billing on your Google account; using the phone voice\"); AI setup shows it with \"Try Gemini voice again\". Gemini's answers and speech-to-text keep working.",
+        ),
         "4.2.4" to listOf(
             "4.2.3 kept a silent clip looping the whole time the app was open, so the glasses' tap would reach the app. That kept the phone's Bluetooth media audio streaming non-stop, next to live video, the glasses' mic, photos, call audio and speech. Now the app plays one short silent clip when it takes the buttons (and when you open it, or after another app played), keeps telling the glasses it's playing, and loops nothing.",
             "The app's own silent audio never plays during live view, a voice question, voice chat, call audio, the glasses' mic, speech, a photo coming over or a recording; a clip that's due waits until they finish (in live view it still plays once if another app's music took the buttons, or no tap would arrive).",

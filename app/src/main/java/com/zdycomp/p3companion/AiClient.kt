@@ -130,7 +130,7 @@ object AiClient {
             if (code !in 200..299) {
                 val body = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
                 if (code == 405 || code == 415 || code == 501) { speakGeminiUnary(apiKey, model, text, voice, languageTag, onAudio); return }
-                throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code)
+                throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code, AiWire.errorDetail(body, apiKey))
             }
             val type = conn.contentType?.lowercase() ?: ""
             if (!type.contains("event-stream")) {
@@ -166,7 +166,7 @@ object AiClient {
     private fun speakGeminiUnary(apiKey: String, model: String, text: String, voice: String, languageTag: String, onAudio: (GeminiVoice.Audio) -> Unit) {
         val req = GeminiVoice.ttsRequest(apiKey, model, text, voice, languageTag, stream = false)
         val (code, body) = post(req, AiProvider.GEMINI, apiKey)
-        if (code !in 200..299) throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code)
+        if (code !in 200..299) throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code, AiWire.errorDetail(body, apiKey))
         onAudio(GeminiVoice.parseUnary(body))
     }
 
@@ -201,9 +201,15 @@ object AiClient {
         return AiWire.parseGemini(body) to sites
     }
 
-    fun transcribe(apiKey: String, wav: ByteArray, languageName: String, model: String = AiWire.TRANSCRIBE_MODEL, mime: String = "audio/wav"): String? {
+    /**
+     * 4.2.5: [timeoutMs] (> 0) is a hard limit for the whole request: connecting, sending and the answer. Past it the
+     * connection is closed and an [AiException] with [GeminiStt.TIMEOUT_CODE] is thrown. 4.2.4 had only the 60 s read
+     * timeout (which restarts with every byte), so a busy Gemini could hold a WAV request for 51 s.
+     */
+    fun transcribe(apiKey: String, wav: ByteArray, languageName: String, model: String = AiWire.TRANSCRIBE_MODEL, mime: String = "audio/wav",
+                   timeoutMs: Long = 0): String? {
         val req = AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime)
-        val (code, body) = post(req, AiProvider.GEMINI, apiKey)
+        val (code, body) = post(req, AiProvider.GEMINI, apiKey, timeoutMs)
         if (code !in 200..299) throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code)
         return AiWire.parseTranscript(body)
     }
@@ -305,11 +311,13 @@ object AiClient {
         }
     }
 
-    private fun open(req: AiHttpRequest): HttpsURLConnection {
+    private fun open(req: AiHttpRequest, timeoutMs: Long = 0, made: ((HttpsURLConnection) -> Unit)? = null): HttpsURLConnection {
         val conn = URL(req.url).openConnection() as HttpsURLConnection
+        made?.invoke(conn)
         conn.requestMethod = "POST"
-        conn.connectTimeout = 20_000
-        conn.readTimeout = TIMEOUT_MS
+        val cap = if (timeoutMs > 0) timeoutMs.coerceAtMost(TIMEOUT_MS.toLong()).toInt().coerceAtLeast(1) else 0
+        conn.connectTimeout = if (cap > 0) minOf(cap, 5_000) else 20_000
+        conn.readTimeout = if (cap > 0) cap else TIMEOUT_MS
         conn.doOutput = true
         conn.useCaches = false
         req.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
@@ -338,22 +346,36 @@ object AiClient {
         }
     }
 
-    private fun post(req: AiHttpRequest, provider: AiProvider, apiKey: String): Pair<Int, String> {
+    private fun post(req: AiHttpRequest, provider: AiProvider, apiKey: String, timeoutMs: Long = 0): Pair<Int, String> {
         var conn: HttpsURLConnection? = null
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+        // 4.2.5: a hard limit for the whole request (the read timeout alone restarts with every byte).
+        var watchdog: java.util.concurrent.ScheduledFuture<*>? = null
         try {
-            conn = open(req)
+            conn = open(req, timeoutMs) { c ->
+                if (timeoutMs > 0) watchdog = watchdogs.schedule({ timedOut.set(true); runCatching { c.disconnect() } }, timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (timedOut.get()) throw tooSlow(provider, timeoutMs)
             return code to body
         } catch (e: AiException) {
             throw e
         } catch (e: IOException) {
+            if (timeoutMs > 0 && (timedOut.get() || e is SocketTimeoutException)) throw tooSlow(provider, timeoutMs)
             throw netError(e, provider, apiKey)
         } finally {
+            watchdog?.cancel(false)
             conn?.disconnect()
         }
     }
+
+    private fun tooSlow(provider: AiProvider, timeoutMs: Long) =
+        AiException("${provider.label} didn't answer within ${(timeoutMs + 999) / 1000} s.", GeminiStt.TIMEOUT_CODE)
+
+    /** 4.2.5: closes a request at its hard time limit. */
+    private val watchdogs = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "p3-ai-watchdog").apply { isDaemon = true } }
 
     private fun netError(e: IOException, provider: AiProvider, apiKey: String): AiException = when (e) {
         is UnknownHostException -> AiException("No internet connection. Check Wi-Fi or mobile data and try again.")

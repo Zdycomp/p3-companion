@@ -21,7 +21,7 @@ data class AiTurn(val fromUser: Boolean, val text: String)
 data class AiHttpRequest(val url: String, val headers: List<Pair<String, String>>, val body: String)
 
 /** Thrown with a message that can be shown to the user as is. */
-class AiException(message: String, val httpCode: Int = 0) : Exception(message)
+class AiException(message: String, val httpCode: Int = 0, val detail: String? = null) : Exception(message)
 
 /** A spoken or written language: name for people, BCP 47 tag for speech engines. */
 data class Language(val name: String, val tag: String)
@@ -486,6 +486,12 @@ object AiWire {
 
     fun parse(provider: AiProvider, body: String): String =
         when (provider) { AiProvider.GEMINI -> parseGemini(body); AiProvider.CLAUDE -> parseClaude(body) }
+
+    /** 4.2.5: the service's own error message and status ("RESOURCE_EXHAUSTED: …"), key masked, or null. */
+    fun errorDetail(body: String?, apiKey: String? = null): String? = runCatching {
+        val err = parseObject(body ?: "")["error"] as? Map<*, *>
+        listOfNotNull(err?.get("status") as? String, (err?.get("message") as? String)?.trim()).joinToString(": ").takeIf { it.isNotEmpty() }
+    }.getOrNull()?.let { redact(clip(it), apiKey) }
 
     /** Plain-English explanation of an HTTP error, never including the key. */
     fun errorMessage(provider: AiProvider, code: Int, body: String?, apiKey: String? = null): String {

@@ -385,6 +385,11 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getString("gemini_models_report", null)
         set(v) = sp.edit().putString("gemini_models_report", v).apply()
 
+    /** 4.2.5: Gemini's voice was refused for billing; the phone's voice speaks until this time (wall clock), 0 = not blocked. */
+    var geminiVoiceBillingUntil: Long
+        get() = sp.getLong("gemini_voice_billing_until", 0L)
+        set(v) = sp.edit().putLong("gemini_voice_billing_until", v).apply()
+
     /** Speak every reply with Gemini's voice when a Gemini key is set (the phone's voice only as the fallback). */
     var geminiVoiceOn: Boolean
         get() = sp.getBoolean("gemini_voice_on", true)

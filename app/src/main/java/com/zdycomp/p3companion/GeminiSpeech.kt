@@ -62,6 +62,8 @@ class GeminiTtsSession(
     @Volatile private var cancelled = false
     @Volatile private var failedPiece: String? = null
     @Volatile private var failReason: String? = null
+    /** 4.2.5: the error that stopped Gemini's voice (set before [onFail] runs), for the billing check. */
+    @Volatile var failure: Throwable? = null; private set
     private var ended = false
     private val startedAt = SystemClock.elapsedRealtime()
     private var track: AudioTrack? = null
@@ -114,6 +116,7 @@ class GeminiTtsSession(
             } catch (e: Exception) {
                 if (cancelled) return
                 failedPiece = piece
+                failure = e
                 failReason = e.message ?: e.javaClass.simpleName
                 put(Fail)
                 return

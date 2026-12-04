@@ -599,7 +599,13 @@ class MainActivity : Activity() {
         // 4.1: every touch, button and key as a gesture with its own action (Settings › Glasses buttons).
         classifier = null
         glasses.onTouchEvent = { node, data -> onGlassesTouch(node, data) }
-        glasses.onButtonPush = { node, _ -> if (node == "5760") onGesture(Gesture.PHOTO_DOUBLE_PRESS) }
+        // 4.2.5: a 5760 change the app's own 5750 didn't cause is the glasses' voice button (default: a voice turn).
+        glasses.onButtonPush = { node, _ ->
+            if (node == "5760") {
+                if (GestureMap.actionFor(prefs.gestureMap, Gesture.GLASSES_VOICE_BUTTON) == HwAction.NOTHING) glasses.voiceButton.unmark()
+                onGesture(Gesture.GLASSES_VOICE_BUTTON)
+            }
+        }
         glasses.onGlassesMic = { onGlassesStartedMic() }
         glasses.onBattery = { level, charging, was ->
             if (was != null && was != charging) snack(if (charging) "Glasses charging ($level%)." else "Glasses off the charger ($level%).")
@@ -721,6 +727,11 @@ class MainActivity : Activity() {
 
     /** 4.2.1: a media key turned into a gesture: play/pause that came with the rear button's C101 is dropped. */
     private fun onKeyGesture(g: Gesture) {
+        // 4.2.5: the glasses' voice button just ran for this press (5760): its media key isn't run as well.
+        if (!glasses.voiceButton.mediaKey(SystemClock.elapsedRealtime())) {
+            glasses.addLog("Gesture: ${g.label} dropped (the same press as the glasses' voice button, within 1 s)")
+            return
+        }
         val f = rear()
         f.key(g, SystemClock.elapsedRealtime()).forEach { onGesture(it) }
         if (f.waiting) { main.removeCallbacks(pollRear); main.postDelayed(pollRear, f.holdMs + 20) }

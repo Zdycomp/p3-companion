@@ -608,6 +608,7 @@ class Speech(context: Context, private val prefs: Prefs) {
     ) {
         session?.let { old -> session = null; old.finished = true; old.gem?.cancel() }
         val s = Session(++speakToken, onFirstAudio, onDone)
+        var gemRef: GeminiTtsSession? = null
         s.leadInMs = leadInMs
         s.tag = languageTag
         s.throughCall = throughCall
@@ -625,7 +626,16 @@ class Speech(context: Context, private val prefs: Prefs) {
                         geminiFailedAt = SystemClock.elapsedRealtime()
                         s.gem = null
                         if (s.started) s.leadInMs = 0
+                        // 4.2.5: refused for billing (or no voice quota): the phone's voice for this run and 12 h, said once.
+                        val e = gemRef?.failure as? AiException
+                        val billing = e != null && TtsBilling.isBilling(e.httpCode, e.message, e.detail)
+                        if (billing) {
+                            TtsBilling.blockedThisRun = true
+                            prefs.geminiVoiceBillingUntil = TtsBilling.until(System.currentTimeMillis())
+                            log?.invoke("Voice: Gemini's voice refused for billing (${e!!.httpCode}${e.detail?.let { ", $it" } ?: ""}); the phone's voice speaks for this run and 12 h")
+                        }
                         s.waiting.addAll(0, rest)
+                        if (billing && !TtsBilling.announced) { TtsBilling.announced = true; s.waiting.add(0, TtsBilling.LINE + ".") }
                         lastVoice = "phone voice (Gemini's voice failed: $why)"
                         startAndroid(s)
                     }
@@ -633,11 +643,20 @@ class Speech(context: Context, private val prefs: Prefs) {
                 log = { line -> log?.invoke("Voice: $line") },
             )
             s.gem = g
+            gemRef = g
             lastVoice = "Gemini $voice (${prefs.geminiTtsModel})"
             g.start()
             return
         }
         startAndroid(s)
+    }
+
+    /** 4.2.5: AI setup's "Try Gemini voice again": the billing block ends now. */
+    fun retryGeminiVoice() {
+        TtsBilling.blockedThisRun = false
+        TtsBilling.announced = false
+        prefs.geminiVoiceBillingUntil = 0L
+        geminiFailedAt = Long.MIN_VALUE / 2
     }
 
     /** 4.0: Settings' preview button: one sentence in [voice], with Gemini's voice only (says why if it can't). */
@@ -647,14 +666,25 @@ class Speech(context: Context, private val prefs: Prefs) {
         val s = Session(++speakToken, null, onDone)
         s.tag = languageTag
         session = s
+        var gemRef: GeminiTtsSession? = null
         val g = GeminiTtsSession(
             app, key, prefs.geminiTtsModel, voice, languageTag, false, rate, pitch, 0,
             onFirstAudio = {},
             onDone = { if (session === s) finish(s, null) },
-            onFail = { why, _ -> if (session === s) finish(s, "Gemini's voice didn't work: $why") },
+            onFail = { why, _ ->
+                // 4.2.5: still refused for billing: the phone's voice stays (12 h more).
+                val e = gemRef?.failure as? AiException
+                if (e != null && TtsBilling.isBilling(e.httpCode, e.message, e.detail)) {
+                    TtsBilling.blockedThisRun = true
+                    TtsBilling.announced = true
+                    prefs.geminiVoiceBillingUntil = TtsBilling.until(System.currentTimeMillis())
+                }
+                if (session === s) finish(s, "Gemini's voice didn't work: $why")
+            },
             log = { line -> log?.invoke("Voice preview: $line") },
         )
         s.gem = g
+        gemRef = g
         g.start()
         g.add(GeminiVoice.previewLine(voice))
         g.end()
@@ -665,6 +695,8 @@ class Speech(context: Context, private val prefs: Prefs) {
         if (!prefs.geminiVoiceOn) return null
         val key = prefs.aiKey(AiProvider.GEMINI) ?: return null
         if (SystemClock.elapsedRealtime() - geminiFailedAt < GEMINI_RETRY_MS) return null
+        // 4.2.5: refused for billing: not asked again every reply (AI setup › "Try Gemini voice again").
+        if (TtsBilling.blocked(TtsBilling.blockedThisRun, prefs.geminiVoiceBillingUntil, System.currentTimeMillis())) return null
         if (!Net.online(app)) return null
         return key
     }

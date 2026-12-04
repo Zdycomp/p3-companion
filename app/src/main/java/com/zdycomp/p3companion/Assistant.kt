@@ -510,43 +510,63 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val ogg = AudioUpload.useOgg(state, !packets.isNullOrEmpty())
         io.execute {
             var model = sttModel()
-            var sentAs = "WAV"
             var bytes = 0
-            var oggNote = ""
-            fun send(audio: ByteArray, mime: String): Result<String?> {
+            // 4.2.5: a busy answer (503, 429) is tried again once after 1 s, then as WAV once; all within 15 s ([GeminiStt]).
+            fun send(f: GeminiStt.Format, timeoutMs: Long): Result<String?> {
+                val audio = if (f == GeminiStt.Format.OGG) OggOpus.build(packets!!) else Wav.pcm16(clip, MicCapture.RATE)
+                val mime = if (f == GeminiStt.Format.OGG) OggOpus.MIME else "audio/wav"
                 bytes = audio.size
-                var res = runCatching { AiClient.transcribe(key, audio, lang, model, mime) }
-                res.exceptionOrNull()?.let { e -> if (AiClient.modelGone(e, prefs)) { model = sttModel(); res = runCatching { AiClient.transcribe(key, audio, lang, model, mime) } } }
+                val t = SystemClock.elapsedRealtime()
+                var res = runCatching { AiClient.transcribe(key, audio, lang, model, mime, timeoutMs) }
+                res.exceptionOrNull()?.let { e ->
+                    val left = timeoutMs - (SystemClock.elapsedRealtime() - t)
+                    if (left >= GeminiStt.MIN_TRY_MS && AiClient.modelGone(e, prefs)) { model = sttModel(); res = runCatching { AiClient.transcribe(key, audio, lang, model, mime, left) } }
+                }
                 return res
             }
-            var res: Result<String?>
+            val run = GeminiStt.run(ogg, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) }) { f, ms -> send(f, ms) }
+            // What the Ogg tries say about Ogg on this key (4.1's memory: refused, or heard nothing where WAV heard words).
             if (ogg) {
-                sentAs = "Ogg Opus"
-                res = send(OggOpus.build(packets!!), OggOpus.MIME)
-                val e = res.exceptionOrNull() as? AiException
-                val refused = e != null && AudioUpload.isFormatRefusal(e.httpCode, e.message)
-                val empty = res.isSuccess && res.getOrNull().isNullOrBlank()
-                if (refused || empty) {
-                    oggNote = if (refused) "; Gemini refused Ogg Opus (${e!!.httpCode}), sent again as WAV" else "; Gemini heard nothing in the Ogg Opus, sent again as WAV"
-                    val wav = send(Wav.pcm16(clip, MicCapture.RATE), "audio/wav")
-                    sentAs = "WAV"
-                    val wavText = !wav.getOrNull().isNullOrBlank()
-                    prefs.geminiOggState = AudioUpload.after(state, ok = false, refused = refused || (empty && wavText && state != AudioUpload.OGG_WORKS))
-                    res = wav
-                } else if (res.isSuccess) prefs.geminiOggState = AudioUpload.after(state, ok = true, refused = false)
-            } else res = send(Wav.pcm16(clip, MicCapture.RATE), "audio/wav")
+                val oggWords = run.had(GeminiStt.Format.OGG, GeminiStt.Outcome.WORDS)
+                val refused = run.had(GeminiStt.Format.OGG, GeminiStt.Outcome.REFUSED)
+                val empty = run.had(GeminiStt.Format.OGG, GeminiStt.Outcome.NOTHING)
+                if (oggWords) prefs.geminiOggState = AudioUpload.after(state, ok = true, refused = false)
+                else if (refused || empty) prefs.geminiOggState = AudioUpload.after(state, ok = false,
+                    refused = refused || (empty && run.text != null && state != AudioUpload.OGG_WORKS))
+            }
             val ms = SystemClock.elapsedRealtime() - t0
+            // 4.2.5: busy or out of time: the phone's recognizer's words if it caught any (none on this path), else say so.
+            val busyEnd = run.text == null && run.gaveUpBusy
+            val phone = if (busyEnd) GeminiStt.fallback(null) else null
             main.post {
                 if (my != turn) return@post
-                glasses.addLog("Voice: Gemini ($model) wrote down %.1f s of audio sent as %s (%d KB) in %d ms%s%s".format(
-                    Locale.US, clip.size / MicCapture.RATE.toDouble(), sentAs, (bytes + 1023) / 1024, ms, oggNote,
-                    res.exceptionOrNull()?.let { "; failed: ${it.message}" } ?: ""))
-                if (res.isFailure && res.exceptionOrNull() is AiException && res.exceptionOrNull()?.message?.startsWith("No internet") == true) {
+                glasses.addLog("Voice: Gemini ($model) wrote down %.1f s of audio sent as %s (%d KB) in %d ms: %s".format(
+                    Locale.US, clip.size / MicCapture.RATE.toDouble(), run.format?.label ?: "nothing", (bytes + 1023) / 1024, ms, run.log) +
+                    if (busyEnd) "; gave up after ${GeminiStt.TOTAL_MS / 1000} s at most (${if (phone != null) "the phone's recognizer's words used" else "said: ${GeminiStt.BUSY_LINE}"})" else "")
+                val err = run.error
+                if (run.text == null && err is AiException && err.message?.startsWith("No internet") == true) {
                     sttBackoffUntil = SystemClock.elapsedRealtime() + 60_000
                 }
-                geminiHeard(my, m, r, res.getOrNull()?.takeIf { it.isNotBlank() }, res.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName })
+                when {
+                    phone != null -> geminiHeard(my, m, r, phone, null)
+                    busyEnd -> geminiBusy(my, m)
+                    else -> geminiHeard(my, m, r, run.text, if (run.text == null) err?.let { it.message ?: it.javaClass.simpleName } else null)
+                }
             }
         }
+    }
+
+    /** 4.2.5: Gemini stayed busy (or slow) for the whole 15 s: said once, and the turn ends (voice chat listens again). */
+    private fun geminiBusy(my: Int, m: Mode) {
+        if (my != turn) return
+        partial = null
+        speech.markResult()
+        if (log(m) !== chat) add(log(m), Who.NOTE, GeminiStt.BUSY_LINE)
+        endTurn()
+        // A conversation being translated isn't talked over; the note is enough there.
+        if (m == Mode.CONVERSATION) return
+        // Spoken (and written in the chat) once; voice chat listens again after it.
+        say(GeminiStt.BUSY_LINE)
     }
 
     private fun geminiHeard(my: Int, m: Mode, r: MicRoute, text: String?, error: String?) {

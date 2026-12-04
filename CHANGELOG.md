@@ -1,5 +1,56 @@
 # Changelog
 
+## 4.2.5 (versionCode 23)
+
+After the 4.2.4 Full glasses test (Gemini key now set): tap once and long press NOTHING, the double-tap step got
+`KEYCODE_MEDIA_PAUSE` @213 ms (held 179 ms) then `MEDIA_NEXT` @5705 ms, the Media keys step FAILED although the guided
+steps caught 5 keys (and normal use right after got PAUSE and NEXT), four 5760 pushes (one 5760 00 not started by the
+app; 5760 01 also ~3.5 s after the app's 5750 01), Ogg Opus transcription 503 "busy" with the WAV fallback taking
+51,302 ms, and Gemini TTS refused for billing.
+
+**Found**
+- Confirmed: each guided step closed after a fixed 7-8 s window and kept only the keys inside it; the glasses send a
+  key's down 0.2-0.5 s after the press, so the tap's PAUSE landed in the double-tap step (213 ms after it opened).
+- Confirmed: the Media keys step FAILED whenever its own window got no key, even when the guided steps had proved the
+  keys reach the app's session.
+- Confirmed: 4.2.4 treated only an unsolicited 5760 = 1 while the app's mic stream was off as a gesture
+  (`PHOTO_DOUBLE_PRESS`); a 5760 00, or one while the stream ran, did nothing.
+- Confirmed (the 51 s): `AiClient` had one 60 s read timeout (restarted by every byte) and a 20 s connect timeout per
+  request and no overall limit, so a busy Gemini could hold the WAV request for 51 s; a 503/429 was never retried.
+- Confirmed: a Gemini TTS billing refusal only paused Gemini's voice for a minute, so every later reply asked again.
+
+**Full glasses test** (`GuidedSteps`, `FullTestScreen`)
+- Each guided gesture step shows and speaks its prompt, shows "Now: Tap once. Waiting… N s left", waits until
+  something arrives (up to 10 s; the photo button 12 s), then listens 1.5 s more (a held key up to 4 s after its down).
+- Every key and push of the pass is kept with its time; a key belongs to the step on screen when its DOWN arrived, or to
+  the step that closed at most 1 s before (`GuidedSteps.stepFor`); the step's result waits that second.
+- Per step: each keycode with its held ms (and how late, if after the close), "5760: seen/none", other pushes.
+- Media keys: says what to do and ends when the taps arrive; when the guided steps already got media keys it asks for
+  one more tap and passes either way (`mediaKeyVerdict(provenPasses = true)`), else five slow taps (20 s).
+
+**Glasses voice button** (`VoiceButton`, `Gesture.GLASSES_VOICE_BUTTON`)
+- A 5760 state change with no 5750 from the app in the last 5 s is the gesture "Glasses voice button" (Settings ›
+  Glasses buttons › More inputs; default `VOICE_TURN`). The app's 5750 on and off are timed in `XkGlasses`.
+- One press never runs twice: a media key within 1 s after the voice button is dropped, and a 5760 within 1 s after a
+  media key is the same press. Every 5760 is logged with its verdict and the time since the app's last 5750.
+
+**Gemini speech-to-text** (`GeminiStt`, `AiClient.transcribe(timeoutMs)`)
+- Busy (503, 429): the Ogg Opus is asked again once after 1 s, then sent as WAV once; refused or empty Ogg goes to WAV at
+  once as before; with no Ogg a busy WAV is asked again once. Every request gets what is left of 15 s as a hard limit
+  (a watchdog closes the connection; `408` = out of time). Then "Gemini is busy, try again" is said (no phone
+  recognizer result is captured on these routes to use instead). Each try and its time are logged.
+- The Full test's Gemini step uses the same 15 s limit and busy retry.
+
+**Gemini's voice and billing** (`TtsBilling`, `Speech`, `AiSetup`)
+- HTTP 400/402/403/429 with a billing, credit or quota message (the service's own status and message are now kept in
+  `AiException.detail`): the phone's Google voice for the rest of the run and 12 h (`Prefs.geminiVoiceBillingUntil`),
+  "Gemini's voice needs billing on your Google account; using the phone voice" said once; AI setup shows it with
+  "Try Gemini voice again". Gemini text and speech-to-text are unchanged.
+
+**Tests**: `Glasses425Test` (late-key attribution and waiting, per-step lines, the proven media-key step, 5760 voice
+button vs app-caused and the 1 s debounce, STT retry/time-limit policy with a fake clock, billing classification and the
+12 h cooldown, the kept error detail).
+
 ## 4.2.4 (versionCode 22)
 
 After 4.2.3 ("THE COMPANION APP IS AMAZING", then "still issues: voice, taps and live view", no details yet, no Gemini
