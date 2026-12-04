@@ -31,18 +31,11 @@ class SettingsBackupTest {
     private fun fullPrefs(): Prefs {
         val p = Prefs(FakeSharedPreferences(secrets))
         p.theme = Prefs.Theme.LIGHT
-        p.accent = Accent.OCEAN
-        p.accentHue = 123
         p.amoled = true
-        p.highContrast = true
-        p.textScale = 1.15f
-        p.reduceMotion = Prefs.Motion.ON
-        p.haptics = false
         p.albumName = "Trip"
         p.autoReconnect = false
         p.connectOnLaunch = true
         p.keepConnectedInBackground = false
-        p.photoNote = Prefs.PhotoNote.TEXT
         p.lowBatteryAt = 15
         p.selfTimer = 5
         p.gallerySort = Prefs.GallerySort.LARGEST
@@ -107,12 +100,13 @@ class SettingsBackupTest {
     @Test fun ignoresUnknownKeysWrongTypesAndSecrets() {
         val text = """{"format":"p3c-settings","version":1,"app":"9","prefs":{
             "haptics":"yes","self_timer":3,"unknown":1,"user_key":"0123456789abcdef0123456789abcdef",
-            "ai_key_GEMINI":"x","text_scale":1.15,"theme":"LIGHT","gallery_cols":2.5}}"""
+            "ai_key_GEMINI":"x","tts_rate":1.15,"theme":"LIGHT","gallery_cols":2.5}}"""
         val r = SettingsBackup.read(text)
-        assertEquals(setOf("self_timer", "text_scale", "theme"), r.values.keys)
+        // 4.3.0: text size was cut, so a float setting that remains is used here.
+        assertEquals(setOf("self_timer", "tts_rate", "theme"), r.values.keys)
         assertEquals(5, r.ignored)
         assertEquals(3, r.values["self_timer"])
-        assertEquals(1.15f, r.values["text_scale"])
+        assertEquals(1.15f, r.values["tts_rate"])
     }
 
     @Test fun albumNamesAreCleanedOnRestore() {

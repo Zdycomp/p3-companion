@@ -62,21 +62,4 @@ class VoiceLiveGateTest {
         assertEquals(0L, XkGlasses.tapDelayFor(XkGlasses.State.IDLE, false, 0))
     }
 
-    @Test fun probeNoLongerStartsTheGlassesMic() {
-        assertFalse(XkGlasses.PROBE_PATHS.any { it.startsWith("102A") || it.startsWith("102C") })
-        assertEquals("5720/3", XkGlasses.PROBE_PATHS.first())
-        assertEquals("5711/3 01", XkGlasses.pullName(XkGlasses.PULL_TRIES[1]))
-        assertEquals("5750/1", XkGlasses.pullName(XkGlasses.PULL_TRIES[3]))
-    }
-
-    @Test fun wifiNamesThatLookLikeTheGlasses() {
-        val t = WifiFinder.tokens("P3_D6BE", "E13C-5", "AA:BB:CC:DD:D6:BE")
-        assertTrue("d6be" in t)
-        assertTrue("e13c" in t)
-        assertTrue(WifiFinder.matches("P3_D6BE", t))
-        assertTrue(WifiFinder.matches("DIRECT-4F-E13C-5", t))
-        assertTrue(WifiFinder.matches("Shenju_cam", t))
-        assertFalse(WifiFinder.matches("HomeNetwork", t))
-        assertFalse(WifiFinder.matches("Starbucks WiFi", t))
-    }
 }

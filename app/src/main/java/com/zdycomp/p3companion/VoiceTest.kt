@@ -15,12 +15,11 @@ import java.util.Locale
  *
  * 3.7: the routes run one after the other with [ROUTE_GAP_MS] between them (one recognizer at a time,
  * [RecognizerGate]); call audio asks Google's network recognizer first, then the on-phone one. The data
- * link records one utterance with our own end-of-speech detector, then: the pipe self-test (the phone's
- * mic recorded by the app and piped into the recognizer: does piping work on this phone at all?), the
- * glasses' clip through the pipe if it does, and Gemini if it doesn't (or the pipe heard nothing). What
- * each glasses route heard is saved for "Play back what the glasses heard" ([VoiceClips]).
+ * link records one utterance with our own end-of-speech detector and Gemini writes it down (4.3.0: piping
+ * audio into the phone's recognizer was cut; it failed twice). What each glasses route heard is saved for
+ * "Play back what the glasses heard" ([VoiceClips]).
  */
-class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit, private val done: (String) -> Unit) {
+class VoiceTest(private val a: AppHost, private val line: (String) -> Unit, private val done: (String) -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val asst = a.assistant
     private val prefs = a.prefs
@@ -29,8 +28,6 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
     private val results = LinkedHashMap<MicRoute, Pair<Boolean, String>>()
     private val lang = Languages.byName(prefs.replyLanguage)
     private val tag = lang.tag
-    /** Whether the recognizer's own mic (the phone's) worked: the pipe self-test needs that to judge the pipe. */
-    private var phoneOk = false
 
     companion object {
         /** 3.7: the pause between one route's test and the next. */
@@ -43,11 +40,6 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
         line("Voice test")
         line("INFO  phone: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
         asst.speech.serviceReport().forEach { line("INFO  $it") }
-        line("INFO  piping the app's own audio into the speech service: " + when (prefs.pipeState) {
-            VoiceChoice.PipeState.OK -> "works (pipe self-test)"
-            VoiceChoice.PipeState.UNUSABLE -> "doesn't work on this phone (pipe self-test); Gemini transcribes the glasses' data link"
-            else -> "not tested yet"
-        })
         phone()
     }
 
@@ -68,10 +60,10 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
     private fun phone() {
         line("1. Phone mic")
         line("INFO  recording 3 s: say anything now")
-        MicCapture.record(a, null, 3_000, callAudio = false) { take ->
+        MicCapture.record(a.context, null, 3_000, callAudio = false) { take ->
             line(level(take))
             recognize(MicRoute.PHONE, null, networkFirst = false) { ok, what, _ ->
-                phoneOk = ok
+
                 results[MicRoute.PHONE] = ok to what
                 next { sco() }
             }
@@ -104,9 +96,9 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
             route.lastReport?.let { line("INFO  $it") }
             if (!up) { route.release(); main.postDelayed({ scoWith(methods, i + 1, "no SCO link signal") }, 400); return@acquire }
             line("INFO  recording 3 s: say anything now")
-            MicCapture.record(a, route.glassesInput(), 3_000, callAudio = true) { take ->
+            MicCapture.record(a.context, route.glassesInput(), 3_000, callAudio = true) { take ->
                 line(level(take))
-                VoiceClips.save(a, VoiceClips.SCO, take.samples)?.let { line("INFO  saved %.1f s of the call audio for Play back".format(Locale.US, VoiceClips.seconds(it))) }
+                VoiceClips.save(a.context, VoiceClips.SCO, take.samples)?.let { line("INFO  saved %.1f s of the call audio for Play back".format(Locale.US, VoiceClips.seconds(it))) }
                 if (take.db < Level.SILENT_DB) {
                     route.release()
                     main.postDelayed({ scoWith(methods, i + 1, "silent (RMS %.0f dBFS) with ${methodName(m)}".format(Locale.US, take.db)) }, 600)
@@ -129,8 +121,6 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
     private fun spp() {
         line("3. Glasses mic over the data link (5750, Opus)")
         if (g.state != XkGlasses.State.READY) { line("SKIP  the glasses aren't connected (or are busy)"); finish(); return }
-        val mode = VoiceChoice.sppMode(prefs.pipeState, Build.VERSION.SDK_INT, prefs.aiKey(AiProvider.GEMINI) != null)
-        if (mode == VoiceChoice.SppMode.NONE && Build.VERSION.SDK_INT < 33) line("INFO  piping audio into the speech service needs Android 13; without a Gemini key the words can't be read")
         line("INFO  starting the glasses' mic stream (it can take about 4 s)")
         val s = GlassesMicStream(g)
         s.start { err ->
@@ -153,7 +143,7 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
                         else -> "stopped"
                     } + " (${SystemClock.elapsedRealtime() - t0} ms)")
                 line("INFO  ${s.report()}")
-                VoiceClips.save(a, VoiceClips.SPP, s.ring.snapshot())?.let {
+                VoiceClips.save(a.context, VoiceClips.SPP, s.ring.snapshot())?.let {
                     line("INFO  saved the last %.1f s of the data-link audio for Play back".format(Locale.US, VoiceClips.seconds(it)))
                 }
                 s.stop()
@@ -162,65 +152,16 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
                     finish()
                     return@captureClip
                 }
-                main.postDelayed({ pipeSelfTest { pipeGlasses(clip) } }, 500)
+                main.postDelayed({ gemini(clip) }, 500)
             }
-        }
-    }
-
-    /**
-     * 3.7: the pipe self-test. 3 s of the phone's mic recorded by the app, piped into the recognizer in
-     * real time. "No match" while the recognizer's own phone mic worked means the pipe is unusable here.
-     */
-    private fun pipeSelfTest(then: () -> Unit) {
-        when {
-            Build.VERSION.SDK_INT < 33 -> { line("SKIP  pipe self-test: piping needs Android 13"); then(); return }
-            !phoneOk -> { line("SKIP  pipe self-test: the phone mic didn't work, so a failed pipe would prove nothing"); then(); return }
-        }
-        // Test voice always tests the pipe afresh: 3.5/3.6 marked services "no pipe" with the old bursty pipe.
-        if (prefs.recognizerNoPipe.isNotEmpty()) {
-            line("INFO  pipe self-test: forgetting the old \"doesn't take the app's own audio\" marks (${prefs.recognizerNoPipe.joinToString(", ")})")
-            prefs.recognizerNoPipe = emptySet()
-        }
-        line("Pipe self-test: say hello glasses to the PHONE now (3 s)")
-        MicCapture.record(a, null, 3_000, callAudio = false) { take ->
-            line(level(take))
-            val v = Vad()
-            take.samples.toList().chunked(320).forEach { v.feed(it.toShortArray()) }
-            val spoke = take.db >= Level.SILENT_DB && v.heardSpeech
-            if (!spoke) { line("WARN  pipe self-test: no speech in the recording, so it proves nothing"); then(); return@record }
-            val samples = take.samples
-            recognize(MicRoute.PHONE, { PcmPipe.ofClip(samples) { asst.speech.finishListening() } }, networkFirst = true, label = "pipe self-test (phone mic piped)") { ok, _, code ->
-                val verdict = VoiceChoice.pipeVerdict(ok, code, phoneOk, spoke)
-                if (verdict != VoiceChoice.PipeState.UNKNOWN) prefs.pipeState = verdict
-                line(when (verdict) {
-                    VoiceChoice.PipeState.OK -> "PASS  pipe self-test: piped audio is understood on this phone"
-                    VoiceChoice.PipeState.UNUSABLE -> "FAIL  pipe self-test: the speech service hears the phone mic itself but not the same sound piped in; " +
-                        "the pipe is marked unusable and no longer used"
-                    else -> "WARN  pipe self-test: inconclusive (${Speech.errorName(code)})"
-                })
-                main.postDelayed(then, 600)
-            }
-        }
-    }
-
-    /** The glasses' clip through the pipe when piping works (or isn't known not to), then Gemini if needed. */
-    private fun pipeGlasses(clip: ShortArray) {
-        if (Build.VERSION.SDK_INT < 33 || prefs.pipeState == VoiceChoice.PipeState.UNUSABLE) { gemini(clip, null); return }
-        line("INFO  feeding the glasses' clip to the speech service through the pipe, in real time")
-        recognize(MicRoute.GLASSES_SPP, { PcmPipe.ofClip(clip) { asst.speech.finishListening() } }, networkFirst = true) { ok, what, _ ->
-            if (ok) {
-                results[MicRoute.GLASSES_SPP] = true to "$what, piped"
-                finish()
-            } else main.postDelayed({ gemini(clip, what) }, 600)
         }
     }
 
     /** 3.7: the captured glasses clip transcribed by Gemini (Claude doesn't take audio). */
-    private fun gemini(clip: ShortArray, pipeWhy: String?) {
+    private fun gemini(clip: ShortArray) {
         val key = prefs.aiKey(AiProvider.GEMINI)
         if (key == null) {
-            val why = "the data-link mic needs a Gemini key to turn its audio into words (Claude doesn't take audio)" +
-                (pipeWhy?.let { "; the pipe gave $it" } ?: "")
+            val why = "the data-link mic needs a Gemini key to turn its audio into words (Claude doesn't take audio)"
             line("FAIL  ${MicRoute.GLASSES_SPP.label}: $why")
             results[MicRoute.GLASSES_SPP] = false to why
             finish()
@@ -238,7 +179,7 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
                         results[MicRoute.GLASSES_SPP] = true to "heard \"$text\", Gemini"
                     } else {
                         line("FAIL  ${MicRoute.GLASSES_SPP.label}: Gemini heard no speech in the clip ($ms ms); play it back to hear what the glasses sent")
-                        results[MicRoute.GLASSES_SPP] = false to "Gemini heard no speech" + (pipeWhy?.let { "; the pipe gave $it" } ?: "")
+                        results[MicRoute.GLASSES_SPP] = false to "Gemini heard no speech"
                     }
                 }.onFailure { e ->
                     line("FAIL  ${MicRoute.GLASSES_SPP.label}: Gemini: ${e.message ?: e.javaClass.simpleName}")
@@ -286,7 +227,7 @@ class VoiceTest(private val a: MainActivity, private val line: (String) -> Unit,
         val summary = VoiceChoice.summary(results)
         prefs.voiceTestSummary = summary
         g.addLog("Voice test: $summary")
-        val clips = VoiceClips.saved(a)
+        val clips = VoiceClips.saved(a.context)
         if (clips.isNotEmpty()) line("INFO  Play back what the glasses heard: " + clips.joinToString(", ") { "%s %.1f s".format(Locale.US, VoiceClips.label(it), VoiceClips.seconds(it)) })
         line(if (results.values.any { it.first }) "PASS  $summary" else "FAIL  $summary")
         line("Done.")

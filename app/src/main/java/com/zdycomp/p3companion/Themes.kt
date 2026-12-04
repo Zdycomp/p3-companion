@@ -5,7 +5,10 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 
-/** Turns the Appearance settings into a [Scheme] (wallpaper colors on Android 12+, or an accent preset). */
+/**
+ * Turns the Appearance settings into a [Scheme]: wallpaper colors on Android 12+ when "Colors from your wallpaper" is
+ * on, else the app's default seed ([Tonal], Violet). 4.3.0: text size, contrast, motion and haptics follow the system.
+ */
 object Themes {
 
     fun isDark(context: Context, theme: Prefs.Theme): Boolean = when (theme) {
@@ -18,28 +21,25 @@ object Themes {
     /** Wallpaper colors exist from Android 12. */
     val dynamicAvailable: Boolean get() = Build.VERSION.SDK_INT >= 31
 
-    /** The accent actually in use (Wallpaper falls back to Violet on Android 11). */
+    /** The accent actually in use: the wallpaper's when on and available, else Violet. */
     fun effectiveAccent(prefs: Prefs): Accent =
-        if (prefs.accent == Accent.DYNAMIC && !dynamicAvailable) Accent.VIOLET else prefs.accent
+        if (prefs.dynamicColor && dynamicAvailable) Accent.DYNAMIC else Accent.VIOLET
 
     fun scheme(context: Context, prefs: Prefs): Scheme {
         val dark = isDark(context, prefs.theme)
         val accent = effectiveAccent(prefs)
         val src = if (accent == Accent.DYNAMIC) dynamicSource(context) ?: Accent.source(Accent.VIOLET, 0)
-        else Accent.source(accent, prefs.accentHue)
-        return Scheme.build(src, dark, amoled = prefs.amoled && dark, highContrast = prefs.highContrast)
+        else Accent.source(accent, 0)
+        return Scheme.build(src, dark, amoled = prefs.amoled && dark, highContrast = false)
     }
 
     fun palette(context: Context, prefs: Prefs): Palette = Palette.from(scheme(context, prefs))
 
-    fun reduceMotion(prefs: Prefs): Boolean = when (prefs.reduceMotion) {
-        Prefs.Motion.ON -> true
-        Prefs.Motion.OFF -> false
-        Prefs.Motion.SYSTEM -> !ValueAnimator.areAnimatorsEnabled()
-    }
+    /** The system's "remove animations" (animator duration scale 0). */
+    fun reduceMotion(): Boolean = !ValueAnimator.areAnimatorsEnabled()
 
     fun ui(context: Context, prefs: Prefs): Ui =
-        Ui(context, palette(context, prefs), prefs.textScale, reduceMotion(prefs), prefs.haptics)
+        Ui(context, palette(context, prefs), 1f, reduceMotion(), true)
 
     /** The five wallpaper palettes from android.R.color.system_* (API 31+). */
     private fun dynamicSource(context: Context): SchemeSource? {

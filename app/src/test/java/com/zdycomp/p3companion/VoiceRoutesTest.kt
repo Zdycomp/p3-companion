@@ -61,8 +61,6 @@ class VoiceRoutesTest {
         val p = Prefs(FakeSharedPreferences())
         p.micRouteScores = m
         assertEquals(m, p.micRouteScores)
-        p.recognizerNoPipe = setOf("a/b", "on-device")
-        assertEquals(setOf("a/b", "on-device"), p.recognizerNoPipe)
     }
 
     @Test fun testSummaryNamesWhatWorks() {

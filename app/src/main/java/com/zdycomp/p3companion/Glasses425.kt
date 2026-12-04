@@ -244,7 +244,6 @@ object GeminiStt {
  * Gemini voice again". Gemini's text and speech-to-text keep working (they don't need billing).
  */
 object TtsBilling {
-    const val COOLDOWN_MS = 12 * 60 * 60 * 1000L
     const val LINE = "Gemini's voice needs billing on your Google account; using the phone voice"
 
     private val WORDS = listOf("billing", "credit", "quota", "resource_exhausted", "resource exhausted", "payment", "prepay", "paid tier", "free tier")
@@ -258,19 +257,24 @@ object TtsBilling {
         return WORDS.any { it in t }
     }
 
-    /** Gemini's voice is off now: billing failed in this run, or less than [COOLDOWN_MS] ago ([untilMs] wall clock). */
-    fun blocked(thisRun: Boolean, untilMs: Long, nowMs: Long): Boolean = thisRun || nowMs < untilMs
+    /**
+     * 4.3.0: a short fingerprint of the key that was refused (the first 12 hex digits of its SHA-256), kept instead of
+     * the key itself, so the block lasts until the key changes.
+     */
+    fun keyTag(key: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(6).joinToString("") { "%02x".format(it) }
 
-    fun until(nowMs: Long): Long = nowMs + COOLDOWN_MS
+    /**
+     * 4.3.0: Gemini's voice is off now: refused for billing in this run, or refused for this very key before
+     * ([refusedTag] from Prefs). It stays off until the key changes or the owner presses "Try Gemini's voice again".
+     */
+    fun blocked(thisRun: Boolean, refusedTag: String?, key: String?): Boolean =
+        thisRun || (key != null && refusedTag != null && refusedTag == keyTag(key))
 
-    /** "Gemini's voice is off until 21:40 (billing)" for AI setup. */
-    fun setupLine(untilMs: Long, nowMs: Long): String {
-        val h = ((untilMs - nowMs).coerceAtLeast(0) + 59 * 60_000) / (60 * 60_000)
-        return "Gemini's voice needs billing on your Google account, so replies use the phone's Google voice" +
-            if (untilMs > nowMs) " (tries again in about $h h)." else " until the app restarts."
-    }
+    /** For Advanced › Voice. */
+    const val SETUP_LINE = "Gemini's voice needs billing on your Google account, so replies use the phone's Google voice until the key changes."
 
-    /** In-memory state for this run (the 12 h is kept in Prefs). */
+    /** In-memory state for this run (the refused key's tag is kept in Prefs). */
     @Volatile var blockedThisRun = false
     @Volatile var announced = false
 }

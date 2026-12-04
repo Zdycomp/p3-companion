@@ -2,7 +2,8 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    # next/** branches (such as next/compose) also build and run the unit tests; only main publishes.
+    branches: [main, "next/**"]
   workflow_dispatch:
 
 permissions:
@@ -49,6 +50,7 @@ jobs:
 
       # A fixed download page: Releases > "Latest build" > P3-Companion.apk
       - name: Publish to the "latest" release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

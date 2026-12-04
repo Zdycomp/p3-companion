@@ -7,61 +7,43 @@ import android.content.SharedPreferences
  * Every setting the app has, in one place, saved the moment it changes. Tests build it over an
  * in-memory [SharedPreferences] through the internal constructor.
  */
+/**
+ * 4.3.0: Settings › Advanced › Experiments. Each is off until turned on and says "not proven on your glasses yet"
+ * until the Device check passes it. [key] is the SharedPreferences key (older features keep theirs).
+ */
+enum class Experiment(val key: String, val label: String, val detail: String) {
+    MEMORY("exp_memory", "Remember things", "\"Remember my room is 412\", then ask later. Kept on this phone."),
+    PLACES("exp_places", "Parking and where am I", "\"I parked here\", \"where did I park\", \"where am I\". Uses the phone's location."),
+    INSPECTION_LOG("exp_log", "Inspection log", "\"Log this\": a photo, the place and a note, shared as a list."),
+    SAVE_CLIP("clip_ring", "Save the last 30 seconds", "Live view keeps its last 30 seconds; say \"save that\"."),
+    RECORD_LIVE("exp_record_live", "Record live view", "A record button in live view (video with the phone's mic)."),
+    SHARPEN_LIVE("live_sharpen_live", "Sharpen live view", "Sharpens each live picture (costs frame rate)."),
+    KEEP_LIVE_PICTURES("live_burst", "Keep the last 16 live pictures", "For a sharp snapshot from live view."),
+    BURST_PHOTO("exp_burst", "Burst photo", "Several photos stacked into one sharper picture (about 6 s each)."),
+    BLUR_FACES("blur_faces", "Blur faces before sending", "Faces are blurred before a photo goes to the AI, unless you ask about a person."),
+    FIND_TONE("exp_find_tone", "Find my glasses tone", "\"Find my glasses\" plays a loud tone through them."),
+    VOICE_MEMO("exp_memo", "Voice memo", "\"Start a memo\" records your voice until you stop it."),
+    FLASHLIGHT("exp_torch", "Flashlight by voice", "\"Flashlight on\" turns on the phone's light."),
+}
+
 class Prefs internal constructor(private val sp: SharedPreferences) {
 
     constructor(context: Context) :
         this(context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE))
 
     enum class Theme { SYSTEM, DARK, LIGHT }
-    enum class Naming { ORIGINAL, DATE }
-    enum class Motion { SYSTEM, ON, OFF }
-    enum class PhotoNote { OFF, TEXT, PICTURE }
+    /** 4.3.0: Settings › Voice and assistant › Microphone. */
+    enum class MicChoice(val label: String) { AUTO("Automatic"), PHONE("Phone"), GLASSES("Glasses") }
     enum class GallerySort { NEWEST, OLDEST, LARGEST, NAME }
 
+    /** 4.3.0: follows the system by default (it was Dark). */
     var theme: Theme
-        get() = enumOr(sp.getString("theme", null), Theme.DARK)
+        get() = enumOr(sp.getString("theme", null), Theme.SYSTEM)
         set(v) = sp.edit().putString("theme", v.name).apply()
-
-    /** Saved Storage Access Framework tree for the glasses' drive. */
-    var driveUri: String?
-        get() = sp.getString("drive_uri", null)
-        set(v) = sp.edit().putString("drive_uri", v).apply()
-
-    var driveLabel: String?
-        get() = sp.getString("drive_label", null)
-        set(v) = sp.edit().putString("drive_label", v).apply()
-
-    var autoImport: Boolean
-        get() = sp.getBoolean("auto_import", true)
-        set(v) = sp.edit().putBoolean("auto_import", v).apply()
-
-    var deleteAfterImport: Boolean
-        get() = sp.getBoolean("delete_after", false)
-        set(v) = sp.edit().putBoolean("delete_after", v).apply()
-
-    var importPhotos: Boolean
-        get() = sp.getBoolean("imp_photos", true)
-        set(v) = sp.edit().putBoolean("imp_photos", v).apply()
-
-    var importVideos: Boolean
-        get() = sp.getBoolean("imp_videos", true)
-        set(v) = sp.edit().putBoolean("imp_videos", v).apply()
-
-    var importAudio: Boolean
-        get() = sp.getBoolean("imp_audio", true)
-        set(v) = sp.edit().putBoolean("imp_audio", v).apply()
-
-    var naming: Naming
-        get() = enumOr(sp.getString("naming", null), Naming.DATE)
-        set(v) = sp.edit().putString("naming", v.name).apply()
 
     var albumName: String
         get() = sp.getString("album", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_ALBUM
         set(v) = sp.edit().putString("album", cleanAlbum(v)).apply()
-
-    var keepScreenOn: Boolean
-        get() = sp.getBoolean("keep_screen_on", true)
-        set(v) = sp.edit().putBoolean("keep_screen_on", v).apply()
 
     var glassesAddress: String?
         get() = sp.getString("ble_addr", null)
@@ -92,10 +74,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getBoolean("show_log", false)
         set(v) = sp.edit().putBoolean("show_log", v).apply()
 
-    var startTab: Int
-        get() = sp.getInt("start_tab", 0)
-        set(v) = sp.edit().putInt("start_tab", v).apply()
-
     /** The RFCOMM method that last worked, tried first next time. */
     var linkMethod: String?
         get() = sp.getString("link_method", null)
@@ -110,40 +88,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     var previewAction: Int
         get() = sp.getInt("preview_action", Xk.ACTION_EXECUTE)
         set(v) = sp.edit().putInt("preview_action", v).apply()
-
-    /** Live view command the probe found working ("5720/3", "5710/2"…), "none", or null if never tested. */
-    var livePath: String?
-        get() = sp.getString("live_path", null)
-        set(v) = sp.edit().putString("live_path", v).apply()
-
-    /** The live view probe's plain-English result, and when it ran (ms since 1970, 0 = never). */
-    var liveProbeSummary: String?
-        get() = sp.getString("live_probe_summary", null)
-        set(v) = sp.edit().putString("live_probe_summary", v).apply()
-
-    var liveProbeAt: Long
-        get() = sp.getLong("live_probe_at", 0L)
-        set(v) = sp.edit().putLong("live_probe_at", v).apply()
-
-    /** 3.3: a request after the open that made the glasses send frames ("5711/3 01"…), or null. */
-    var livePull: String?
-        get() = sp.getString("live_probe_pull", null)
-        set(v) = sp.edit().putString("live_probe_pull", v).apply()
-
-    /** Which version of the live view test produced [livePath] (0 = 3.1, whose "none" is tested again). */
-    var liveProbeVersion: Int
-        get() = sp.getInt("live_probe_version", 0)
-        set(v) = sp.edit().putInt("live_probe_version", v).apply()
-
-    /** 3.4: the live video ack strategy that worked best ([LiveAck.Strategy] name), or null to test from the start. */
-    var liveAck: String?
-        get() = sp.getString("live_ack", null)
-        set(v) = sp.edit().putString("live_ack", v).apply()
-
-    /** 3.4: what each ack strategy gave when it was picked ("media ack per fragment 1.2 fps, …"). */
-    var liveAckReport: String?
-        get() = sp.getString("live_ack_report", null)
-        set(v) = sp.edit().putString("live_ack_report", v).apply()
 
     // ---------- Live view picture (3.6) ----------
 
@@ -172,68 +116,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getBoolean("live_record_audio", false)
         set(v) = sp.edit().putBoolean("live_record_audio", v).apply()
 
-    /** Quality: High (the open data the probe found, [liveQualityData]) instead of Standard. */
-    var liveQualityHigh: Boolean
-        get() = sp.getBoolean("live_hq", false) && liveQualityData != null
-        set(v) = sp.edit().putBoolean("live_hq", v).apply()
-
-    /** Open data that gave a bigger picture in "Try higher quality" ("01 02"…), or null when none did. */
-    var liveQualityData: ByteArray?
-        get() = VideoQuality.parseHex(sp.getString("live_quality_data", null))
-        set(v) = sp.edit().putString("live_quality_data", v?.let { VideoQuality.hex(it) }).apply()
-
-    /** The picture size [liveQualityData] gave ("640x480"). */
-    var liveQualitySize: Pair<Int, Int>?
-        get() = VideoQuality.parseSize(sp.getString("live_quality_size", null))
-        set(v) = sp.edit().putString("live_quality_size", VideoQuality.formatSize(v)).apply()
-
-    /**
-     * 4.1.1: the detail (bitrate) setting the live view last opened with and got pictures from
-     * ([VideoQuality.LADDER]), tried first next time; null until one worked (4.1.2: the ladder starts at `[01]`,
-     * or at `[01 03]` with [liveDetailFirst]).
-     */
-    var liveDetailData: ByteArray?
-        get() = VideoQuality.parseHex(sp.getString("live_quality_open", null))
-        set(v) = sp.edit().putString("live_quality_open", v?.let { VideoQuality.hex(it) }).apply()
-
-    /**
-     * 4.1.2: Settings › Live view: Detail (`[01 03]` first, about 16 fps) when true; Smooth (`[01]` first, 30 fps,
-     * the default) when false. Only the person's own choice sets it to true.
-     */
-    var liveDetailFirst: Boolean
-        get() = sp.getBoolean("live_detail_first", false)
-        set(v) = sp.edit().putBoolean("live_detail_first", v).apply()
-
-    /** 4.1.2: picks Smooth or Detail and starts the ladder afresh from that choice's top at the next open. */
-    fun chooseLiveDetail(detail: Boolean) {
-        if (detail == liveDetailFirst) return
-        liveDetailFirst = detail
-        liveDetailData = null
-    }
-
-    /**
-     * 4.1.2, once: a remembered `[01 0x]` from 4.1.1 becomes `[01]` unless Detail was chosen ([VideoQuality.migrateRemembered]).
-     * Returns true when it changed the remembered setting.
-     */
-    fun migrateLiveDetail(): Boolean {
-        if (sp.getBoolean("live_detail_412", false)) return false
-        val before = liveDetailData
-        val after = VideoQuality.migrateRemembered(before, liveDetailFirst)
-        val changed = !(before?.contentEquals(after) ?: (after == null))
-        if (changed) liveDetailData = after
-        sp.edit().putBoolean("live_detail_412", true).apply()
-        return changed
-    }
-
-    /** The last "Try higher quality" result in one sentence, and when it ran. */
-    var liveQualityReport: String?
-        get() = sp.getString("live_quality_report", null)
-        set(v) = sp.edit().putString("live_quality_report", v).apply()
-
-    var liveQualityAt: Long
-        get() = sp.getLong("live_quality_at", 0L)
-        set(v) = sp.edit().putLong("live_quality_at", v).apply()
-
     /** Snapshot view: keep every snapshot in the gallery (off deletes each one after it's shown). */
     var keepSnapshots: Boolean
         get() = sp.getBoolean("keep_snapshots", false)
@@ -249,11 +131,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = VoiceChoice.parseSet(sp.getString("recognizer_no_match", null))
         set(v) = sp.edit().putString("recognizer_no_match", VoiceChoice.formatSet(v)).apply()
 
-    /** 3.5: services that don't take the app's own audio (EXTRA_AUDIO_SOURCE), joined with "|". */
-    var recognizerNoPipe: Set<String>
-        get() = VoiceChoice.parseSet(sp.getString("recognizer_no_pipe", null))
-        set(v) = sp.edit().putString("recognizer_no_pipe", VoiceChoice.formatSet(v)).apply()
-
     /** 3.5: how each mic route did ("GLASSES_SPP:1,GLASSES_SCO:-2,PHONE:1"), from Test voice and real questions. */
     var micRouteScores: Map<MicRoute, Int>
         get() = VoiceChoice.parseScores(sp.getString("recognizer_routes", null))
@@ -263,12 +140,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     var scoMethod: String?
         get() = sp.getString("recognizer_sco_method", null)
         set(v) = sp.edit().putString("recognizer_sco_method", v).apply()
-
-    /** 3.7: the pipe self-test's verdict: may the app's own audio be piped into the speech service on this phone? */
-    var pipeState: VoiceChoice.PipeState
-        get() = runCatching { VoiceChoice.PipeState.valueOf(sp.getString("recognizer_pipe_state", null) ?: "UNKNOWN") }
-            .getOrDefault(VoiceChoice.PipeState.UNKNOWN)
-        set(v) = sp.edit().putString("recognizer_pipe_state", v.name).apply()
 
     /** 3.5: Test voice's one-line result. */
     var voiceTestSummary: String?
@@ -295,34 +166,10 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     fun wasAsked(permission: String): Boolean = sp.getBoolean("asked_$permission", false)
     fun markAsked(permission: String) = sp.edit().putBoolean("asked_$permission", true).apply()
 
-    var lastImportSummary: String?
-        get() = sp.getString("last_import", null)
-        set(v) = sp.edit().putString("last_import", v).apply()
-
     /** 3.8: pixel and file size of the last [PhotoStats.KEEP] photos that came over Bluetooth. */
     var bluetoothPhotoSizes: List<PhotoStats.Size>
         get() = PhotoStats.decode(sp.getString("photo_size_bt", null))
         set(v) = sp.edit().putString("photo_size_bt", PhotoStats.encode(v)).apply()
-
-    /** 3.8: the same for photos copied over the cable (Import tab). */
-    var cablePhotoSizes: List<PhotoStats.Size>
-        get() = PhotoStats.decode(sp.getString("photo_size_cable", null))
-        set(v) = sp.edit().putString("photo_size_cable", PhotoStats.encode(v)).apply()
-
-    /** 3.8 "Find full-size photos": the request being sent right now ("7310/2 01"), cleared after its answer. */
-    var fullResCurrent: String?
-        get() = sp.getString("fullres_current", null)
-        set(v) { sp.edit().putString("fullres_current", v).commit() }
-
-    /** Requests that were in flight when the link dropped in an earlier run, skipped from then on ("|"-joined). */
-    var fullResDropped: Set<String>
-        get() = sp.getString("fullres_dropped", null)?.split('|')?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
-        set(v) = sp.edit().putString("fullres_dropped", v.joinToString("|")).apply()
-
-    /** The last "Find full-size photos" summary line. */
-    var fullResReport: String?
-        get() = sp.getString("fullres_report", null)
-        set(v) = sp.edit().putString("fullres_report", v).apply()
 
     // ---------- Assistant ----------
 
@@ -385,14 +232,17 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getString("gemini_models_report", null)
         set(v) = sp.edit().putString("gemini_models_report", v).apply()
 
-    /** 4.2.5: Gemini's voice was refused for billing; the phone's voice speaks until this time (wall clock), 0 = not blocked. */
-    var geminiVoiceBillingUntil: Long
-        get() = sp.getLong("gemini_voice_billing_until", 0L)
-        set(v) = sp.edit().putLong("gemini_voice_billing_until", v).apply()
+    /** 4.3.0: the tag ([TtsBilling.keyTag]) of the Gemini key whose voice was refused for billing; null = not blocked. */
+    var geminiVoiceRefusedKey: String?
+        get() = sp.getString("gemini_voice_refused_key", null)
+        set(v) = sp.edit().putString("gemini_voice_refused_key", v).apply()
 
-    /** Speak every reply with Gemini's voice when a Gemini key is set (the phone's voice only as the fallback). */
+    /**
+     * Speak replies with Gemini's voice when a Gemini key is set. 4.3.0: off by default (it needs billing on the
+     * Google account; the phone's voice is the voice), in Settings › Advanced › Voice.
+     */
     var geminiVoiceOn: Boolean
-        get() = sp.getBoolean("gemini_voice_on", true)
+        get() = sp.getBoolean("gemini_voice_on", false)
         set(v) = sp.edit().putBoolean("gemini_voice_on", v).apply()
 
     /** Gemini's voice ([GeminiVoice.VOICES]), default Kore. */
@@ -478,15 +328,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getBoolean("barge_in", true)
         set(v) = sp.edit().putBoolean("barge_in", v).apply()
 
-    /** Voice chat: the reply's volume follows the noise around you (within [replyVolumeCap] %). */
-    var replyVolumeAuto: Boolean
-        get() = sp.getBoolean("reply_volume_auto", true)
-        set(v) = sp.edit().putBoolean("reply_volume_auto", v).apply()
-
-    var replyVolumeCap: Int
-        get() = sp.getInt("reply_volume_cap", 80).coerceIn(30, 100)
-        set(v) = sp.edit().putInt("reply_volume_cap", v.coerceIn(30, 100)).apply()
-
     /** The 4.1 voice chain (high-pass, noise suppressor, auto level, limiter, the newer speech detector) on every mic. */
     var voiceChain: Boolean
         get() = sp.getBoolean("voice_chain", true)
@@ -504,7 +345,7 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
 
     /** Live view keeps its last 16 pictures for a zero-lag sharp snapshot. */
     var liveBurstRing: Boolean
-        get() = sp.getBoolean("live_burst", true)
+        get() = sp.getBoolean("live_burst", false)
         set(v) = sp.edit().putBoolean("live_burst", v).apply()
 
     /** The glasses' media keys control the app all the time (otherwise only during voice chat). */
@@ -519,16 +360,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     var keepAudioLink: Boolean
         get() = sp.getBoolean("keys_audio_link", false)
         set(v) = sp.edit().putBoolean("keys_audio_link", v).apply()
-
-    /** Mic audio the glasses start by themselves (their own button or wake word) starts voice chat. */
-    var adoptGlassesMic: Boolean
-        get() = sp.getBoolean("adopt_glasses_mic", true)
-        set(v) = sp.edit().putBoolean("adopt_glasses_mic", v).apply()
-
-    /** Minutes before the flashlight turns itself off, 0 = stays on until turned off (the default). */
-    var torchAutoOffMin: Int
-        get() = sp.getInt("torch_auto_off", 0).let { if (it in TorchLogic.AUTO_OFF_MIN) it else 0 }
-        set(v) = sp.edit().putInt("torch_auto_off", if (v in TorchLogic.AUTO_OFF_MIN) v else 0).apply()
 
     fun setAiModel(provider: AiProvider, model: String) =
         sp.edit().putString("ai_model_" + provider.name, AiWire.cleanModel(model, provider)).apply()
@@ -563,69 +394,12 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
 
     // ---------- Conversation translate (3.6) ----------
 
-    /** Two-way: speech in one language is translated into the other, both ways. */
-    var convoTwoWay: Boolean
-        get() = sp.getBoolean("convo_two_way", false)
-        set(v) = sp.edit().putBoolean("convo_two_way", v).apply()
-
-    /** One-way with the source language worked out by the AI ("auto-detect"). */
-    var convoAutoDetect: Boolean
-        get() = sp.getBoolean("convo_auto", false)
-        set(v) = sp.edit().putBoolean("convo_auto", v).apply()
-
-    /** Speak each translation aloud as it arrives. */
-    var convoSpeak: Boolean
-        get() = sp.getBoolean("convo_speak", true)
-        set(v) = sp.edit().putBoolean("convo_speak", v).apply()
-
-    /** Show the original words above each translation (off: the translation only). */
-    var convoShowOriginal: Boolean
-        get() = sp.getBoolean("convo_original", true)
-        set(v) = sp.edit().putBoolean("convo_original", v).apply()
-
-    /** Keep translating with the screen closed (a notification with Stop shows meanwhile). */
-    var convoBackground: Boolean
-        get() = sp.getBoolean("convo_background", false)
-        set(v) = sp.edit().putBoolean("convo_background", v).apply()
-
     // ---------- Appearance (2.1) ----------
-
-    /** Accent color; [Accent.DYNAMIC] (wallpaper) is the default on Android 12+, Violet on 11. */
-    var accent: Accent
-        get() = enumOr(sp.getString("accent", null), Accent.DYNAMIC)
-        set(v) = sp.edit().putString("accent", v.name).apply()
-
-    /** The last accent picked by hand, so turning wallpaper colors off goes back to it. */
-    var lastPreset: Accent
-        get() = enumOr(sp.getString("last_preset", null), Accent.VIOLET).let { if (it == Accent.DYNAMIC) Accent.VIOLET else it }
-        set(v) = sp.edit().putString("last_preset", v.name).apply()
-
-    /** Hue (0-359) for the Custom accent. */
-    var accentHue: Int
-        get() = sp.getInt("accent_hue", 265).coerceIn(0, 359)
-        set(v) = sp.edit().putInt("accent_hue", v.coerceIn(0, 359)).apply()
 
     /** Pure black backgrounds when the look is dark (AMOLED). */
     var amoled: Boolean
         get() = sp.getBoolean("amoled", false)
         set(v) = sp.edit().putBoolean("amoled", v).apply()
-
-    var highContrast: Boolean
-        get() = sp.getString("contrast", null) == "high"
-        set(v) = sp.edit().putString("contrast", if (v) "high" else "standard").apply()
-
-    /** Multiplies every text size: 0.9, 1.0, 1.15 or 1.3. */
-    var textScale: Float
-        get() = TEXT_SCALES.minByOrNull { kotlin.math.abs(it - sp.getFloat("text_scale", 1f)) } ?: 1f
-        set(v) = sp.edit().putFloat("text_scale", TEXT_SCALES.minByOrNull { kotlin.math.abs(it - v) } ?: 1f).apply()
-
-    var reduceMotion: Motion
-        get() = enumOr(sp.getString("reduce_motion", null), Motion.SYSTEM)
-        set(v) = sp.edit().putString("reduce_motion", v.name).apply()
-
-    var haptics: Boolean
-        get() = sp.getBoolean("haptics", true)
-        set(v) = sp.edit().putBoolean("haptics", v).apply()
 
     // ---------- Glasses (2.1) ----------
 
@@ -638,16 +412,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     var keepConnectedInBackground: Boolean
         get() = sp.getBoolean("keep_bg", true)
         set(v) = sp.edit().putBoolean("keep_bg", v).apply()
-
-    /** Connection notification shows only "Glasses connected" (no battery). */
-    var minimalNotification: Boolean
-        get() = sp.getBoolean("note_minimal", false)
-        set(v) = sp.edit().putBoolean("note_minimal", v).apply()
-
-    /** Notification for photos saved while the app isn't on screen. */
-    var photoNote: PhotoNote
-        get() = enumOr(sp.getString("photo_note", null), PhotoNote.PICTURE)
-        set(v) = sp.edit().putString("photo_note", v.name).apply()
 
     /** Low battery alert at this percentage; 0 is off. */
     var lowBatteryAt: Int
@@ -763,28 +527,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
 
     // ---------- SupRevolt (3.2) ----------
 
-    /** The SupRevolt server's address, already checked by [SupRevoltWire.checkUrl]. */
-    var srUrl: String?
-        get() = sp.getString("sr_url", null)?.takeIf { it.isNotBlank() }
-        set(v) = sp.edit().putString("sr_url", v?.trim()?.takeIf { it.isNotEmpty() }).apply()
-
-    /** The server's access token. App-private storage only, shown masked, never in a backup file. */
-    var srToken: String?
-        get() = sp.getString("sr_token", null)?.takeIf { it.isNotBlank() }
-        set(v) = sp.edit().putString("sr_token", v?.trim()?.takeIf { it.isNotEmpty() }).apply()
-
-    /** The person accepted the warning for a plain http:// address on their own network. */
-    var srHttpOk: Boolean
-        get() = sp.getBoolean("sr_http_ok", false)
-        set(v) = sp.edit().putBoolean("sr_http_ok", v).apply()
-
-    /** Scans to run: empty means all of them. */
-    var srScans: List<String>
-        get() = sp.getString("sr_scans", null)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
-        set(v) = sp.edit().putString("sr_scans", v.filter { Regex("^[a-z0-9_.]+$").matches(it) }.distinct().joinToString(",")).apply()
-
-    val srReady: Boolean get() = srUrl != null && srToken != null
-
     // ---------- backup and reset ----------
 
     /** Every saved value, for [SettingsBackup.export] (which keeps only the whitelisted keys). */
@@ -800,124 +542,84 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getBoolean("web_answers", true)
         set(v) = sp.edit().putBoolean("web_answers", v).apply()
 
-    /** "What am I looking at" gives the detailed, clock-direction description. */
-    var detailedDescriptions: Boolean
-        get() = sp.getBoolean("detailed_desc", false)
-        set(v) = sp.edit().putBoolean("detailed_desc", v).apply()
-
     /** Faces are blurred before a photo goes to the AI, unless the question is about a person. */
     var blurFaces: Boolean
         get() = sp.getBoolean("blur_faces", false)
         set(v) = sp.edit().putBoolean("blur_faces", v).apply()
-
-    /** "Recording started" / "Recording stopped" spoken for memos, video and meetings. */
-    var announceRecording: Boolean
-        get() = sp.getBoolean("announce_rec", true)
-        set(v) = sp.edit().putBoolean("announce_rec", v).apply()
-
-    var notifReader: Boolean
-        get() = sp.getBoolean("notif_reader", false)
-        set(v) = sp.edit().putBoolean("notif_reader", v).apply()
-
-    /** Package names of the apps whose notifications are read aloud. */
-    var notifVipApps: Set<String>
-        get() = sp.getString("notif_vip_apps", null)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
-        set(v) = sp.edit().putString("notif_vip_apps", v.sorted().joinToString(",")).apply()
-
-    /** Names; when set, only notifications from these people (in the chosen apps) are read. */
-    var notifVipPeople: String
-        get() = sp.getString("notif_vip_people", "") ?: ""
-        set(v) = sp.edit().putString("notif_vip_people", v.take(500)).apply()
-
-    var notifPaused: Boolean
-        get() = sp.getBoolean("notif_paused", false)
-        set(v) = sp.edit().putBoolean("notif_paused", v).apply()
-
-    /** Quiet hours, minutes of the day; equal = none. */
-    var notifQuietStart: Int
-        get() = sp.getInt("notif_quiet_start", 22 * 60).coerceIn(0, 1439)
-        set(v) = sp.edit().putInt("notif_quiet_start", v.coerceIn(0, 1439)).apply()
-    var notifQuietEnd: Int
-        get() = sp.getInt("notif_quiet_end", 7 * 60).coerceIn(0, 1439)
-        set(v) = sp.edit().putInt("notif_quiet_end", v.coerceIn(0, 1439)).apply()
-
-    /** Apps seen posting notifications, for the VIP picker: "pkg=Label|pkg=Label" (on this phone only). */
-    var notifSeenApps: Map<String, String>
-        get() = sp.getString("notif_seen_apps", null)?.split('|')?.mapNotNull { p ->
-            val k = p.substringBefore('='); val v = p.substringAfter('=', "")
-            if (k.isEmpty()) null else k to v.ifEmpty { k }
-        }?.toMap() ?: emptyMap()
-        set(v) = sp.edit().putString("notif_seen_apps", v.entries.take(60).joinToString("|") { "${it.key}=${it.value.replace('|', ' ').replace('=', ' ')}" }).apply()
-
-    var briefWeather: Boolean
-        get() = sp.getBoolean("brief_weather", false)
-        set(v) = sp.edit().putBoolean("brief_weather", v).apply()
-    var briefCalendar: Boolean
-        get() = sp.getBoolean("brief_calendar", true)
-        set(v) = sp.edit().putBoolean("brief_calendar", v).apply()
-    var briefBattery: Boolean
-        get() = sp.getBoolean("brief_battery", true)
-        set(v) = sp.edit().putBoolean("brief_battery", v).apply()
-    var briefMessages: Boolean
-        get() = sp.getBoolean("brief_vip", true)
-        set(v) = sp.edit().putBoolean("brief_vip", v).apply()
-    var briefReminders: Boolean
-        get() = sp.getBoolean("brief_reminders", true)
-        set(v) = sp.edit().putBoolean("brief_reminders", v).apply()
-
-    /** SOS phone numbers, comma-separated (this phone only, never in a backup). */
-    var sosContacts: String
-        get() = sp.getString("sos_contacts", "") ?: ""
-        set(v) = sp.edit().putString("sos_contacts", v.take(300)).apply()
 
     /** The inspection log new items go to. */
     var currentLog: String
         get() = sp.getString("current_log", null) ?: "General"
         set(v) = sp.edit().putString("current_log", InspectionReport.cleanName(v)).apply()
 
-    /** The open step-by-step guide (TaskGuide JSON), so it survives the app closing. */
-    var guideJson: String?
-        get() = sp.getString("guide_json", null)
-        set(v) = sp.edit().putString("guide_json", v).apply()
-
     /** 4.2.2: the media volume from before the find tone, kept until it's put back (-1: nothing to put back). */
     var findToneVolume: Int
         get() = sp.getInt("find_tone_volume", -1)
         set(v) = sp.edit().putInt("find_tone_volume", v).apply()
-
-    /** 4.2.2: whether the alarms-and-reminders permission was there last time (a change reschedules the reminders). */
-    var exactAlarmsSeen: Boolean
-        get() = sp.getBoolean("exact_alarms_seen", false)
-        set(v) = sp.edit().putBoolean("exact_alarms_seen", v).apply()
-
-    /**
-     * 4.2.2: a random token made once per install; the app's own notifications carry it, so the exported activity
-     * runs SOS and "stop the meeting" only for them, never for another app ([IntentGuard]).
-     */
-    val internalToken: String
-        get() = sp.getString("internal_token", null) ?: synchronized(Prefs::class.java) {
-            sp.getString("internal_token", null) ?: java.util.UUID.randomUUID().toString().also { sp.edit().putString("internal_token", it).commit() }
-        }
 
     /** "I parked here" also takes a glasses photo. */
     var parkingPhoto: Boolean
         get() = sp.getBoolean("parking_photo", true)
         set(v) = sp.edit().putBoolean("parking_photo", v).apply()
 
-    /** Labels and document pages use a burst photo (sharper, slower). */
-    var readingBurst: Boolean
-        get() = sp.getBoolean("reading_burst", false)
-        set(v) = sp.edit().putBoolean("reading_burst", v).apply()
-
     /** "Save that": live view keeps its last 30 seconds of video in memory. */
     var clipRing: Boolean
-        get() = sp.getBoolean("clip_ring", true)
+        get() = sp.getBoolean("clip_ring", false)
         set(v) = sp.edit().putBoolean("clip_ring", v).apply()
 
     /** Feet and miles instead of metres. */
     var imperialUnits: Boolean
         get() = sp.getBoolean("imperial_units", java.util.Locale.getDefault().country in setOf("US", "LR", "MM"))
         set(v) = sp.edit().putBoolean("imperial_units", v).apply()
+
+    // ---------- 4.3.0 ----------
+
+    /**
+     * One switch for "Connect when the app opens", "Reconnect after a drop" and "Keep connected in the background":
+     * on only when all three are; setting it sets all three.
+     */
+    var stayConnected: Boolean
+        get() = connectOnLaunch && autoReconnect && keepConnectedInBackground
+        set(v) { sp.edit().putBoolean("connect_on_launch", v).putBoolean("auto_reconnect", v).putBoolean("keep_bg", v).apply() }
+
+    /** 4.3.0: a clip Gemini would transcribe goes inside the chat request instead (one round trip, not two). */
+    var audioInRequest: Boolean
+        get() = sp.getBoolean("audio_in_request", true)
+        set(v) = sp.edit().putBoolean("audio_in_request", v).apply()
+
+    /** Colors from the wallpaper (Android 12+). */
+    var dynamicColor: Boolean
+        get() = sp.getBoolean("dynamic_color", true)
+        set(v) = sp.edit().putBoolean("dynamic_color", v).apply()
+
+    /** Which mic a voice question uses: the app's choice, the phone's, or the glasses' (falling back to the phone). */
+    var micChoice: MicChoice
+        get() = enumOr(sp.getString("mic_choice", null), MicChoice.AUTO)
+        set(v) = sp.edit().putString("mic_choice", v.name).apply()
+
+    /**
+     * "Lock the app": 0 off, -1 at once, else minutes after leaving (merges "Lock the app" and "Lock after").
+     */
+    var lockChoice: Int
+        get() = if (!appLock) 0 else if (lockAfterMin == 0) -1 else lockAfterMin
+        set(v) { appLock = v != 0; lockAfterMin = if (v <= 0) 0 else v }
+
+    /** Device check steps skipped for lack of a setup, by step id ("P17" to 2); two skips take a step out of the pass. */
+    var deviceCheckSkips: Map<String, Int>
+        get() = sp.getString("device_check_skips", null).orEmpty().split(',').mapNotNull { p ->
+            val k = p.substringBefore('=', "").trim(); val n = p.substringAfter('=', "").trim().toIntOrNull()
+            if (k.isEmpty() || n == null) null else k to n
+        }.toMap()
+        set(v) = sp.edit().putString("device_check_skips", v.entries.joinToString(",") { "${it.key}=${it.value}" }).apply()
+
+    /** The last Device check report, shown and shared from Advanced. */
+    var deviceCheckReport: String?
+        get() = sp.getString("device_check_report", null)
+        set(v) = sp.edit().putString("device_check_report", v).apply()
+
+    /** 4.3.0: whether an Advanced › Experiments feature is on (all off by default). */
+    fun experiment(e: Experiment): Boolean = sp.getBoolean(e.key, false)
+    fun setExperiment(e: Experiment, on: Boolean) = sp.edit().putBoolean(e.key, on).apply()
 
     fun snapshot(): Map<String, Any?> = sp.all.toMap()
 
@@ -956,13 +658,12 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         return n
     }
 
-    /** Back to defaults, keeping the glasses key, AI keys, saved glasses, drive and import history. */
+    /** Back to defaults, keeping the glasses key, AI keys and the saved glasses. */
     fun resetToDefaults() {
         val keep = sp.all.filterKeys { k ->
-            k == "user_key" || k.startsWith("ai_key_") || k == "sr_token" || k == "sr_url" || k == "sr_http_ok" || k == "drive_uri" || k == "drive_label" ||
-                k == "ble_addr" || k == "ble_name" || k == "link_method" || k == "preview_action" ||
-                k == "live_path" || k.startsWith("live_probe_") || k.startsWith("live_quality_") || k.startsWith("live_ack") || k.startsWith("recognizer_") ||
-                k.startsWith("asked_") || k == "last_import" || k == "sos_contacts" || k == "notif_vip_people" || k == "notif_vip_apps" || k.startsWith("photo_size_") || k.startsWith("fullres_") || k == "last_seen_version" || k == "user_stopped"
+            k == "user_key" || k.startsWith("ai_key_") || k == "ble_addr" || k == "ble_name" || k == "link_method" || k == "preview_action" ||
+                k.startsWith("recognizer_") || k.startsWith("asked_") || k.startsWith("photo_size_") || k == "last_seen_version" || k == "user_stopped" ||
+                k == "gemini_voice_refused_key"
         }
         val e = sp.edit().clear()
         for ((k, v) in keep) when (v) {
@@ -982,11 +683,10 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         const val FILE = "p3_settings"
         const val DEFAULT_ALBUM = "P3 Glasses"
         const val MAX_PRESETS = 8
-        val TEXT_SCALES = listOf(0.9f, 1f, 1.15f, 1.3f)
-        val BATTERY_STEPS = listOf(0, 10, 15, 20, 30)
+        val BATTERY_STEPS = listOf(0, 10, 20, 30)
         val TIMER_STEPS = listOf(0, 3, 5, 10)
         val HISTORY_STEPS = listOf(0, 6, 12, 24)
-        val LOCK_STEPS = listOf(0, 1, 5, 15)
+        val LOCK_STEPS = listOf(0, 1, 5)
 
         /** Album names become folder names, so strip anything a folder can't hold. */
         fun cleanAlbum(raw: String): String {

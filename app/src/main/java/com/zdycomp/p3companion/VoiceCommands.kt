@@ -12,18 +12,9 @@ import java.util.Locale
 /** What the matcher needs to know about the app right now. Same text + same state = same answer. */
 data class CommandState(
     val memoRecording: Boolean = false,
-    val videoRecording: Boolean = false,
     val liveViewOpen: Boolean = false,
     /** Command id waiting for a spoken yes or no, or null. */
     val pendingConfirm: String? = null,
-    /** 4.2: a meeting is being recorded ("stop recording" ends it). */
-    val meetingRecording: Boolean = false,
-    /** 4.2: a step-by-step guide is open ("next", "back"). */
-    val guideActive: Boolean = false,
-    /** 4.2: pages are being scanned ("next", "done"). */
-    val docScanning: Boolean = false,
-    /** 4.2: a scanned document is ready ("read it"). */
-    val docReady: Boolean = false,
 )
 
 /** A recognised command and its slots (numbers, languages, on/off…), all as strings. */
@@ -44,8 +35,6 @@ class Rule(
     val needsNet: Boolean = false,
     /** 4.0: one of the simple core commands people are taught (docs/SIMPLE-COMMANDS.md §1). */
     val core: Boolean = false,
-    /** 4.2.2: heard only while a step-by-step guide is open (otherwise the words go to the AI). */
-    val onlyInGuide: Boolean = false,
     val slots: (MatchResult, String) -> Map<String, String>? = { _, _ -> emptyMap() },
 )
 
@@ -274,28 +263,6 @@ object VoiceCommands {
             if (note.isEmpty()) null else if (note in THIS_ONLY) mapOf("photo" to "1") else mapOf("note" to rawSpelling(raw, note))
         },
 
-        // Reminders and check-ins (#3, #18)
-        Rule("rem.set", P2, r(
-            "remind me in $DUR (?:to )?(?<what>.+)", "remind me (?<what>.+?) in $DUR",
-            "remind me (?<day>tomorrow) at $TIME (?:to )?(?<what>.+)", "remind me (?<what>.+?) (?<day>tomorrow) at $TIME",
-            "remind me at $TIME (?:to )?(?<what>.+)", "remind me (?<what>.+?) at $TIME",
-            "(?:set|add) (?:a )?reminder (?:in|for) $DUR (?:to )?(?<what>.+)",
-        ), "remind me in 20 minutes to check the oven", "Reminders") { m, raw -> remindSlots(m, raw) },
-        Rule("rem.upcoming", P3, r(
-            "what is coming up", "what are my reminders", "(?:any|list|read|show)(?: me)? (?:my )?reminders", "what reminders do i have", "reminders",
-        ), "what's coming up", "Reminders"),
-        Rule("rem.cancel", P2, r("(?:cancel|delete|remove) (?:the |my )?(?:last |latest |next )?reminder"), "cancel the last reminder", "Reminders"),
-        Rule("checkin.set", P2, r(
-            "check (?:on|in on) me in $DUR", "check in (?:with me )?in $DUR", "(?:start|set) (?:a )?check ?in(?: timer)? (?:for|in) $DUR",
-        ), "check on me in 30 minutes", "Safety") { m, _ ->
-            val s = seconds(g(m, "dur") ?: return@Rule null)
-            if (s <= 0) null else mapOf("dur" to s.coerceAtMost(24 * 3600).toString())
-        },
-        Rule("checkin.ok", P2, r("i am (?:ok|okay|fine|alright|all right|good)", "(?:all good|i am safe)"), "I'm OK", "Safety"),
-        // 4.2.2: only "SOS" or "send SOS" ("I need help" or "emergency" in a sentence started it by mistake).
-        Rule("sos.start", P2, r("sos", "(?:send|start) (?:an |the |my )?sos"),
-            "SOS", "Safety"),
-
         // "Save that" clip (#13): the last 30 s of live view ("save that" alone stays the snapshot in live view).
         Rule("clip.save", P2, r(
             "clip (?:that|it|this)", "save (?:a |the |that )?(?:video )?clip", "save the last (?:30 seconds|half minute|minute)(?: of (?:the )?video)?",
@@ -308,116 +275,11 @@ object VoiceCommands {
         ), "look with me", "Seeing"),
         Rule("look.stop", P2, r("stop looking(?: with me)?", "(?:stop|end|turn off) look(?:ing)? with me", "look with me off"), "stop looking", "Seeing"),
 
-        // Notifications (#5)
-        Rule("notif.read", P2, r(
-            "read (?:my |the )?(?:notifications|messages|new messages)", "(?:any|do i have any) (?:new )?(?:messages|notifications)",
-        ), "read my notifications", "Notifications"),
-        Rule("notif.who", P2, r("who (?:messaged|texted|wrote to|emailed) me", "who (?:has )?(?:messaged|texted) me"), "who messaged me", "Notifications"),
-        Rule("notif.pause", P2, r(
-            "(?:pause|mute|stop reading|silence) (?:my |the )?notifications", "notifications (?:off|paused)", "do not disturb",
-        ), "pause notifications", "Notifications"),
-        Rule("notif.resume", P2, r(
-            "(?:resume|unmute|start reading) (?:my |the )?notifications", "notifications on", "read notifications again",
-        ), "resume notifications", "Notifications"),
-
-        // Meeting recorder (#6): asks for a spoken yes that everyone agreed (consent).
-        Rule("meet.stop", P2, r(
-            "(?:stop|end|finish) (?:the |this )?meeting(?: recording)?", "stop recording (?:the |this )?(?:meeting|conversation)",
-        ), "stop the meeting recording", "Meetings"),
-        Rule("meet.summary", P2, r(
-            "(?:summari[sz]e|sum up) (?:the |this |that |my |last )?meeting", "(?:read|what is) (?:the )?meeting summary", "what were the action items",
-            "what was decided(?: in the meeting)?",
-        ), "summarize the meeting", "Meetings"),
-        Rule("meet.start", P2, r(
-            "record (?:this|the|our|a) (?:meeting|conversation|lecture|class|discussion)", "(?:start|begin) (?:a |the )?meeting(?: recording| recorder)?",
-            "(?:start|begin) recording (?:the |this |our )?(?:meeting|conversation|lecture)", "meeting recorder(?: on)?",
-        ), "record this meeting", "Meetings", needsConfirm = true),
-
-        // Task guide (#7)
-        Rule("guide.stop", P2, r("(?:stop|end|cancel|quit|exit) (?:the )?(?:guide|guiding|walkthrough|steps)"), "stop the guide", "Guides"),
-        Rule("guide.next", P2, r("next step", "(?:go to the )?next step", "step done", "(?:i am )?done with (?:this|that) step"), "next step", "Guides"),
-        Rule("guide.back", P2, r("previous step", "go back a step", "(?:the )?step before", "back a step"), "previous step", "Guides"),
-        Rule("guide.repeat", P2, r("repeat (?:the |that |this )?step", "what (?:is|was) the (?:current )?step", "what step am i on"), "repeat the step", "Guides"),
-        Rule("guide.left", P2, r("how many (?:more )?steps(?: are)?(?: left)?", "how many (?:are )?left"), "how many steps left", "Guides"),
-        Rule("guide.check", P4, r("does (?:this|that|it) look right", "is (?:this|that|it) right", "did i do (?:this|that|it) right", "check my work"),
-            "does this look right", "Guides", needsNet = true, onlyInGuide = true),
-        // 4.2.2: a guide isn't opened again by itself after the app closes; this opens it.
-        Rule("guide.resume", P2, r("(?:resume|continue|reopen|open) (?:the |my )?(?:last )?(?:guide|walkthrough|steps)", "go back to (?:the |my )?guide"),
-            "resume the guide", "Guides"),
-        Rule("guide.start", P4, r(
-            "(?:walk|guide|talk|take) me through (?<task>.+)", "(?:show me |tell me )?how to (?<task>.+) step by step", "step by step (?:guide )?(?:to |for |on )?(?<task>.+)",
-            "help me (?<task>(?:make|cook|bake|fix|replace|install|build|change|clean|assemble) .+)",
-        ), "walk me through making pizza dough", "Guides", needsNet = true) { m, raw -> mapOf("task" to rawSpelling(raw, g(m, "task")?.trim()?.ifEmpty { null } ?: return@Rule null)) },
-
-        // Documents (#10)
-        Rule("doc.done", P2, r("(?:done|finished) (?:scanning|with the pages|reading pages)", "finish (?:the )?(?:document|scan|scanning)", "(?:that is|that was) the last page"),
-            "done scanning", "Documents"),
-        Rule("doc.page", P2, r("next page", "(?:add|take|scan|snap) (?:the |another |the next |a )?page"), "next page", "Documents"),
-        Rule("doc.summary", P4, r("(?:summari[sz]e|sum up) (?:the |this |that )?(?:document|pages|letter)", "what is (?:the |this )?document about"),
-            "summarize the document", "Documents", needsNet = true),
-        Rule("doc.start", P2, r(
-            "read (?:this|the|a) (?:document|letter|book|booklet|contract|form)", "scan (?:the |these |some |a few |my )?pages", "(?:start |begin )?(?:a )?document (?:scan|reader|mode)",
-        ), "read this document", "Documents"),
-
-        // Briefing and calendar (#11, #20)
-        Rule("brief.run", P3, r("good morning", "(?:daily |morning |my )?briefing", "brief me", "what does my day look like", "how does my day look"),
-            "good morning", "Briefing"),
-        Rule("cal.next", P3, r(
-            "what is next", "what is (?:my )?next (?:meeting|event|appointment|thing)", "(?:my )?next (?:meeting|appointment|event)",
-            "when is my next (?:meeting|appointment|event)",
-        ), "what's next", "Briefing"),
-        Rule("cal.today", P3, r(
-            "what is on today", "what is on (?:my )?(?:calendar|schedule)(?: today)?", "what is my schedule(?: today| for today)?", "(?:my )?schedule(?: today)?",
-            "what do i have today",
-        ), "what's on today", "Briefing"),
-
         // Where am I (#21): "where am I" itself stays the screen answer (and adds the street when location is allowed).
         Rule("loc.where", P3, r(
             "what is my (?:location|address)", "where am i located", "what street am i on", "what is the address here", "(?:my )?(?:current )?location",
             "where exactly am i", "what (?:town|city|neighbou?rhood) am i in",
         ), "what's my location", "Places"),
-
-        // Seeing (#8, #9, #22, #23)
-        Rule("ai.label", P4, r(
-            "read (?:the |this )?label", "what is in (?:this|it)", "when does (?:this|it) expire", "(?:read|what are) the ingredients",
-            "(?:what is|read) the (?:expiry|expiration|best before|use by) date", "(?:any|what are the) allergens(?: in (?:this|it))?",
-        ), "read the label", "Ask about what you see", needsNet = true),
-        Rule("ai.money", P4, r(
-            "what (?:bill|note|banknote|coin|money|currency) is (?:this|that|it)", "what (?:bills|coins|notes) are (?:these|those)",
-            "how much money is (?:this|that|here)", "count (?:this|the|my) money",
-        ), "what bill is this", "Ask about what you see", needsNet = true),
-        Rule("color.what", P2, r("what colou?r is (?:this|that|it)", "what is (?:this|that) colou?r", "which colou?r is (?:this|that|it)", "colou?r check"),
-            "what color is this", "Ask about what you see"),
-        Rule("color.pattern", P4, r("describe the (?:pattern|colou?rs)", "what (?:is the )?pattern is (?:this|that)"), "describe the pattern", "Ask about what you see", needsNet = true),
-        Rule("people.ahead", P2, r(
-            "(?:is )?(?:there )?anyone (?:in front of me|ahead|there|here)", "how many people (?:are )?(?:here|in front of me|ahead|around)",
-            "(?:are there )?(?:any )?people (?:ahead|in front of me)",
-        ), "is anyone in front of me", "Ask about what you see"),
-        Rule("ai.detailed", P4, r("describe (?:this|it|that|everything) in detail", "detailed description", "look around", "describe everything"),
-            "describe this in detail", "Ask about what you see", needsNet = true),
-        Rule("ai.find", P4, r(
-            "(?:find|look for) (?:the |my |a |an |any )?(?<thing>.+)", "where is (?:the |my |a )?(?<thing>.+?) (?:in view|here|around here|in front of me|nearby)",
-            "is there (?:a |an |any )?(?<thing>.+?) (?:here|in front of me|nearby|around|in view)",
-        ), "find the door", "Ask about what you see", needsNet = true) { m, raw ->
-            val thing = g(m, "thing")?.trim().orEmpty()
-            if (thing.isEmpty() || thing in setOf("it", "this", "that", "me", "glasses", "car", "the car", "my car", "my glasses")) null else mapOf("thing" to rawSpelling(raw, thing))
-        },
-        Rule("feat.again", P2, r("again", "(?:try|look|check|do it|find it) again", "1 more time"), "again", "Ask about what you see"),
-
-        // Translation reply helper (#24)
-        Rule("tr.suggest", P4, r("what should i say(?: back| to (?:them|him|her)| next)?", "help me (?:reply|answer|respond)", "suggest (?:a )?(?:reply|answer|response)"),
-            "what should I say", "Translation", needsNet = true),
-        Rule("tr.say_choice", P2, r("say (?:the )?(?<n>first|second|1|2|1st|2nd)(?: 1| reply| answer)?"), "say the first one", "Translation") { m, _ ->
-            mapOf("n" to if (g(m, "n") in setOf("second", "2", "2nd")) "2" else "1")
-        },
-
-        // Sound alerts (#15)
-        Rule("sound.on", P2, r(
-            "listen for (?:alarms|sounds|smoke alarms|sirens)", "(?:start|turn on|switch on) (?:the )?sound alerts", "sound alerts on", "alarm listening on",
-        ), "listen for alarms", "Safety"),
-        Rule("sound.off", P2, r(
-            "stop listening for (?:alarms|sounds|sirens)", "(?:stop|turn off|switch off) (?:the )?sound alerts", "sound alerts off", "alarm listening off",
-        ), "stop listening for alarms", "Safety"),
 
         // Inspection log (#16)
         Rule("log.export", P2, r("(?:export|send) (?:the |my |this )?(?:inspection |job )?log(?: report)?", "(?:make|create) (?:the |a )?(?:log )?report"),
@@ -436,15 +298,11 @@ object VoiceCommands {
             }
         },
 
-        // Privacy (#25) and the features screen
+        // Privacy (#25)
         Rule("set.blur_faces", P2, r("(?:turn |switch )?(?<o>on|off) face blur(?:ring)?", "blur faces (?<o2>on|off)", "(?<o3>stop) blurring faces", "(?<o4>start) blurring faces"),
             "blur faces on", "Settings") { m, _ ->
             mapOf("onoff" to when { g(m, "o3") != null -> "false"; g(m, "o4") != null -> "true"; else -> onOff(g(m, "o") ?: g(m, "o2")) })
         },
-        Rule("set.detailed", P2, r("(?:turn |switch )?detailed descriptions (?<o>on|off)", "(?:turn|switch) (?<o2>on|off) detailed descriptions"),
-            "detailed descriptions on", "Settings") { m, _ -> mapOf("onoff" to onOff(g(m, "o") ?: g(m, "o2"))) },
-        Rule("nav.features", P2, r("(?:open|show|go to)(?: me)?(?: the)? features(?: screen| page)?", "features", "what features (?:are there|do you have)"),
-            "open features", "Navigation"),
     )
 
     /** After nav.tab, so "take me to settings" still opens Settings. */
@@ -458,7 +316,7 @@ object VoiceCommands {
     )
 
     /** Free-text rules that are tried even on long sentences (a long reminder or note is still one). */
-    private val LONG_OK = setOf("tr.say_in", "mem.save", "mem.ask", "rem.set", "guide.start", "log.add", "nav.to")
+    private val LONG_OK = setOf("tr.say_in", "mem.save", "mem.ask", "log.add", "nav.to")
 
     // ---------------- the rules (order matters inside a tier) ----------------
 
@@ -508,14 +366,6 @@ object VoiceCommands {
             "(?:take|snap|capture|shoot|grab) (?:a |an |the |me a |another )?$PHOTO(?: with (?:the |my )?glasses)?",
             "capture", "(?:say )?cheese", "photo", "picture", "snap (?:1|one|it|that)",
         ), "take a picture", "Camera", core = true),
-        Rule("glasses.video_start", P2, r(
-            "(?:start|begin) recording (?:a |the )?video(?: on (?:the |my )?glasses)?",
-            "(?:start|begin) (?:a |the )?video(?: recording)?(?: on (?:the |my )?glasses)?",
-            "record (?:a )?video(?: on (?:the |my )?glasses)?", "film (?:this|a video)",
-        ), "start recording video", "Camera", core = true),
-        Rule("glasses.video_stop", P2, r(
-            "(?:stop|end|finish) (?:the )?(?:video|video recording|recording (?:the )?video|filming)",
-        ), "stop video", "Camera", core = true),
         Rule("glasses.live_open", P2, r(
             "(?:open|start|show|turn on|go to) (?:the )?live ?view", "live ?view", "show me what (?:the |my )?glasses (?:see|can see)",
         ), "open live view", "Camera", core = true),
@@ -543,11 +393,6 @@ object VoiceCommands {
         Rule("gallery.delete_last", P2, r(
             "(?:delete|remove|trash|erase) (?:my |the |that )?(?:last |latest |newest )?(?:photo|picture|pic)",
         ), "delete the last photo", "Gallery", needsConfirm = true),
-        Rule("import.start", P2, r(
-            "import(?: my| the| all)?(?: photos| pictures| files| media| videos| everything)?(?: from (?:the |my )?glasses)?",
-            "(?:copy|sync|transfer|download)(?: my| the| all)? (?:photos|pictures|files|media|videos|everything)(?: from (?:the |my )?glasses)?",
-            "(?:copy|sync|transfer|download) (?:from )?(?:the |my )?glasses", "start (?:the |an )?import",
-        ), "import from the glasses", "Gallery"),
 
         // P2 assistant
         Rule("ai.clear", P2, r(
@@ -577,17 +422,6 @@ object VoiceCommands {
         Rule("tr.start", P2, r(
             "translate", "translation(?: mode)?", "(?:start|open|begin) (?:the )?translat(?:or|ion)(?: mode)?", "interpreter(?: mode)?",
         ), "translate", "Translation", core = true),
-        // 3.6: Conversation translate, a continuous loop that logs every phrase.
-        Rule("tr.conversation", P2, r(
-            "(?:start |keep )?translating", "(?:start |keep )?translating (?:the |this |our |a )?conversation",
-            "(?:start |open |begin )?(?:the |a )?(?:conversation|continuous) (?:translation|translator|translate)(?: mode)?",
-            "translate (?:the |this |our |a |my )?(?:conversation|whole conversation|discussion|chat with them)",
-            "(?:start |open )?conversation mode", "interpret (?:the |this |our )?conversation", "translate everything(?: they say)?",
-            "translate as (?:they|people|you) (?:talk|speak)",
-        ), "translate conversation", "Translation"),
-        Rule("tr.conversation_stop", P2, r(
-            "(?:stop|end|finish|pause) (?:the )?(?:conversation )?translat(?:ing|ion|or)", "(?:stop|end|finish) (?:the )?conversation(?: mode)?",
-        ), "stop translating", "Translation"),
 
         // P2 phone utilities
         Rule("util.timer", P2, r(
@@ -618,7 +452,7 @@ object VoiceCommands {
             "(?:turn |switch )?(?:the )?lights? (?<o4>on|off)", "(?:turn|switch) (?<o5>on|off) (?:the )?lights?",
             "(?:turn |switch )?(?:the )?flash (?<o6>on|off)", "(?:turn|switch) (?<o7>on|off) (?:the )?flash",
             "toggle (?:the )?(?:flashlight|torch|flash light|flash|light)", "(?:flashlight|torch) toggle",
-        ), "flashlight on", "Phone", core = true) { m, _ ->
+        ), "flashlight on", "Phone") { m, _ ->
             mapOf("onoff" to onOff(listOf("o", "o2", "o3", "o4", "o5", "o6", "o7").firstNotNullOfOrNull { g(m, it) }))
         },
         Rule("util.volume", P2, r(
@@ -627,9 +461,6 @@ object VoiceCommands {
         ), "volume up", "Phone", core = true) { m, _ -> mapOf("dir" to if (VOLUME_UP.matches(m.value)) "up" else "down") },
 
         // P2 navigation
-        Rule("nav.diagnostics", P2, r(
-            "(?:open|show|go to|show me)(?: the)? (?:diagnostics|log|logs|connection log|debug info)", "diagnostics", "debug info",
-        ), "open diagnostics", "Navigation"),
         Rule("nav.tab", P2, r(
             "(?:go to|open|show|show me|switch to|take me to)(?: the| my)? (?<tab>$TABS)(?: tab| screen| page)?",
         ), "go to settings", "Navigation") { m, _ -> mapOf("tab" to tabOf(g(m, "tab") ?: return@Rule null)) },
@@ -669,21 +500,6 @@ object VoiceCommands {
             val n = g(m, "n")?.toIntOrNull()
             mapOf("n" to (n ?: 0).toString())
         },
-        Rule("acc.text_size", P2, r(
-            "(?<u>bigger|larger) text", "make (?:the )?text (?<u2>bigger|larger)", "(?<u3>increase|enlarge) (?:the )?text(?: size)?",
-            "text (?<u4>bigger|larger)",
-            "smaller text", "make (?:the )?text smaller", "(?:decrease|shrink) (?:the )?text(?: size)?", "text smaller",
-            "(?<n>normal|default|regular) text(?: size)?", "(?<n2>reset) (?:the )?text size",
-        ), "bigger text", "Accessibility") { m, _ ->
-            mapOf("dir" to when {
-                listOf("u", "u2", "u3", "u4").any { g(m, it) != null } -> "up"
-                g(m, "n") != null || g(m, "n2") != null -> "normal"
-                else -> "down"
-            })
-        },
-        Rule("acc.high_contrast", P2, r(
-            "(?:turn |switch )?high contrast (?<o>on|off)", "(?:turn|switch) (?<o2>on|off) (?:the )?high contrast", "(?<o3>enable|disable) high contrast",
-        ), "high contrast on", "Accessibility") { m, _ -> mapOf("onoff" to onOff(g(m, "o") ?: g(m, "o2") ?: g(m, "o3"))) },
 
         // P3 question-shaped local answers
         Rule("util.time", P3, r("what time is it", "what is the time", "time", "tell me the time", "(?:do you know )?what time it is", "the time"),
@@ -705,10 +521,6 @@ object VoiceCommands {
             "are (?:the |my )?glasses connected", "(?:glasses|connection) status", "is (?:the )?(?:glasses|connection) (?:connected|working|on)",
             "status", "are (?:the |my )?glasses (?:on|working)",
         ), "are the glasses connected", "Glasses"),
-        Rule("glasses.counts", P3, r(
-            "how many (?:photos|pictures|videos|files|things) (?:are )?(?:on|in) (?:the |my )?glasses", "what is on (?:the |my )?glasses",
-            "(?:the )?glasses storage", "what is (?:stored )?on (?:the |my )?glasses",
-        ), "how many photos are on the glasses", "Glasses"),
         Rule("rec.status", P3, r(
             "how long have i been recording", "am i recording", "(?:recording|memo) status", "is (?:it|anything|something) recording",
         ), "am I recording", "Recording"),
@@ -741,12 +553,6 @@ object VoiceCommands {
             "(?:describe|explain) (?:my |the )?(?:last|latest) $PHOTO", "what is in (?:my |the )?(?:last|latest) $PHOTO",
             "tell me about (?:that|my last|the last) $PHOTO",
         ), "describe my last photo", "Gallery", needsNet = true),
-        // SupRevolt (3.2): a glasses photo sent to your own scan server. In translation mode these words
-        // are translated like any other sentence (only "stop" is heard there).
-        Rule("suprevolt.scan", P4, r(
-            "scan (?:this|that|it)", "run a scan", "(?:sup|super) ?revolt scan(?: this| that)?",
-            "scan (?:this|that|it) with (?:sup|super) ?revolt", "(?:sup|super) ?revolt this",
-        ), "scan this", "SupRevolt", needsNet = true, core = true),
         Rule("tr.say_in", P4, r(
             "how (?:do|would|can) (?:you|i) say (?<phrase>.+?) in (?<lang>$LANG)", "say (?<phrase>.+?) in (?<lang>$LANG)",
             "translate (?<phrase>.+?) (?:to|into) (?<lang>$LANG)", "what is (?<phrase>.+?) in (?<lang>$LANG)",
@@ -767,23 +573,12 @@ object VoiceCommands {
     private val YES = Regex("^(?:yes|yeah|yep|yup|sure|confirm|do it|go ahead|ok|okay|affirmative|yes do it|correct|right)$")
     private val NO = Regex("^(?:no|nope|cancel|stop|do not|never mind|nevermind|no thanks|do not do it|abort)$")
     private val EARLY_STOP = setOf("stop", "cancel", "be quiet", "shut up", "stop talking")
-    private val DOC_NEXT = setOf("next", "page", "next 1", "another page", "another 1")
-    private val DOC_DONE = setOf("done", "finished", "that is all", "that is it", "all done", "i am done")
-    private val GUIDE_NEXT = setOf("next", "done", "continue", "go on", "got it", "ok next", "okay next", "and then", "then what", "what next",
-        // 4.2.2: "what's next" during a guide is the next step, not the calendar.
-        "what is next", "what comes next", "what do i do next", "what now")
-    private val GUIDE_BACK = setOf("back", "go back", "previous")
-    private val DOC_READ = setOf("read it", "read it to me", "read the document", "read it again", "read the pages", "read the whole thing")
 
     /** A partial result that is exactly a stop word may end the turn at once (P0 only). */
     fun isEarlyStop(partial: String): Boolean = normalize(partial) in EARLY_STOP
 
     /** True for a stop word: the only command heard during translation. */
     fun isStop(text: String): Boolean = rules[0].patterns.any { it.matches(normalize(text)) }
-
-    /** 3.6: what ends Conversation translate while it listens: a stop word or "stop translating". */
-    fun isConversationStop(text: String): Boolean =
-        isStop(text) || rule("tr.conversation_stop")!!.patterns.any { it.matches(normalize(text)) }
 
     /**
      * The command in [raw], or null for the AI. P0 control first, then state-resolved words, then
@@ -801,21 +596,13 @@ object VoiceCommands {
 
         // P1: the same words mean different things depending on what's running.
         if (!long) {
-            if (STOP_RECORDING.matches(t)) {
-                if (state.meetingRecording && !state.memoRecording) return Match("meet.stop")
-                return Match(if (state.memoRecording) "rec.memo_stop" else if (state.videoRecording) "glasses.video_stop" else "rec.memo_stop")
-            }
-            // 4.2: short words while a guide or a page scan is open.
-            if (state.docScanning) { if (t in DOC_NEXT) return Match("doc.page"); if (t in DOC_DONE) return Match("doc.done") }
-            if (state.guideActive) { if (t in GUIDE_NEXT) return Match("guide.next"); if (t in GUIDE_BACK) return Match("guide.back") }
-            if (state.docReady && t in DOC_READ) return Match("doc.read")
+            if (STOP_RECORDING.matches(t)) return Match("rec.memo_stop")
             if (START_RECORDING.matches(t)) return Match("rec.memo_start")
             if (state.liveViewOpen && SAVE_WORDS.matches(t)) return Match("glasses.live_snapshot")
         }
         for (rule in rules) {
             if (rule.tier == P0) continue
             if (long && rule.id !in LONG_OK) continue
-            if (rule.onlyInGuide && !state.guideActive) continue
             tryRule(rule, t, raw)?.let { return it }
         }
         return null
@@ -837,16 +624,16 @@ object VoiceCommands {
     }
 
     /** Six things to try, spoken by "what can I say". */
-    val sampler = listOf("take a picture", "what am I looking at", "read this", "translate", "flashlight on", "stop")
+    val sampler = listOf("take a picture", "what am I looking at", "read this", "translate", "set a timer for 5 minutes", "stop")
 
     /** 4.0: the 12 simple commands people are taught (docs/SIMPLE-COMMANDS.md §1); everything else can be said in your own words. */
     val core: List<String> = listOf(
-        "take a picture", "start or stop video", "what am I looking at", "read this", "translate", "flashlight on or off",
-        "volume up or down", "battery", "live view", "stop", "help", "scan this",
+        "take a picture", "start or stop voice chat", "what am I looking at", "read this", "translate", "set a timer",
+        "volume up or down", "battery", "live view", "stop", "help", "describe my last photo",
     )
 
     /** 4.0: what "what can I say" speaks. */
-    const val HELP_SPEECH = "Try: take a picture, what am I looking at, read this, translate, flashlight on, or say stop. Or just ask me in your own words."
+    const val HELP_SPEECH = "Try: take a picture, what am I looking at, read this, translate, set a timer, or say stop. Or just ask me in your own words."
 
     /** 4.0: the short list for the screen: the 12 core commands, then the others under "Also works". */
     fun coreHelpText(): String = buildString {

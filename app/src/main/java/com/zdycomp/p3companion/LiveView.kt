@@ -555,8 +555,6 @@ class PreviewRecorder(
 class LiveViewScreen(private val a: MainActivity) : Screen {
     override val label = "Live view"
 
-    private enum class Mode { VIDEO, TESTING, SNAPSHOT }
-
     private val main = Handler(Looper.getMainLooper())
     private var pipeline: VideoPipeline? = null
     private var texture: TextureView? = null
@@ -569,7 +567,6 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     private var gridView: View? = null
     private var flashView: View? = null
     private var modeBox: LinearLayout? = null
-    private var probeLine: TextView? = null
     /** 3.4: rate, size and ack line under the mode chip while video plays. */
     private var rateLine: TextView? = null
     /** 3.4: (time, pictures shown, bytes received) once a second, for 5-second averages. */
@@ -595,28 +592,18 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     private val hideControls = Runnable { fsControls?.animate()?.alpha(0f)?.setDuration(200)?.withEndAction { fsControls?.visibility = View.GONE }?.start() }
     /** 3.6: true while the Bluetooth link is down and the screen waits to open live view again. */
     private var linkDown = false
-    private var qualityRun = false
     private val glassesListener = XkGlasses.Listener { onGlassesChanged() }
 
-    private var mode = Mode.VIDEO
-    private var autoProbed = false
+    /** 4.3.0: "no picture yet" was said for this opening. */
+    private var noPictureSaid = false
     private var videoSeen = false
     /** 3.3: small JPEG live pictures shown (some firmware sends the preview as pictures). */
     @Volatile private var jpegShown = 0L
     @Volatile private var jpegDecoding = false
     private var lastJpegShown = 0L
 
-    // Snapshot view
-    private var snapRunning = false
-    private var snapBusy = false
-    private var snapCurrent: Uri? = null
+    /** The last JPEG live picture (some firmware sends the preview as pictures). */
     private var snapBitmap: Bitmap? = null
-    private val snapKept = mutableSetOf<Uri>()
-    private var snapCount = 0
-    private var snapLastAt = 0L
-    private var snapEveryMs = 0L
-    private var snapNote: String? = null
-    private var snapToken = 0
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -637,7 +624,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     private fun applyLiveSharpen() {
         val tv = texture ?: return
         if (android.os.Build.VERSION.SDK_INT < 33) return
-        if (!a.prefs.liveSharpenLive || mode == Mode.SNAPSHOT) {
+        if (!a.prefs.liveSharpenLive) {
             if (sharpenOn) { tv.setRenderEffect(null); sharpenOn = false }
             return
         }
@@ -688,14 +675,9 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
                 "Connect your glasses first, then open Live view again.", "Go to the Glasses tab") { a.show(MainActivity.TAB_GLASSES) })
             return ui.screen("Live view", col, back = { a.goBack() })
         }
-        autoProbed = false
+        noPictureSaid = false
         videoSeen = false
         linkDown = false
-        qualityRun = false
-        snapKept.clear()
-        snapCount = 0
-        snapEveryMs = 0
-        snapNote = null
         zoom = 1f; panX = 0f; panY = 0f
 
         val frame = FrameLayout(a).apply {
@@ -714,7 +696,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         val img = ImageView(a).apply {
             scaleType = ImageView.ScaleType.MATRIX
             visibility = View.GONE
-            contentDescription = "Latest snapshot from the glasses"
+            contentDescription = "Latest picture from the glasses"
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTransform() }
         }
         snapImage = img
@@ -783,17 +765,23 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         controls.addView(ui.iconButton(R.drawable.ic_photo_camera, "Save a snapshot", IconBtn.TONAL) { snapshot() }.apply {
             layoutParams = LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)); setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
         })
-        val recBtn = RecordButton(a, ui, s.outline).apply {
-            contentDescription = "Record to phone"
-            setOnClickListener { toggleRecording() }
-        }
-        recordButton = recBtn
-        controls.addView(recBtn, LinearLayout.LayoutParams(ui.dp(72), ui.dp(72)).apply { marginStart = ui.dp(24); marginEnd = ui.dp(24) })
+        // 4.3.0: recording and the sharp snapshot are experiments (Settings › Advanced › Experiments).
+        val canRecord = a.prefs.experiment(Experiment.RECORD_LIVE)
+        if (canRecord) {
+            val recBtn = RecordButton(a, ui, s.outline).apply {
+                contentDescription = "Record to phone"
+                setOnClickListener { toggleRecording() }
+            }
+            recordButton = recBtn
+            controls.addView(recBtn, LinearLayout.LayoutParams(ui.dp(72), ui.dp(72)).apply { marginStart = ui.dp(24); marginEnd = ui.dp(24) })
+        } else controls.addView(View(a), LinearLayout.LayoutParams(ui.dp(16), 1))
         // 4.1: the sharp snapshot: the last 16 live pictures aligned and combined at once.
-        controls.addView(ui.iconButton(R.drawable.ic_auto_awesome, "Sharp snapshot (last 16 pictures combined)", IconBtn.TONAL) { sharpSnapshot() }.apply {
-            layoutParams = LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)).apply { marginEnd = ui.dp(8) }
-            setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
-        })
+        if (a.prefs.experiment(Experiment.KEEP_LIVE_PICTURES)) {
+            controls.addView(ui.iconButton(R.drawable.ic_auto_awesome, "Sharp snapshot (last 16 pictures combined)", IconBtn.TONAL) { sharpSnapshot() }.apply {
+                layoutParams = LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)).apply { marginEnd = ui.dp(8) }
+                setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
+            })
+        }
         controls.addView(ui.iconButton(R.drawable.ic_grid, "Rule-of-thirds grid", if (showGrid) IconBtn.TONAL else IconBtn.OUTLINED) {
             showGrid = !showGrid
             gridView?.visibility = if (showGrid) View.VISIBLE else View.GONE
@@ -808,18 +796,13 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
             fontFeatureSettings = "tnum"
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        col.addView(recordLabel)
+        if (canRecord) col.addView(recordLabel)
 
         val pb = ui.column().apply { setPadding(0, ui.dp(12), 0, 0) }
         pictureBox = pb
         col.addView(pb)
         renderPicture()
 
-        col.addView(ui.banner(
-            "The glasses can't send sound while they stream; turn on \"Record with the phone's mic\" for sound. " +
-                "Saved to Movies › ${a.prefs.albumName}.",
-            Tone.NEUTRAL,
-        ).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = ui.dp(16) })
 
         val p = VideoPipeline(a.applicationContext, a.prefs.albumName)
         // 4.2 "Save that": keep the last 30 s while live view runs (Settings › Capture).
@@ -833,7 +816,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
                 texFrames++
                 // 4.1: the last 16 pictures for a zero-lag sharp snapshot (a GPU copy of 320×240, about 1 ms).
-                if (a.prefs.liveBurstRing && mode == Mode.VIDEO) { val (vw, vh) = p.size; liveRing.add(tv, vw, vh) }
+                if (a.prefs.liveBurstRing) { val (vw, vh) = p.size; liveRing.add(tv, vw, vh) }
             }
         }
         g.videoSink = { p.offer(it) }
@@ -841,7 +824,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         jpegShown = 0
         g.jpegSink = { bytes -> showJpegFrame(bytes) }
         g.previewStateSink = { open ->
-            if (!open && active && mode == Mode.VIDEO && !qualityRun) {
+            if (!open && active) {
                 val down = g.state == XkGlasses.State.IDLE || g.state == XkGlasses.State.CONNECTING
                 p.stopRecording(if (down) "Bluetooth dropped; the recording so far was saved." else "The glasses stopped the video; the recording was saved.")
                 showStatus(if (down) "Bluetooth dropped. Reconnecting…" else "The glasses closed the live view.", spinning = down)
@@ -854,7 +837,6 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         // The glasses can't stream video while their mic link is in use (an idle voice session lets go of it).
         a.assistant.releaseAudio()
         val route = a.assistant.route
-        mode = Mode.VIDEO
         if (route.active) {
             showStatus("The glasses' mic is in use (voice chat or recording).", spinning = false)
             col.addView(ui.banner("The mic is in use, so the glasses can't stream.", Tone.WARN), 1)
@@ -878,11 +860,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         return screen
     }
 
-    /** Video when it can work on these glasses, otherwise straight to Snapshot view (a "none" from an older test is tested again). */
-    private fun start() {
-        val p = a.prefs
-        if (p.livePath == XkGlasses.LIVE_NONE && p.liveProbeVersion >= XkGlasses.PROBE_VERSION) startSnapshots() else open()
-    }
+    private fun start() = open()
 
     /** A whole JPEG live picture from the glasses (reader thread): decoded off the main thread, extra ones dropped. */
     private fun showJpegFrame(bytes: ByteArray) {
@@ -893,7 +871,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
             a.runOnUiThread {
                 jpegDecoding = false
                 if (bmp == null) return@runOnUiThread
-                if (!active || mode == Mode.SNAPSHOT) { bmp.recycle(); return@runOnUiThread }
+                if (!active) { bmp.recycle(); return@runOnUiThread }
                 val old = snapBitmap
                 snapImage?.setImageBitmap(bmp); (snapImage?.drawable as? android.graphics.drawable.BitmapDrawable)?.isFilterBitmap = true
                 snapImage?.visibility = View.VISIBLE
@@ -913,13 +891,13 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     }
 
     private fun open() {
-        mode = Mode.VIDEO
         snapImage?.visibility = View.GONE
+        noPictureSaid = false
         openedAt = SystemClock.elapsedRealtime()
         showStatus("Opening live view…", spinning = true)
         renderMode()
         a.glasses.openPreview { msg ->
-            if (!active || mode != Mode.VIDEO) return@openPreview
+            if (!active) return@openPreview
             // 4.1.1: the open may have stepped down the detail settings; the 6 s wait starts now.
             openedAt = SystemClock.elapsedRealtime()
             if (msg != null) showStatus(msg, spinning = false)
@@ -937,17 +915,15 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
             XkGlasses.State.IDLE, XkGlasses.State.CONNECTING -> if (!linkDown) {
                 linkDown = true
                 pipeline?.stopRecording("Bluetooth dropped; the recording so far was saved.")
-                if (mode == Mode.VIDEO) showStatus("Bluetooth dropped. Reconnecting…", spinning = true)
+                showStatus("Bluetooth dropped. Reconnecting…", spinning = true)
                 // With auto-reconnect off in Settings, this screen still asks once.
                 if (!a.prefs.autoReconnect) main.postDelayed({ if (active && linkDown && g.state == XkGlasses.State.IDLE) g.reconnectSaved() }, 3_000)
             }
             XkGlasses.State.READY -> if (linkDown) {
                 linkDown = false
                 g.addLog("Live view: the glasses are back; opening live view again")
-                if (mode == Mode.VIDEO) {
-                    showStatus("Reconnected. Opening live view…", spinning = true)
-                    main.postDelayed({ if (active && !linkDown && mode == Mode.VIDEO && a.glasses.state == XkGlasses.State.READY) open() }, 1_000)
-                }
+                showStatus("Reconnected. Opening live view…", spinning = true)
+                main.postDelayed({ if (active && !linkDown && a.glasses.state == XkGlasses.State.READY) open() }, 1_000)
             }
             XkGlasses.State.BUSY -> {}
         }
@@ -958,72 +934,21 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     private fun renderMode() {
         val box = modeBox ?: return
         val ui = a.ui
-        val s = ui.s
-        val p = a.prefs
         box.removeAllViews()
-        probeLine = null
         rateLine = null
         val card = ui.tonalCard()
-        when (mode) {
-            Mode.VIDEO -> {
-                card.addView(ui.statusChip(if (videoSeen) "Mode: live video" else "Mode: live video, waiting for the first picture",
-                    if (videoSeen) Tone.GOOD else Tone.BUSY, pulse = !videoSeen))
-                val via = p.livePath?.takeIf { it != XkGlasses.LIVE_NONE }
-                card.addView(ui.body(
-                    "Video comes straight from the glasses' camera over Bluetooth" + (via?.let { ", using command $it" } ?: "") + ". " +
-                        if (videoSeen) "Pinch to zoom, drag to look around, double-tap to reset."
-                        else "If nothing arrives within 6 seconds the app tests which live view command your glasses answer.",
-                    muted = true, sizeSp = 13f,
-                ).apply { setPadding(0, ui.dp(8), 0, 0) })
-                val rl = ui.mono("").apply { setPadding(0, ui.dp(8), 0, 0); maxLines = 4; visibility = View.GONE }
-                rateLine = rl
-                card.addView(rl)
-                card.addView(ui.button("Use snapshot view instead", Btn.TEXT, R.drawable.ic_photo_camera, full = false) { startSnapshots() })
-            }
-            Mode.TESTING -> {
-                card.addView(ui.statusChip(if (qualityRun) "Mode: trying higher quality" else "Mode: testing live view", Tone.BUSY, pulse = true))
-                card.addView(ui.body(
-                    if (qualityRun) "Each setting is opened for 3 seconds and closed again; the size, pictures a second and " +
-                        "kilobits a second of each are logged. This takes under a minute, then the standard picture comes back."
-                    else "No video arrived, so the app is trying each live view command these glasses might use, listening up to " +
-                        "10 seconds after each one the glasses accept, asking for frames and closing it again. This takes about a minute; " +
-                        "taps on the glasses are ignored meanwhile.",
-                    muted = true, sizeSp = 13f,
-                ).apply { setPadding(0, ui.dp(8), 0, 0) })
-                val line = ui.mono("Starting…").apply { setPadding(0, ui.dp(8), 0, 0); maxLines = 3 }
-                probeLine = line
-                card.addView(line)
-            }
-            Mode.SNAPSHOT -> {
-                card.addView(ui.statusChip(if (snapRunning) "Mode: snapshot view" else "Mode: snapshot view, stopped",
-                    if (snapRunning) Tone.INFO else Tone.NEUTRAL))
-                card.addView(ui.body(
-                    "Snapshot view, about one picture every few seconds. The app takes a photo with the glasses, shows it here " +
-                        "and takes the next one. It isn't live video: " +
-                        (p.liveProbeSummary ?: "your glasses don't send live video over Bluetooth."),
-                    muted = true, sizeSp = 13f,
-                ).apply { setPadding(0, ui.dp(8), 0, 0) })
-                snapNote?.let { card.addView(ui.text(it, Type.BODY_SMALL, s.onSurfaceVariant).apply { setPadding(0, ui.dp(6), 0, 0) }) }
-                a.glasses.wifiFound.takeIf { it.isNotEmpty() }?.let { w ->
-                    card.addView(ui.text("On Wi-Fi the glasses show up as ${w.joinToString(", ")}. The app doesn't use that yet.",
-                        Type.BODY_SMALL, s.onSurfaceVariant).apply { setPadding(0, ui.dp(6), 0, 0) })
-                }
-                card.addView(ui.buttonRow(
-                    if (snapRunning) ui.button("Stop", Btn.TONAL, R.drawable.ic_stop, full = false) { stopSnapshots(); renderMode() }
-                    else ui.button("Start", Btn.FILLED, R.drawable.ic_play, full = false) { startSnapshots() },
-                    ui.button("Save this one", Btn.OUTLINED, R.drawable.ic_photo_library, full = false) { keepCurrent() },
-                    ui.button("Test live video again", Btn.TEXT, R.drawable.ic_refresh, full = false) { runProbe(auto = false) },
-                ).apply { setPadding(0, ui.dp(8), 0, 0) })
-                card.addView(ui.switchRow(
-                    "Keep every snapshot",
-                    "Off: each snapshot is deleted after it's shown, unless you tap Save this one",
-                    p.keepSnapshots, R.drawable.ic_photo_library,
-                ) { p.keepSnapshots = it })
-            }
-        }
+        card.addView(ui.statusChip(if (videoSeen) "Live video" else "Live video, waiting for the first picture",
+            if (videoSeen) Tone.GOOD else Tone.BUSY, pulse = !videoSeen))
+        card.addView(ui.body(
+            "Straight from the glasses' camera over Bluetooth. " +
+                if (videoSeen) "Pinch to zoom, drag to look around, double-tap to reset."
+                else "If no picture comes, the app opens it once more by itself.",
+            muted = true, sizeSp = 13f,
+        ).apply { setPadding(0, ui.dp(8), 0, 0) })
+        val rl = ui.mono("").apply { setPadding(0, ui.dp(8), 0, 0); maxLines = 4; visibility = View.GONE }
+        rateLine = rl
+        card.addView(rl)
         box.addView(card)
-        recordButton?.isEnabled = mode == Mode.VIDEO
-        recordButton?.alpha = if (mode == Mode.VIDEO) 1f else 0.4f
     }
 
     /** 3.6: the Picture card: quality, fit or fill, rotation and what snapshots and recordings get. */
@@ -1035,25 +960,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         box.removeAllViews()
         val card = ui.card()
         card.addView(ui.heading("Picture", R.drawable.ic_videocam))
-        val hq = p.liveQualitySize
-        if (p.liveQualityData != null && hq != null) {
-            card.addView(ui.choiceRow("Quality", listOf("Standard 320×240", "High ${hq.first}×${hq.second}"), if (p.liveQualityHigh) 1 else 0) { i ->
-                val want = i == 1
-                if (want != p.liveQualityHigh) { p.liveQualityHigh = want; switchQuality() }
-            })
-        } else {
-            card.addView(ui.text("Quality: " + (pipeline?.size?.let { "${it.first}×${it.second}" } ?: "320×240") +
-                (if (p.liveQualityAt > 0) ", the only size these glasses sent" else ""), Type.BODY_MEDIUM, s.onSurface).apply {
-                setPadding(0, ui.dp(8), 0, 0)
-            })
-        }
-        // 4.1.1: the detail (bitrate) setting the live view opens with. 4.1.2: Smooth ([01], 30 fps) or Detail first.
-        val detail = p.liveDetailData ?: VideoQuality.ladder(p.liveDetailFirst).first()
-        card.addView(ui.text("Live view: ${if (p.liveDetailFirst) "Detail" else "Smooth"} · [${VideoQuality.hex(detail)}] ${VideoQuality.detailName(detail) ?: ""}" +
-            (if (p.liveDetailData == null) ", tried first; steps down by itself if no picture comes" else ", the one that worked last") +
-            ". Change it in Settings › Capture.", Type.BODY_SMALL, s.onSurfaceVariant).apply { setPadding(0, ui.dp(4), 0, 0) })
-        p.liveQualityReport?.let { card.addView(ui.text("Last try: $it", Type.BODY_SMALL, s.onSurfaceVariant).apply { setPadding(0, ui.dp(4), 0, 0) }) }
-        card.addView(ui.button("Try higher quality", Btn.TEXT, R.drawable.ic_auto_awesome, full = false) { askTryQuality() })
+        card.addView(ui.text("Quality: " + a.glasses.qualityLabel, Type.BODY_MEDIUM, s.onSurface).apply { setPadding(0, ui.dp(8), 0, 0) })
         card.addView(ui.choiceRow("Shape", listOf("Fit", "Fill"), if (p.liveFill) 1 else 0) { i ->
             p.liveFill = i == 1
             zoom = 1f; panX = 0f; panY = 0f
@@ -1077,11 +984,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         // 4.0: the full enhancement for snapshots, and sharpening of the live picture itself.
         card.addView(ui.switchRow("Enhance snapshots", "Denoised, Lanczos ${p.enhanceScale}× upscaled and sharpened (Settings › Pictures); replaces the two above",
             p.enhancePhotos, R.drawable.ic_auto_awesome) { p.enhancePhotos = it })
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            card.addView(ui.switchRow("Sharpen the live picture", "A light 3×3 sharpening on the phone; turns itself off if it drops below 25 pictures a second",
-                p.liveSharpenLive, R.drawable.ic_contrast) { on -> p.liveSharpenLive = on; applyLiveSharpen() })
-        }
-        card.addView(ui.switchRow("Record with the phone's mic", "Adds sound from the phone to recordings (the glasses can't send sound while streaming)",
+        if (p.experiment(Experiment.RECORD_LIVE)) card.addView(ui.switchRow("Record with the phone's mic", "Adds sound from the phone to recordings (the glasses can't send sound while streaming)",
             p.liveRecordAudio, R.drawable.ic_mic) { on -> if (on) a.withMic { p.liveRecordAudio = true } else p.liveRecordAudio = false })
         box.addView(card)
     }
@@ -1091,7 +994,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     private fun videoSize(): Pair<Int, Int> {
         val p = pipeline
         if (p != null && p.received > 0) return p.size
-        snapBitmap?.takeIf { !it.isRecycled }?.let { if (mode == Mode.SNAPSHOT || jpegShown > 0) return it.width to it.height }
+        snapBitmap?.takeIf { !it.isRecycled }?.let { if (jpegShown > 0) return it.width to it.height }
         return p?.size ?: (320 to 240)
     }
 
@@ -1265,200 +1168,11 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         return false
     }
 
-    // ---------------- 3.6: try higher quality ----------------
-
-    private fun askTryQuality() {
-        val g = a.glasses
-        if (g.state != XkGlasses.State.READY) { a.toast("Connect the glasses first (they must not be busy)."); return }
-        a.ui.dialog(
-            "Try higher quality?",
-            "Live view closes for under a minute while 6 settings are tried, 3 seconds each, each closed again before the next. " +
-                "Then the picture comes back. The most detailed setting that sends video is kept for live view; " +
-                "a bigger picture is only used if one is found and you pick High.",
-            icon = R.drawable.ic_videocam, confirm = "Try it", dismiss = "Cancel",
-        ) { runQuality(); true }
-    }
-
-    private fun runQuality() {
-        val g = a.glasses
-        stopSnapshots()
-        pipeline?.stopRecording("Stopped for the quality test; the video was saved.")
-        qualityRun = true
-        mode = Mode.TESTING
-        renderMode()
-        snapImage?.visibility = View.GONE
-        showStatus("Trying higher quality settings…", spinning = true)
-        g.runQualityProbe(onLine = { line -> if (active && qualityRun) probeLine?.text = line }) { res ->
-            qualityRun = false
-            if (!active) return@runQualityProbe
-            a.toast(if (res.best != null) "Higher quality found: ${res.best.width}×${res.best.height}." else res.summary)
-            mode = Mode.VIDEO
-            renderMode()
-            renderPicture()
-            open()
-        }
-    }
-
-    /** Quality changed: close the live view and open it again with the new setting, 1.6 s apart. */
-    private fun switchQuality() {
-        if (mode != Mode.VIDEO) return
-        pipeline?.stopRecording("Quality changed; the video so far was saved.")
-        a.glasses.closePreview(immediate = true)
-        showStatus("Switching to ${a.glasses.qualityLabel}…", spinning = true)
-        main.postDelayed({ if (active && mode == Mode.VIDEO) open() }, XkGlasses.LIVE_DEBOUNCE_MS + 100)
-    }
-
-    // ---------------- live view test ----------------
-
-    private fun runProbe(auto: Boolean) {
-        val g = a.glasses
-        stopSnapshots()
-        mode = Mode.TESTING
-        renderMode()
-        snapImage?.visibility = View.GONE
-        showStatus(
-            if (auto) "No video after 6 seconds. Testing which live view command your glasses answer…"
-            else "Testing which live view command your glasses answer…",
-            spinning = true,
-        )
-        a.withNearbyWifi { wifi ->
-            // 3.5: the test runs inside this screen's session: video that works stays open, no close and reopen.
-            g.runLiveProbe(onLine = { line -> if (active && mode == Mode.TESTING) probeLine?.text = line }, wifi = wifi, keepOpen = true) { res ->
-                if (!active) { if (res.keptOpen) g.closePreview(); return@runLiveProbe }
-                when {
-                    res.path != null && res.keptOpen -> {
-                        a.toast("Live video works with command ${res.path}.")
-                        mode = Mode.VIDEO
-                        openedAt = SystemClock.elapsedRealtime()
-                        renderMode()
-                    }
-                    res.path != null -> { a.toast("Live video works with command ${res.path}."); open() }
-                    res.complete -> startSnapshots()
-                    else -> {
-                        mode = Mode.VIDEO
-                        renderMode()
-                        showStatus(res.summary, spinning = false)
-                    }
-                }
-            }
-        }
-    }
-
-    // ---------------- snapshot view ----------------
-
-    private fun startSnapshots() {
-        val g = a.glasses
-        if (mode == Mode.VIDEO) {
-            pipeline?.stopRecording(null)
-            g.closePreview(immediate = true)
-        }
-        mode = Mode.SNAPSHOT
-        snapRunning = true
-        snapNote = null
-        snapImage?.visibility = View.VISIBLE
-        if (snapBitmap == null) showStatus("Taking the first picture…", spinning = true) else statusBox?.visibility = View.GONE
-        renderMode()
-        nextSnap(++snapToken)
-    }
-
-    private fun stopSnapshots() {
-        snapRunning = false
-        snapToken++
-    }
-
-    /** Why a snapshot can't be taken right now, or null. Never during a recording or an import. */
-    private fun snapBlocker(): String? {
-        val g = a.glasses
-        return when {
-            g.state == XkGlasses.State.IDLE || g.state == XkGlasses.State.CONNECTING -> "Waiting for the glasses to connect…"
-            g.recording -> "Paused: the glasses are recording video."
-            a.recorder.recording || a.recorder.starting -> "Paused: the voice recorder is on."
-            a.importer.running -> "Paused while files are being imported."
-            g.probing -> "Paused while the live view test runs."
-            g.state == XkGlasses.State.BUSY -> "Waiting for the glasses to finish…"
-            else -> null
-        }
-    }
-
-    private fun nextSnap(token: Int) {
-        if (!active || !snapRunning || token != snapToken || snapBusy) return
-        val blocker = snapBlocker()
-        if (blocker != null) {
-            if (snapNote != blocker) { snapNote = blocker; renderMode() }
-            if (snapBitmap == null) showStatus(blocker, spinning = false)
-            main.postDelayed({ nextSnap(token) }, 2_000)
-            return
-        }
-        if (snapNote != null) { snapNote = null; renderMode() }
-        snapBusy = true
-        val startedAt = SystemClock.elapsedRealtime()
-        a.glasses.takePhoto(onDone = { uri ->
-            snapBusy = false
-            if (!active || !snapRunning || token != snapToken) {
-                if (uri != null && !a.prefs.keepSnapshots) deleteSnapshot(uri)
-                return@takePhoto
-            }
-            if (uri == null) {
-                snapNote = "That picture didn't arrive: ${a.glasses.lastError ?: "no answer"}. Trying again…"
-                renderMode()
-                main.postDelayed({ nextSnap(token) }, 1_000)
-                return@takePhoto
-            }
-            val now = SystemClock.elapsedRealtime()
-            snapEveryMs = if (snapLastAt == 0L) now - startedAt else now - snapLastAt
-            snapLastAt = now
-            showSnapshot(uri)
-            // 3.3: replies no longer time out, so the next picture can be asked for at once.
-            main.post { nextSnap(token) }
-        }, announce = false, auto = true)
-    }
-
-    private fun showSnapshot(uri: Uri) {
-        val cr = a.contentResolver
-        Thread {
-            val bmp = runCatching { ImagePrep.thumbnail(cr, uri, 1280) }.getOrNull()
-            a.runOnUiThread {
-                if (!active) { bmp?.recycle(); if (!a.prefs.keepSnapshots && uri !in snapKept) deleteSnapshot(uri); return@runOnUiThread }
-                if (bmp != null) {
-                    val old = snapBitmap
-                    snapImage?.setImageBitmap(bmp); (snapImage?.drawable as? android.graphics.drawable.BitmapDrawable)?.isFilterBitmap = true
-                    snapBitmap = bmp
-                    old?.recycle()
-                    statusBox?.visibility = View.GONE
-                    layoutFrame(bmp.width to bmp.height)
-                    applyTransform()
-                }
-                val previous = snapCurrent
-                snapCurrent = uri
-                snapCount++
-                if (previous != null && previous != uri && !a.prefs.keepSnapshots && previous !in snapKept) deleteSnapshot(previous)
-            }
-        }.start()
-    }
-
-    private fun keepCurrent() {
-        val u = snapCurrent ?: run { a.toast("No snapshot yet."); return }
-        if (a.prefs.keepSnapshots) { a.toast("Every snapshot is being kept already."); return }
-        snapKept += u
-        a.toast("Kept in Pictures › ${a.prefs.albumName}.")
-    }
-
-    private fun deleteSnapshot(uri: Uri) {
-        val cr = a.contentResolver
-        Thread { runCatching { cr.delete(uri, null, null) } }.start()
-    }
-
     // ---------------- updates ----------------
 
     private fun update() {
         val p = pipeline ?: return
         val g = a.glasses
-        if (mode == Mode.SNAPSHOT) {
-            stats?.text = if (snapCount == 0) "Snapshot view" else
-                "Snapshot $snapCount" + if (snapEveryMs > 0) " · every ${(snapEveryMs + 500) / 1000} s" else ""
-            recPill?.visibility = View.GONE
-            return
-        }
         val shownNow = p.shown
         lastShown = shownNow
         val (w, h) = p.size
@@ -1479,14 +1193,13 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         val live = p.lastRenderAt != 0L && now - p.lastRenderAt < 1_500
         val lat = p.latencyMs.takeIf { it >= 0 }?.let { " · ~${it.toInt()} ms" } ?: ""
         stats?.text = when {
-            mode == Mode.TESTING -> if (qualityRun) "Trying quality…" else "Testing…"
             linkDown -> "Reconnecting…"
             jpegs > 0 && p.received == 0L -> "Pictures · $jfps fps"
             else -> (if (live) "● Live$lat · " else if (p.received > 0) "Paused · " else "") +
                 "${w}×$h · $fpsText fps · ${"%.0f".format(Locale.US, kbps)} kbps" + if (p.dropped > 0) " · ${p.dropped} dropped" else ""
         }
         rateLine?.let { rl ->
-            if (mode == Mode.VIDEO && p.received > 0) {
+            if (p.received > 0) {
                 rl.visibility = View.VISIBLE
                 rl.text = "${w}×$h · $fpsText fps · ${"%.0f".format(Locale.US, kbps)} kbps (5 s average) · ${g.qualityLabel}\n" +
                     "Latency: " + (p.latencyMs.takeIf { it >= 0 }?.let { "%.0f ms from the last fragment to the screen".format(Locale.US, it) } ?: "measuring") +
@@ -1497,13 +1210,15 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         }
         if (p.received > 0 || jpegs > 0) {
             if (!linkDown) statusBox?.visibility = View.GONE
-            if (!videoSeen) { videoSeen = true; if (mode == Mode.VIDEO) renderMode() }
-        } else if (mode == Mode.VIDEO && openedAt != 0L && !autoProbed && !linkDown && SystemClock.elapsedRealtime() - openedAt > AUTO_PROBE_MS &&
+            if (!videoSeen) { videoSeen = true; renderMode() }
+        } else if (openedAt != 0L && !noPictureSaid && !linkDown && SystemClock.elapsedRealtime() - openedAt > NO_PICTURE_MS &&
             !g.liveOpening && g.preview != XkGlasses.Preview.BUSY && g.state == XkGlasses.State.READY) {
-            autoProbed = true
-            runProbe(auto = true)
+            // 4.3.0: XkGlasses already opened it once more; say so plainly instead of testing commands.
+            noPictureSaid = true
+            g.addLog("Live view: no picture ${NO_PICTURE_MS / 1000} s after opening")
+            showStatus("No picture from the glasses. Fold and unfold them, or close live view and open it again.", spinning = false)
         }
-        if (!linkDown && mode == Mode.VIDEO && p.received > 0 && now - p.lastAuAt < 1_000 && statusBox?.visibility == View.VISIBLE &&
+        if (!linkDown && p.received > 0 && now - p.lastAuAt < 1_000 && statusBox?.visibility == View.VISIBLE &&
             status?.text?.startsWith("Reconnected") == true) statusBox?.visibility = View.GONE
         val since = p.recordingSince
         if (since != 0L) {
@@ -1520,14 +1235,13 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         } else {
             recordButton?.recording = false
             recordButton?.contentDescription = "Record to phone"
-            recordLabel?.text = if (mode == Mode.VIDEO) "Record to phone" else "Recording needs live video"
+            recordLabel?.text = "Record to phone"
             recPill?.visibility = View.GONE
         }
     }
 
     private fun toggleRecording() {
         val p = pipeline ?: return
-        if (mode != Mode.VIDEO) { a.toast("Recording to the phone needs live video."); return }
         if (p.recordingSince != 0L) { a.ui.haptic(recordButton, Haptic.END); p.stopRecording(null); return }
         val go = { withMic: Boolean ->
             a.ui.haptic(recordButton, Haptic.START)
@@ -1551,17 +1265,14 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
 
     /** 4.1: the last 16 live pictures, aligned and combined into one sharper 2× (or 3×) picture; the live view isn't touched. */
     internal fun sharpSnapshot() {
-        if (mode != Mode.VIDEO) { a.toast("Sharp snapshot needs live video; in snapshot view use Burst photo instead."); return }
-        if (!a.prefs.liveBurstRing) { a.toast("Turn on \"Keep the last 16 live pictures\" in Settings › Pictures first."); return }
+        if (!a.prefs.liveBurstRing) { a.toast("Turn on \"${Experiment.KEEP_LIVE_PICTURES.label}\" in Settings › Advanced › Experiments first."); return }
         val frames = liveRing.snapshot()
         if (frames.size < 4) { a.toast("Live view hasn't shown enough pictures yet."); return }
         flashView?.let { f -> if (!a.ui.reduceMotion) { f.alpha = 0f; f.animate().alpha(0.6f).setDuration(60).withEndAction { f.animate().alpha(0f).setDuration(90).start() }.start() } }
         a.toast("Combining ${frames.size} live pictures…")
         BurstCapture.liveBurst(a, frames, liveRing.w, liveRing.h, a.prefs.liveRotation) { uri, line ->
             a.glasses.addLog(line)
-            // 4.1.2: Sharp snapshot prefers Smooth (16 pictures in about half a second, so less moves between them).
-            val hint = if (uri != null) VideoQuality.sharpSnapshotHint(a.glasses.liveOpenData) else null
-            a.toast(if (uri != null) "Sharp snapshot saved." + (hint?.let { " $it" } ?: "") else line)
+            a.toast(if (uri != null) "Sharp snapshot saved." else line)
             if (uri != null) a.refreshGalleryIfShown()
         }
     }
@@ -1570,7 +1281,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     internal fun frameBitmap(): Bitmap? {
         val jpegOnly = jpegShown > 0 && (pipeline?.received ?: 0L) == 0L
         val (vw, vh) = pipeline?.size ?: (320 to 240)
-        val raw = (if (jpegOnly || mode == Mode.SNAPSHOT) snapBitmap?.let { it.copy(Bitmap.Config.ARGB_8888, false) }
+        val raw = (if (jpegOnly) snapBitmap?.let { it.copy(Bitmap.Config.ARGB_8888, false) }
             else texture?.takeIf { it.isAvailable }?.let { runCatching { it.getBitmap(vw, vh) }.getOrNull() }) ?: return null
         val rotation = a.prefs.liveRotation
         if (rotation == 0) return raw
@@ -1581,7 +1292,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     /** 4.2 "Save that": the last 30 seconds of live video to the album; [done] gets the spoken result. */
     internal fun saveClip(done: (String) -> Unit) {
         val p = pipeline ?: run { done("Open live view first."); return }
-        if (p.clipRing == null) { done("Turn on \"Keep the last 30 seconds\" on the Features screen, then reopen live view."); return }
+        if (p.clipRing == null) { done("Turn on \"${Experiment.SAVE_CLIP.label}\" in Settings › Advanced › Experiments, then reopen live view."); return }
         p.saveClip { uri, secs ->
             if (uri != null) a.refreshGalleryIfShown()
             done(if (uri != null) VideoClipRing.spoken(secs) else "Live view hasn't sent enough video to save yet.")
@@ -1595,7 +1306,6 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     }
 
     internal fun snapshot() {
-        if (mode == Mode.SNAPSHOT) { keepCurrent(); return }
         val jpegOnly = jpegShown > 0 && (pipeline?.received ?: 0L) == 0L
         val (vw, vh) = pipeline?.size ?: (320 to 240)
         val raw = (if (jpegOnly) snapBitmap?.let { it.copy(Bitmap.Config.ARGB_8888, false) }
@@ -1684,13 +1394,9 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         main.removeCallbacks(ticker)
         main.removeCallbacks(hideControls)
         // Full screen stays on through a rebuild (coming back to the app); MainActivity ends it when another screen opens.
-        stopSnapshots()
-        snapCurrent?.let { u -> if (!a.prefs.keepSnapshots && u !in snapKept) deleteSnapshot(u) }
-        snapCurrent = null
         snapImage?.setImageDrawable(null)
         snapBitmap?.recycle()
         snapBitmap = null
-        snapLastAt = 0L
         val g = a.glasses
         g.removeListener(glassesListener)
         g.videoSink = null
@@ -1711,7 +1417,6 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         gridView = null
         flashView = null
         modeBox = null
-        probeLine = null
         rateLine = null
         rateSamples.clear()
         snapImage = null
@@ -1727,8 +1432,8 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     }
 
     private companion object {
-        /** No video this long after opening starts the live view test. */
-        const val AUTO_PROBE_MS = 6_000L
+        /** No picture this long after opening (the glasses re-open once by themselves before this) says so. */
+        const val NO_PICTURE_MS = 9_000L
         /** Full-screen controls hide this long after the last touch. */
         const val CONTROLS_HIDE_MS = 3_000L
         /** The live sharpening kernel: centre 1 + 4a, the four neighbours one video pixel away -a (as [ImageEnhance.sharpen3x3]). */

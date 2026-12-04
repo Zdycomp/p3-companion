@@ -24,7 +24,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.Executors
 
-/** Everything imported from the glasses: filter, sort, grid size, select several to share or delete. */
+/** What a gallery item is. */
+enum class MediaKind { PHOTO, VIDEO, AUDIO }
+
+/** Everything saved from the glasses: filter, sort, grid size, select several to share or delete. */
 class GalleryScreen(private val a: MainActivity) : Screen {
     override val label = "Gallery"
 
@@ -79,10 +82,10 @@ class GalleryScreen(private val a: MainActivity) : Screen {
         if (shown.isEmpty()) {
             body.addView(if (items.isEmpty()) ui.emptyState(
                 R.drawable.ic_photo_library, "Nothing here yet",
-                "Import from the glasses over the cable, or take photos on the Glasses tab. Everything lands in the " +
+                "Take a photo with the glasses' button or on the Home tab. Everything lands in the " +
                     "\"${a.prefs.albumName}\" album, so your phone's gallery shows it too.",
-                "Go to Import",
-            ) { a.show(MainActivity.TAB_IMPORT) } else ui.emptyState(
+                "Go to Home",
+            ) { a.show(MainActivity.TAB_HOME) } else ui.emptyState(
                 R.drawable.ic_photo_library, "Nothing of this type", "Pick another filter above.",
             ))
             root.addView(body, LinearLayout.LayoutParams(Ui.MATCH, 0, 1f))
@@ -211,9 +214,6 @@ class GalleryScreen(private val a: MainActivity) : Screen {
             if (one != null) add(SheetItem("Details", R.drawable.ic_info, "Pixel size and file size") { details(one) })
             if (one != null && one.kind == MediaKind.PHOTO) {
                 add(SheetItem("Ask the Assistant about it", R.drawable.ic_auto_awesome) { selecting = false; selected.clear(); a.askAboutPhoto(one.uri) })
-                add(SheetItem("Send to SupRevolt", R.drawable.ic_shield_scan, "Scan it on your own server") {
-                    selecting = false; selected.clear(); a.sendToSupRevolt(one.uri)
-                })
             }
             add(SheetItem(if (selected.size == shown.size) "Select none" else "Select all", R.drawable.ic_select_all) {
                 if (selected.size == shown.size) selected.clear() else selected.addAll(shown.map { it.uri })
@@ -350,7 +350,7 @@ class GalleryScreen(private val a: MainActivity) : Screen {
                 add("File size: " + JpegInfo.kb(item.size) + if (item.size >= 1_048_576) String.format(java.util.Locale.US, " (%.1f MB)", item.size / 1_048_576.0) else "")
                 if (item.durationMs > 0) add("Length: " + duration(item.durationMs))
                 add("Date: " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(item.date)))
-                if (item.name.startsWith("P3_probe")) add("Saved by Find full-size photos (Diagnostics)")
+                if (item.name.startsWith("P3_probe")) add("Saved by Find full-size photos (an earlier version)")
             }
             main.post { a.ui.dialog(item.name, lines.joinToString("\n"), R.drawable.ic_info) }
         }

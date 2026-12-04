@@ -50,20 +50,7 @@ class PhotoStatsTest {
         assertEquals(s(640, 480, 50), kept.last())
         val p = Prefs(FakeSharedPreferences())
         p.bluetoothPhotoSizes = PhotoStats.append(p.bluetoothPhotoSizes, listOf(s(640, 480, 70)))
-        p.cablePhotoSizes = listOf(s(1280, 960, 400))
         assertEquals(listOf(s(640, 480, 70)), p.bluetoothPhotoSizes)
-        assertEquals(listOf(s(1280, 960, 400)), p.cablePhotoSizes)
     }
 
-    @Test fun importedFileLinesAndTheImportsPhotos() {
-        val photo = ImportedFile("IMG_0001.JPG", MediaKind.PHOTO, 400 * 1024L, 1280, 960, sameBytes = true)
-        assertEquals("IMG_0001.JPG: 1280x960, 400 KB, byte-for-byte copy", photo.line())
-        assertEquals("IMG_0002.JPG: size unknown, 60 KB", ImportedFile("IMG_0002.JPG", MediaKind.PHOTO, 60 * 1024L).line())
-        assertEquals("VID_1.MP4: 12.0 MB", ImportedFile("VID_1.MP4", MediaKind.VIDEO, 12L * 1024 * 1024).line())
-        assertTrue(ImportedFile("a.jpg", MediaKind.PHOTO, 1024, 1, 1, sameBytes = false).line().contains("reads back different"))
-        val r = ImportResult(1, 1, 0, 0, emptyList(), 0, false,
-            listOf(photo, ImportedFile("VID_1.MP4", MediaKind.VIDEO, 5_000_000)))
-        assertEquals(listOf(PhotoStats.Size(1280, 960, 400 * 1024L)), r.photoSizes())
-        assertEquals("Imported 1 photo, 1 video.", r.summary())
-    }
 }

@@ -54,7 +54,6 @@ class GlassesScreen(private val a: MainActivity) : Screen {
     private var beeper: ToneGenerator? = null
     private var thumbUri: Uri? = null
     private var thumbBmp: Bitmap? = null
-    private var tipsOpen = false
 
     // Pairing new glasses
     private data class Found(val address: String, val name: String?, val bonded: Boolean)
@@ -99,12 +98,6 @@ class GlassesScreen(private val a: MainActivity) : Screen {
         }
         g.lastMessage?.takeIf { g.lastError == null }?.let { col.addView(ui.banner(it, Tone.GOOD)) }
 
-        if (connected && !g.signedIn && g.keylessReport.isNotEmpty()) {
-            val k = ui.outlinedCard()
-            k.addView(ui.heading("Without your key the glasses answered", R.drawable.ic_info))
-            k.addView(ui.body(g.keylessReport.joinToString("\n") { "• $it" }, muted = true, sizeSp = 13f))
-            col.addView(k)
-        }
 
         // Key setup sits right under the status: before connecting, or once connected without a key.
         if (!hasKey) col.addView(setupCard())
@@ -119,8 +112,8 @@ class GlassesScreen(private val a: MainActivity) : Screen {
         if (connected) col.addView(captureCard())
         else if (g.state == XkGlasses.State.IDLE) col.addView(connectCard(hasKey))
 
-        col.addView(torchCard())
-        col.addView(recorderCard())
+        if (a.prefs.experiment(Experiment.FLASHLIGHT)) col.addView(torchCard())
+        if (a.prefs.experiment(Experiment.VOICE_MEMO)) col.addView(recorderCard())
 
         // Pick the glasses from paired devices, or pair new ones
         if (g.state == XkGlasses.State.IDLE) {
@@ -129,15 +122,11 @@ class GlassesScreen(private val a: MainActivity) : Screen {
         }
 
         if (hasKey) col.addView(keyCard())
-        col.addView(tipsCard())
         if (a.prefs.showLog) col.addView(logCard())
-        col.addView(ui.button("Scan with SupRevolt", Btn.TONAL, R.drawable.ic_shield_scan) { a.showSupRevolt() })
-        col.addView(ui.button("Wi-Fi", Btn.TONAL, R.drawable.ic_wifi) { a.showWifi() })
-        col.addView(ui.button("Diagnostics and connection log", Btn.TONAL, R.drawable.ic_build) { a.showDiagnostics() })
 
         val actions = buildList {
-            if (connected) add(BarAction(R.drawable.ic_refresh, "Refresh battery and counts") { g.refresh(); a.toast("Refreshing…") })
-            add(BarAction(R.drawable.ic_build, "Diagnostics") { a.showDiagnostics() })
+            if (connected) add(BarAction(R.drawable.ic_refresh, "Refresh battery") { g.refresh(); a.toast("Refreshing…") })
+            add(BarAction(R.drawable.ic_settings, "Settings") { a.show(MainActivity.TAB_SETTINGS) })
         }
         return ui.screen("Glasses", col, actions = actions)
     }
@@ -185,7 +174,7 @@ class GlassesScreen(private val a: MainActivity) : Screen {
             val link = ui.row().apply { setPadding(0, ui.dp(8), 0, 0) }
             link.addView(ui.icon(R.drawable.ic_bluetooth, fg, 16), LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)).apply { marginEnd = ui.dp(6) })
             link.addView(ui.text(
-                "Bluetooth link" + (if (g.charging == true) " · charging" else "") + (if (g.recording) " · recording" else ""),
+                "Bluetooth link" + (if (g.charging == true) " · charging" else ""),
                 Type.BODY_SMALL, fg,
             ))
             info.addView(link)
@@ -193,34 +182,6 @@ class GlassesScreen(private val a: MainActivity) : Screen {
         top.addView(info, LinearLayout.LayoutParams(if (narrow) Ui.MATCH else 0, Ui.WRAP, if (narrow) 0f else 1f))
         card.addView(top)
 
-        if (g.photoCount != null || g.videoCount != null || g.audioCount != null) {
-            val tiles = ui.row().apply { setPadding(0, ui.dp(16), 0, 0) }
-            listOf(
-                Triple(R.drawable.ic_photo, g.photoCount, "photos"),
-                Triple(R.drawable.ic_videocam, g.videoCount, "videos"),
-                Triple(R.drawable.ic_mic, g.audioCount, "recordings"),
-            ).forEachIndexed { i, (icon, n, what) ->
-                val tile = ui.column().apply {
-                    background = ui.rounded(Ui.withAlpha(fg, 20), 12)
-                    setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
-                    isScreenReaderFocusable = true
-                    contentDescription = "${n ?: "unknown"} $what on the glasses"
-                }
-                tile.addView(ui.icon(icon, fg, 20))
-                tile.addView(ui.text(n?.toString() ?: "—", Type.TITLE_MEDIUM, fg).apply { fontFeatureSettings = "tnum" })
-                tile.addView(ui.text(what, Type.BODY_SMALL, fg).apply { maxLines = 1 })
-                tiles.addView(tile, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply { if (i > 0) marginStart = ui.dp(8) })
-            }
-            card.addView(tiles)
-        }
-        // 4.2.1: the glasses' own storage (5712, read once at sign-in).
-        g.storage?.let { st ->
-            card.addView(ui.row().apply {
-                setPadding(0, ui.dp(12), 0, 0)
-                addView(ui.icon(R.drawable.ic_storage, fg, 16), LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)).apply { marginEnd = ui.dp(6) })
-                addView(ui.text(st.line, Type.BODY_SMALL, fg))
-            })
-        }
 
         when (g.state) {
             XkGlasses.State.CONNECTING -> card.addView(ui.button("Cancel", Btn.TONAL, R.drawable.ic_close) { g.disconnect() })
@@ -272,23 +233,8 @@ class GlassesScreen(private val a: MainActivity) : Screen {
             marginStart = ui.dp(28); marginEnd = ui.dp(28)
         })
 
-        val record = RecordButton(a, ui, s.outline).apply {
-            recording = g.recording
-            isEnabled = ready
-            contentDescription = if (g.recording) "Stop recording on the glasses" else "Record video on the glasses"
-            setOnClickListener {
-                ui.haptic(this, if (g.recording) Haptic.END else Haptic.START)
-                g.setRecording(!g.recording)
-            }
-        }
-        controls.addView(record, LinearLayout.LayoutParams(ui.dp(64), ui.dp(64)).apply { marginStart = ui.dp(0) })
         card.addView(controls)
 
-        if (g.recording) {
-            card.addView(ui.statusChip("Recording on the glasses", Tone.BAD, pulse = true).apply {
-                (layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
-            })
-        }
         timerLine = ui.text(timerText(), Type.BODY_MEDIUM, s.onSurfaceVariant).apply {
             gravity = Gravity.CENTER
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -543,37 +489,6 @@ class GlassesScreen(private val a: MainActivity) : Screen {
         }
     }
 
-    private fun tipsCard(): LinearLayout {
-        val ui = a.ui
-        val card = ui.outlinedCard()
-        val head = ui.row().apply {
-            isClickable = true
-            minimumHeight = ui.dp(40)
-            addView(ui.icon(R.drawable.ic_info, ui.s.primary, 20), LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { marginEnd = ui.dp(10) })
-            addView(ui.text("Good to know", Type.TITLE_MEDIUM).apply { isAccessibilityHeading = true }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
-            addView(ui.icon(if (tipsOpen) R.drawable.ic_expand_less else R.drawable.ic_expand_more, ui.s.onSurfaceVariant))
-            stateDescription = if (tipsOpen) "Expanded" else "Collapsed"
-            setOnClickListener { tipsOpen = !tipsOpen; a.refresh() }
-        }
-        card.addView(head)
-        if (tipsOpen) {
-            card.addView(ui.body(
-                "• Photos taken here are copied to your phone right away, in the \"${a.prefs.albumName}\" album.\n" +
-                    "• Photos you take with the button on the glasses are saved too while connected" +
-                    (if (a.prefs.saveButtonPhotos) "." else " (turned off in Settings).") + "\n" +
-                    (if (a.prefs.keepConnectedInBackground)
-                        "• While connected, a notification keeps the link up even with the app closed, so button photos still arrive.\n"
-                    else "• The link closes when you leave the app (Settings › Glasses), so button photos arrive only while it's open.\n") +
-                    "• Live view streams the camera to the phone and can record it to Movies › ${a.prefs.albumName} (video only: " +
-                    "the glasses can't send sound at the same time).\n" +
-                    "• Bluetooth photos are the size the glasses make them (often 640×480).\n" +
-                    "• Add the Glasses photo tile to Quick Settings, or long-press the app icon, for one-tap photos.",
-                muted = true, sizeSp = 13f,
-            ).apply { setPadding(0, ui.dp(8), 0, 0) })
-        }
-        return card
-    }
-
     private fun logCard(): LinearLayout {
         val ui = a.ui
         val g = a.glasses
@@ -585,9 +500,9 @@ class GlassesScreen(private val a: MainActivity) : Screen {
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12))
         })
         card.addView(ui.buttonRow(
-            ui.button("Share", Btn.TEXT, R.drawable.ic_share, full = false) { a.shareText("P3 glasses log", DiagnosticsScreen.redact(g.logText())) },
+            ui.button("Share", Btn.TEXT, R.drawable.ic_share, full = false) { a.shareText("P3 glasses log", AdvancedScreen.redact(g.logText())) },
             ui.button("Copy", Btn.TEXT, R.drawable.ic_copy, full = false) {
-                a.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("P3 log", DiagnosticsScreen.redact(g.logText())))
+                a.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("P3 log", AdvancedScreen.redact(g.logText())))
                 a.toast("Copied.")
             },
         ))
@@ -617,21 +532,11 @@ class GlassesScreen(private val a: MainActivity) : Screen {
             if (t.logic.problem != null) a.toast(said)
         }.apply { minHeight = ui.dp(64); stateDescription = if (on) "On" else "Off" }
         card.addView(big)
-        val autoOff = a.prefs.torchAutoOffMin
-        val chipRow = ui.row().apply { setPadding(0, ui.dp(8), 0, 0) }
-        chipRow.addView(ui.chip(if (on) "Flashlight on" else "Flashlight off", on, R.drawable.ic_flashlight) { t.toggle() },
-            LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { marginEnd = ui.dp(8) })
-        chipRow.addView(ui.chip(if (autoOff == 0) "Auto-off: never" else "Auto-off: $autoOff min", autoOff > 0, R.drawable.ic_timer) {
-            val steps = TorchLogic.AUTO_OFF_MIN
-            a.prefs.torchAutoOffMin = steps[(steps.indexOf(autoOff) + 1) % steps.size]
-            a.refresh()
-        })
-        card.addView(chipRow)
         card.addView(ui.body(
             when {
                 t.logic.state == TorchLogic.State.BUSY -> "Another app is using the camera, so the flashlight can't turn on right now."
-                on -> "Stays on until you turn it off" + (if (autoOff > 0) " (or after $autoOff min)" else "") + ". There's a Turn off button in the notification, and a Flashlight tile for Quick Settings."
-                else -> "The phone's own torch, not the glasses. Say \"flashlight on\" or add the Flashlight tile to Quick Settings."
+                on -> "Stays on until you turn it off (here or \"flashlight off\")."
+                else -> "The phone's own torch, not the glasses. Say \"flashlight on\"."
             },
             muted = true, sizeSp = 13f,
         ).apply { setPadding(0, ui.dp(8), 0, 0) })

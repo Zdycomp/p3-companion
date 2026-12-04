@@ -1,5 +1,74 @@
 # Changelog
 
+## 4.3.0 (versionCode 24)
+
+Follows `docs/NEXT-ITERATION-PLAN.md`: fix what doesn't work first, cut what can't work on the E13C-5, take the
+latency wins, one Device check, and a tightened Settings. The View UI stays; 5.0.0 moves it to Compose.
+
+**Fixed first (plan §0.1)**
+- Voice with Claude as the provider: the mic route, recognizer and voice-chat controls work as with Gemini; Settings
+  says that doing things by talking (functions, audio in the request) needs Gemini.
+- Gemini TTS refused for billing: the phone's voice is used until the Gemini key changes (`TtsBilling` keyed by a
+  SHA-256 tag of the key, never the key), said once; Gemini's voice is now off by default and labelled "needs billing".
+- Live view: one open with Smooth `[01]`, one plain re-open if no picture in 4 s, then a plain message; the ack picker
+  is pinned to per-fragment, the probe ladder and detail steps are gone.
+- The glasses' own mic starting by itself is logged and not used (adopting it broke turns).
+- About: "Firmware updates: through the LensMoo app".
+
+**Cut (plan §1; code, screens, settings, voice phrases and their tests removed; memories, logs and photos kept)**
+- Import over the cable, Wi-Fi (screen, finder, permissions), SupRevolt, recording video on the glasses (5780), the
+  glasses' storage and counts (5712/5713), the sign-in fact reads (1017/2600), prompt-language commands (2410/2420),
+  the full-resolution probe, the quality probe and snapshot view, Hardware tests (folded into the full glasses test),
+  conversation translate, reminders and check-ins, SOS, the notification reader, meetings, guides, the document reader,
+  the briefing and calendar, sound alerts, the reply helper, find/label/money/colour/people by voice, the Features
+  screen, the start tab, text size, contrast, reduce motion and haptics, the connection and photo notifications'
+  options, reply volume, the flashlight tile and its service, the voice-command intent and `IntentGuard` (its only
+  internal actions were SOS and the meeting stop).
+- Manifest: no Wi-Fi, calendar, exact-alarm, boot or special-use permissions; no USB host feature.
+- Tests removed with their features: SupRevolt client/wire, Wi-Fi math/net, full-res, conversation, video quality,
+  notification policy, sound alerts, reminders, guides, framing, briefing, SOS, reply helper, colour names, sign-in
+  reads, storage, Wi-Fi names, live probe paths, hardware-tests gating, intent guard; table rows for cut voice phrases.
+
+**Kept as experiments (Settings › Advanced › Experiments, all off)**
+- Memory, parking and where am I, the inspection log, save the last 30 s, record live view, live sharpening, the last
+  16 live pictures (sharp snapshot), burst photo, face blur, the find tone, voice memos, the flashlight by voice. Each
+  adds its own Gemini function only when on (`FeatureFns.OPT_IN`).
+
+**Latency (plan §2)**
+- `Latency.kt`: `VoiceStamps` logs one "Voice stages" line per turn (key, mic, speech, end, transcript, request, first
+  token, first audio; end of speech → first audio).
+- Phone recognizer first on the phone and call-audio mics (`PhoneFirst`); a stable partial that is a whole offline
+  command ends the listen after 350 ms; Gemini listens only after a recognizer miss.
+- Glasses' Opus in the chat request (`AudioInChat`, `AiOptions.audio`), with the transcript fetched in parallel for the
+  chat line; a 400/413/415/422/500 falls back to the two-step way for that turn.
+- Thinking off for voice and transcription (`Thinking`: `thinkingBudget` 0 on 2.5 Flash, `thinkingLevel` minimal on 3+,
+  retried without it if refused).
+- HTTPS keep-alive (`KeepAlive`): connections read to the end go back to the pool; a warm-up GET when a turn starts.
+- A speculative tap: play/pause that starts a voice turn from idle runs at once; a C101 within 350 ms cancels it
+  silently (`RearButtonFilter.key(speculative)`, `Assistant.cancelQuietly`).
+- 12 core Gemini functions instead of 33 (`FnCalls.declarations`); stored answers capped at 400 characters in the
+  request (`HistoryCap`).
+- Settings › Microphone (`MicPick`): Automatic, Phone or Glasses.
+
+**Device check (plan §0.2)**: Settings › Advanced › Device check runs P1-P17, speaks each step, measures what it can
+(reconnect, each mic, voice button, rear button, barge-in, photos, clips, live fps, memo), takes Pass/Fail/Skip, and
+makes one report (header, every step, voice timings with the median, what to fix first, the log). A step skipped twice
+for a missing setup (billing, a Claude key) leaves the pass. Diagnostics' separate checks, Quick check, live and
+quality tests and "test without key" are replaced by it.
+
+**Settings (plan §4.1-4.2)**: `SettingsSpec` is one plain model of 8 groups and 27 rows (Glasses, Glasses buttons,
+Voice and assistant, Photos and live view, Privacy, Appearance, Advanced, About) and Advanced (Check and share,
+Experiments, Voice, AI, Keys, Settings file), drawn by the View screens now and the Compose screens in 5.0.0. Theme
+defaults to System; Colors from your wallpaper defaults on; Stay connected, Microphone and Lock the app are single rows.
+
+**Navigation**: `Route`/`RouteStack` and the `AppHost` interface the runners use (the View activity implements it;
+Compose will too). Tabs: Home, Assistant, Gallery, Settings.
+
+**CI**: pushes to `next/**` build and run the unit tests; only `main` publishes the "latest" release.
+
+**Tests**: 443 JVM tests (new `Next430Test`: routes, stage stamps, phone-first, audio in chat, mic choice, history cap,
+thinking, keep-alive, the speculative tap, the Device check, the Settings spec); server tests unchanged.
+
 ## 4.2.5 (versionCode 23)
 
 After the 4.2.4 Full glasses test (Gemini key now set): tap once and long press NOTHING, the double-tap step got

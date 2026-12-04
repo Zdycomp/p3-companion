@@ -104,12 +104,11 @@ class MediaKeys423Test {
         assertEquals(off, mode(feature = true, connected = false))
     }
 
+    // 4.3.0: conversation translate, meetings, page scans and guides were cut; voice chat and look with me remain.
     @Test fun featuresThatOwnTheKeys() {
-        assertFalse(KeyOwnership.featureRunning(false, false, false, false, false, false))
-        for (i in 0 until 6) {
-            val f = BooleanArray(6) { it == i }
-            assertTrue("flag $i", KeyOwnership.featureRunning(f[0], f[1], f[2], f[3], f[4], f[5]))
-        }
+        assertFalse(KeyOwnership.featureRunning(false, false))
+        assertTrue(KeyOwnership.featureRunning(true, false))
+        assertTrue(KeyOwnership.featureRunning(false, true))
     }
 
     @Test fun stateIsPlayingAgainAfterEveryKey() {
@@ -156,7 +155,4 @@ class MediaKeys423Test {
         assertEquals(" at 81234 ms (keys own)", MediaKeys.rawSuffix(81_234, MediaKeys.KeyMode.OWN.name))
     }
 
-    @Test fun signInStorageReadWaitsLonger() {
-        assertEquals(2_500L, SignInReads.STORAGE_TIMEOUT_MS)
-    }
 }

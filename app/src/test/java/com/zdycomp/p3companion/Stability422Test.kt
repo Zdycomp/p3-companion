@@ -82,16 +82,6 @@ class Stability422Test {
         assertNull(KeyNudge.spoken(spokenThisRun = true, voice = false))
     }
 
-    @Test fun noKeyLimitsAreSaidAtTheStart() {
-        assertTrue(FeatureWire.docStartLine(hasGeminiKey = false).contains("Without a Gemini key"))
-        assertFalse(FeatureWire.docStartLine(hasGeminiKey = true).contains("Gemini"))
-        assertTrue(FeatureWire.docStartLine(hasGeminiKey = true).contains("rear button"))
-        assertTrue(FeatureWire.meetingStartLine(hasGeminiKey = false).contains("play or share"))
-        assertFalse(FeatureWire.meetingStartLine(hasGeminiKey = true).contains("Gemini"))
-    }
-
-    // ---------------- data safety ----------------
-
     @Test fun forgetAndRecallLeaveTheGlassesLastSeenPlaceAlone() {
         val st = MemoryStore(tempFile("memory.jsonl"))
         st.add(MemoryEntry("a", 1, MemoryKind.NOTE, "room 412"))
@@ -123,88 +113,18 @@ class Stability422Test {
         assertEquals(1, st.all().size)
     }
 
-    @Test fun cancelTheLastReminderPicksTheOneSetLast() {
-        val now = 1_000_000_000L
-        val list = listOf(
-            Reminder(1001, now + 3_600_000, "call Alex"),
-            Reminder(1002, now + 600_000, "check the oven"),
-            Reminder(1003, now + 7_200_000, "check-in", ReminderKind.CHECKIN),
-            Reminder(1004, now + 120_000, "done one", done = true),
-        )
-        assertEquals(1002, Reminders.lastCreated(list, now)?.id)
-        assertNull(Reminders.lastCreated(listOf(Reminder(1, now + 1_000, "check-in", ReminderKind.CHECKIN)), now))
-        assertNull(Reminders.lastCreated(emptyList(), now))
-    }
-
-    // ---------------- guide and gestures ----------------
-
-    @Test fun guideExpiresWhenIdle() {
-        val t = 10_000_000L
-        assertFalse(GuidePolicy.expired(t, t + 29 * 60_000))
-        assertTrue(GuidePolicy.expired(t, t + 30 * 60_000))
-        assertTrue(GuidePolicy.expired(t, t - 2 * 60_000)) // the clock went back
-        val g = TaskGuide("Tie a tie", listOf(TaskGuide.Step("Drape it"), TaskGuide.Step("Cross it")))
-        assertTrue(GuidePolicy.resumable(g))
-        assertFalse(GuidePolicy.resumable(g.copy(index = 2)))
-        assertFalse(GuidePolicy.resumable(null))
-    }
-
-    @Test fun featureTapsOnTheseGlasses() {
-        fun d(a: HwAction, g: Gesture, sos: Boolean = false, tone: Boolean = false, doc: Boolean = false, guide: Boolean = false) =
-            FeatureGestures.decide(a, g, sos, tone, doc, guide)
-        // A double tap is media "next" on the E13C-5: it repeats the step.
-        assertEquals(FeatureGestures.Use.GUIDE_REPEAT, d(HwAction.LOOK, Gesture.MEDIA_NEXT, guide = true))
-        assertEquals(FeatureGestures.Use.GUIDE_NEXT, d(HwAction.VOICE_TURN, Gesture.MEDIA_PLAY_PAUSE, guide = true))
-        assertEquals(FeatureGestures.Use.NONE, d(HwAction.LOOK, Gesture.MEDIA_NEXT))
-        // The rear button or a hold ends a page scan; a tap adds a page.
-        assertEquals(FeatureGestures.Use.DOC_DONE, d(HwAction.REPEAT_LAST, Gesture.REAR_BUTTON, doc = true))
-        assertEquals(FeatureGestures.Use.DOC_DONE, d(HwAction.NOTHING, Gesture.MEDIA_LONG, doc = true))
-        assertEquals(FeatureGestures.Use.DOC_PAGE, d(HwAction.VOICE_TURN, Gesture.MEDIA_PLAY_PAUSE, doc = true, guide = true))
-        // An SOS countdown and the find tone come first.
-        assertEquals(FeatureGestures.Use.CANCEL_SOS, d(HwAction.VOICE_TURN, Gesture.MEDIA_PLAY_PAUSE, sos = true, tone = true, doc = true))
-        assertEquals(FeatureGestures.Use.STOP_FIND_TONE, d(HwAction.LOOK, Gesture.MEDIA_NEXT, tone = true))
-        assertEquals(FeatureGestures.Use.NONE, d(HwAction.REPEAT_LAST, Gesture.REAR_BUTTON))
-    }
-
     @Test fun phraseRouting() {
-        val guide = CommandState(guideActive = true)
-        assertEquals("guide.next", VoiceCommands.match("what's next", guide)?.id)
-        assertEquals("cal.next", VoiceCommands.match("what's next")?.id)
-        assertEquals("guide.check", VoiceCommands.match("is that right", guide)?.id)
+        // 4.3.0: guides, the calendar and SOS were cut; these words go to the AI.
         assertNull(VoiceCommands.match("is that right"))
         assertNull(VoiceCommands.match("does this look right"))
-        // SOS only on "SOS" or "send SOS".
-        assertEquals("sos.start", VoiceCommands.match("SOS")?.id)
-        assertEquals("sos.start", VoiceCommands.match("send SOS")?.id)
-        assertTrue(VoiceCommands.match("I need help")?.id != "sos.start")
-        assertTrue(VoiceCommands.match("emergency")?.id != "sos.start")
-        assertTrue(VoiceCommands.match("I need help with my homework")?.id != "sos.start")
+        assertNull(VoiceCommands.match("SOS"))
         // "Forget that" waits for a spoken yes.
         assertEquals("mem.forget_last", VoiceCommands.match("forget it")?.id)
         assertTrue(VoiceCommands.rule("mem.forget_last")!!.needsConfirm)
         assertEquals("sys.yes", VoiceCommands.match("yes", CommandState(pendingConfirm = "mem.forget_last"))?.id)
-        // A guide comes back only by voice.
-        assertEquals("guide.resume", VoiceCommands.match("resume the guide")?.id)
-        assertEquals("guide.resume", VoiceCommands.match("continue the guide")?.id)
-        assertEquals("guide.next", VoiceCommands.match("continue", guide)?.id)
     }
 
     // ---------------- the rest ----------------
-
-    @Test fun internalActionsNeedTheAppsOwnToken() {
-        val internal = setOf("com.zdycomp.p3companion.action.SOS", "com.zdycomp.p3companion.action.MEETING_STOP")
-        assertFalse(IntentGuard.allowed("com.zdycomp.p3companion.action.SOS", internal, null, "t0k"))
-        assertFalse(IntentGuard.allowed("com.zdycomp.p3companion.action.SOS", internal, "guess", "t0k"))
-        assertFalse(IntentGuard.allowed("com.zdycomp.p3companion.action.MEETING_STOP", internal, "", ""))
-        assertTrue(IntentGuard.allowed("com.zdycomp.p3companion.action.SOS", internal, "t0k", "t0k"))
-        assertTrue(IntentGuard.allowed("com.zdycomp.p3companion.action.PHOTO", internal, null, "t0k"))
-    }
-
-    @Test fun sosFromTheBackgroundSaysWhatHappened() {
-        assertEquals("Your SOS text is ready. Press Send.", Sos.openedLine(onScreen = true, notified = false))
-        assertTrue(Sos.openedLine(onScreen = false, notified = true).contains("notification"))
-        assertTrue(Sos.openedLine(onScreen = false, notified = false).contains("notifications are off"))
-    }
 
     @Test fun fullTestPutsTheLanguageBack() {
         // Accepted write of another tag, read-back lost: still restored (4.2.1 left it changed).
@@ -212,17 +132,6 @@ class Stability422Test {
         assertTrue(FullTest.mustRestoreLanguage(writeAccepted = false, target = "en", original = "zh", readBack = "en"))
         assertFalse(FullTest.mustRestoreLanguage(writeAccepted = true, target = "en", original = "en", readBack = "en"))
         assertFalse(FullTest.mustRestoreLanguage(writeAccepted = false, target = "en", original = "zh", readBack = null))
-    }
-
-    @Test fun pageCheckAcceptsGoodPages() {
-        assertNull(FeatureWire.framingHint("The whole page is visible and in focus."))
-        assertNull(FeatureWire.framingHint("Yes"))
-        assertNull(FeatureWire.framingHint("The entire page is visible; nothing is cut off."))
-        assertNull(FeatureWire.framingHint("In focus, fully visible."))
-        assertEquals("The page looks blurry. Hold still and try again.", FeatureWire.framingHint("Blurry"))
-        assertEquals("The page looks blurry. Hold still and try again.", FeatureWire.framingHint("The text is out of focus."))
-        assertEquals("The right edge is cut off. Move back a little.", FeatureWire.framingHint("right"))
-        assertEquals("The bottom edge is cut off. Move back a little.", FeatureWire.framingHint("The bottom is cut off."))
     }
 
     @Test fun clipRingKeepsItsLastKeyPicture() {
@@ -242,12 +151,6 @@ class Stability422Test {
         assertTrue(r.snapshot().size <= 100)
     }
 
-    @Test fun signInReadsOncePerDevice() {
-        assertTrue(SignInReads.due(emptySet(), "AA:BB"))
-        assertFalse(SignInReads.due(setOf("AA:BB"), "AA:BB"))
-        assertTrue(SignInReads.due(setOf("AA:BB"), "CC:DD"))
-    }
-
     @Test fun everyInputCanBeChanged() {
         val shown = GlassesInputs.ROWS.mapNotNull { it.gesture } + GlassesInputs.MORE
         assertEquals(Gesture.values().toSet(), shown.toSet())
@@ -256,11 +159,4 @@ class Stability422Test {
         assertFalse(Gesture.MEDIA_NEXT in GlassesInputs.MORE)
     }
 
-    @Test fun meetingPartsAreServedAndNothingElse() {
-        assertTrue(ClipProvider.meetingOk(listOf("meetings", "meet-20261129-101500", "chunk-001.aac")))
-        assertFalse(ClipProvider.meetingOk(listOf("meetings", "..", "chunk-001.aac")))
-        assertFalse(ClipProvider.meetingOk(listOf("meetings", "meet-20261129-101500", "summary.txt")))
-        assertFalse(ClipProvider.meetingOk(listOf("meet-20261129-101500", "chunk-001.aac")))
-        assertFalse(ClipProvider.meetingOk(listOf("shared_prefs", "meet-20261129-101500", "chunk-001.aac")))
-    }
 }

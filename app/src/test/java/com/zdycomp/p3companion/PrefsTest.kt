@@ -10,10 +10,8 @@ class PrefsTest {
 
     @Test fun twoPointOhDefaultsAreUnchanged() {
         val p = Prefs(FakeSharedPreferences())
-        assertEquals(Prefs.Theme.DARK, p.theme)
-        assertTrue(p.autoImport)
-        assertFalse(p.deleteAfterImport)
-        assertEquals(Prefs.Naming.DATE, p.naming)
+        // 4.3.0 (plan §4.1): the theme follows the system by default (it was Dark).
+        assertEquals(Prefs.Theme.SYSTEM, p.theme)
         assertEquals("P3 Glasses", p.albumName)
         assertTrue(p.autoReconnect)
         assertTrue(p.saveButtonPhotos)
@@ -23,14 +21,12 @@ class PrefsTest {
         assertTrue(p.speakPhotoAnswers)
         assertEquals(Xk.ACTION_EXECUTE, p.previewAction)
         assertEquals("English", p.replyLanguage)
-        assertEquals(0, p.startTab)
     }
 
     @Test fun newOptionsDefaultToTodaysBehaviour() {
         val p = Prefs(FakeSharedPreferences())
         assertTrue("connect on launch follows auto-reconnect", p.connectOnLaunch)
         assertTrue("stays connected in the background like 2.0", p.keepConnectedInBackground)
-        assertFalse(p.minimalNotification)
         assertEquals(0, p.selfTimer)
         assertFalse(p.openAfterCapture)
         assertFalse(p.shutterSound)
@@ -42,9 +38,7 @@ class PrefsTest {
         assertFalse(p.appLock)
         assertFalse(p.secureWindow)
         assertFalse(p.hideKeys)
-        assertEquals(1f, p.textScale, 0f)
         assertFalse(p.amoled)
-        assertFalse(p.highContrast)
         assertEquals(Prefs.GallerySort.NEWEST, p.gallerySort)
         assertEquals(3, p.galleryColumns)
         assertEquals(AiWire.photoPresetTemplates(), p.photoPresets)
@@ -67,9 +61,6 @@ class PrefsTest {
         assertEquals(20, p.lowBatteryAt)
         assertEquals(AiWire.HISTORY_LIMIT, p.historyLimit)
         assertEquals(5, p.galleryColumns)
-        assertEquals(1.3f, p.textScale, 0f)
-        assertEquals(Accent.DYNAMIC, p.accent)
-        assertEquals(359, p.accentHue)
         assertEquals(2f, p.ttsRate, 0f)
     }
 
@@ -114,8 +105,6 @@ class PrefsTest {
         assertEquals("0123456789abcdef0123456789abcdef", p.userKey)
         assertEquals("AIza-secret", p.aiKey(AiProvider.GEMINI))
         assertEquals("AA:BB:CC:DD:EE:FF", p.glassesAddress)
-        assertEquals("content://x", p.driveUri)
-        assertEquals(Prefs.Theme.DARK, p.theme)
-        assertTrue(p.haptics)
+        assertEquals(Prefs.Theme.SYSTEM, p.theme)
     }
 }

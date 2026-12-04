@@ -126,8 +126,6 @@ enum class HwAction(val label: String) {
     LOOK("What am I looking at"),
     REMEMBER("Remember this (photo and place)"),
     PARK("Mark where I parked"),
-    BRIEFING("Daily briefing"),
-    READ_NOTIFICATIONS("Read my notifications"),
     LOG_THIS("Log this (inspection photo)"),
     SAVE_CLIP("Save the last 30 seconds (live view)"),
     NOTHING("Nothing"),
@@ -135,6 +133,24 @@ enum class HwAction(val label: String) {
 
 /** The user's gesture → action table, saved as "TAP:VOICE_TURN,DOUBLE_TAP:VOICE_CHAT_TOGGLE,…". */
 object GestureMap {
+    /**
+     * 4.3.0: the inputs that really arrive from the E13C-5, with their names in Settings › Glasses buttons. The touch-pad
+     * pushes, previous, double and long media keys and the voice-dial key never arrive, so they have no row (their
+     * keys are still logged).
+     */
+    val SETTINGS_ROWS: List<Pair<Gesture, String>> = listOf(
+        Gesture.MEDIA_PLAY_PAUSE to "Tap",
+        Gesture.MEDIA_NEXT to "Double tap",
+        Gesture.REAR_BUTTON to "Rear button",
+        Gesture.GLASSES_VOICE_BUTTON to "Voice button",
+    )
+
+    /** 4.3.0: what a button can be set to in Settings (the Experiments ones work only while that experiment is on). */
+    val CHOICES: List<HwAction> = listOf(
+        HwAction.VOICE_TURN, HwAction.LOOK, HwAction.REPEAT_LAST, HwAction.TAKE_PHOTO, HwAction.VOICE_CHAT_TOGGLE,
+        HwAction.LIVE_VIEW, HwAction.VOLUME_UP, HwAction.VOLUME_DOWN, HwAction.NOTHING,
+    )
+
     /**
      * 4.2.1, from the 4.2.0 full glasses test on an E13C-5: a tap, a long press and both swipes all send
      * KEYCODE_MEDIA_PAUSE (held 120-200 ms, so they can't be told apart); a double tap sends KEYCODE_MEDIA_NEXT;
@@ -301,9 +317,20 @@ class RearButtonFilter(val windowMs: Long = 1_000, val holdMs: Long = 350, priva
     private var lastRearAt = -1L
     private var heldAt = -1L
     private var lastKeyAt = -1L
+    private var speculativeAt = -1L
 
-    /** A media-key gesture. Returns the gestures to run now; a held play/pause comes from [poll]. */
-    fun key(g: Gesture, now: Long): List<Gesture> {
+    /**
+     * 4.3.0: true right after [rear] when it followed a play/pause that ran at once ([key] with speculative): that tap
+     * was the rear button's, so what it started (a voice turn) is cancelled silently.
+     */
+    var cancelTap = false; private set
+
+    /**
+     * A media-key gesture. Returns the gestures to run now; a held play/pause comes from [poll]. 4.3.0: [speculative]
+     * (the tap's action can be cancelled without a trace, a voice turn from idle) runs play/pause at once instead of
+     * holding it [holdMs]; a C101 within [holdMs] then sets [cancelTap]. Saves the 350 ms on every tap.
+     */
+    fun key(g: Gesture, now: Long, speculative: Boolean = false): List<Gesture> {
         if (g != Gesture.MEDIA_PLAY_PAUSE) return listOf(g)
         if (lastRearAt >= 0 && now - lastRearAt <= windowMs) return emptyList()
         // 4.2.4: a second play/pause within [mergeMs] of the last is the same press (a headset that sends play and pause
@@ -312,6 +339,12 @@ class RearButtonFilter(val windowMs: Long = 1_000, val holdMs: Long = 350, priva
         if (lastKeyAt >= 0 && now - lastKeyAt in 0 until mergeMs) return emptyList()
         lastKeyAt = now
         if (!rearUsed || holdMs <= 0) return listOf(g)
+        if (speculative) {
+            val out = if (heldAt >= 0) listOf(Gesture.MEDIA_PLAY_PAUSE) else emptyList()
+            heldAt = -1
+            speculativeAt = now
+            return out + Gesture.MEDIA_PLAY_PAUSE
+        }
         val out = if (heldAt >= 0) listOf(Gesture.MEDIA_PLAY_PAUSE) else emptyList()
         heldAt = now
         return out
@@ -319,14 +352,18 @@ class RearButtonFilter(val windowMs: Long = 1_000, val holdMs: Long = 350, priva
 
     /** The rear button's C101 push. */
     fun rear(now: Long): List<Gesture> {
+        cancelTap = speculativeAt >= 0 && now - speculativeAt in 0..holdMs
+        speculativeAt = -1
         lastRearAt = now
         heldAt = -1
         return listOf(Gesture.REAR_BUTTON)
     }
 
     /** Call [holdMs] after a held play/pause: with no C101 it was a tap. */
-    fun poll(now: Long): List<Gesture> =
-        if (heldAt >= 0 && now - heldAt >= holdMs) { heldAt = -1; listOf(Gesture.MEDIA_PLAY_PAUSE) } else emptyList()
+    fun poll(now: Long): List<Gesture> {
+        if (speculativeAt >= 0 && now - speculativeAt > holdMs) speculativeAt = -1
+        return if (heldAt >= 0 && now - heldAt >= holdMs) { heldAt = -1; listOf(Gesture.MEDIA_PLAY_PAUSE) } else emptyList()
+    }
 
     val waiting: Boolean get() = heldAt >= 0
 }

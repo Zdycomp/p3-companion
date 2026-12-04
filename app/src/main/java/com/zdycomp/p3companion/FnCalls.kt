@@ -32,7 +32,10 @@ object FnCalls {
     private fun fn(name: String, desc: String, params: Map<String, Any?>) =
         linkedMapOf<String, Any?>("name" to name, "description" to desc, "parameters" to params)
 
-    /** The 15 functions, as Gemini functionDeclarations. */
+    /**
+     * 4.3.0: the 12 functions every Gemini voice turn carries (the opt-in ones are in [FeatureFns.OPT_IN]); 4.2 sent
+     * 33. Video on the glasses, Import, SupRevolt, conversation translate, text size and contrast are gone.
+     */
     val FUNCTIONS: List<Map<String, Any?>> = listOf(
         fn("take_photo", "Take a photo with the glasses camera, then optionally do something with it. Use for anything that needs to see what the user is looking at.",
             obj(linkedMapOf(
@@ -41,22 +44,18 @@ object FnCalls {
                 "language" to str("Target language name for then=translate, e.g. Spanish."),
                 "delay_seconds" to int(0, 30, "Self-timer delay. 0 = now."),
             ), listOf("then"))),
-        fn("record", "Start or stop recording video on the glasses, or an audio voice memo on the phone.",
-            obj(linkedMapOf("kind" to str(enum = listOf("video", "audio")), "on" to bool("true = start, false = stop.")), listOf("kind", "on"))),
         fn("live_view", "Open or close the live camera preview, or save a snapshot from it.",
             obj(linkedMapOf("action" to str(enum = listOf("open", "close", "snapshot"))), listOf("action"))),
         fn("get_status", "Tell the user a fact about the glasses, phone or app.",
-            obj(linkedMapOf("what" to str(enum = listOf("glasses_battery", "phone_battery", "connection", "glasses_storage", "recording", "saved_photos", "screen", "time", "date"))), listOf("what"))),
-        fn("glasses", "Connect to the paired glasses, or import the photos and videos stored on them.",
-            obj(linkedMapOf("action" to str(enum = listOf("connect", "import"))), listOf("action"))),
+            obj(linkedMapOf("what" to str(enum = listOf("glasses_battery", "phone_battery", "connection", "saved_photos", "screen", "time", "date"))), listOf("what"))),
+        fn("glasses", "Connect to the paired glasses.",
+            obj(linkedMapOf("action" to str(enum = listOf("connect"))), listOf("action"))),
         fn("last_photo", "Do something with the most recent saved photo: show it, describe it, answer a question about it, or delete it.",
             obj(linkedMapOf("action" to str(enum = listOf("show", "describe", "ask", "delete")), "question" to str("Only when action=ask.")), listOf("action"))),
-        fn("scan", "Take a new photo and send it to the user's SupRevolt scan server for a safety and confidence scan.", obj(linkedMapOf())),
         fn("translate", "Translate speech or a phrase. phrase = translate 'text' once. listen = translate the next thing the user says. " +
-            "conversation = keep translating both sides until stopped. stop = end conversation translation. " +
             "For text the user is looking at, use take_photo with then=translate instead.",
             obj(linkedMapOf(
-                "action" to str(enum = listOf("phrase", "listen", "conversation", "stop")),
+                "action" to str(enum = listOf("phrase", "listen")),
                 "text" to str("The phrase to translate, only for action=phrase."),
                 "to" to str("Target language name."),
                 "from" to str("Source language name, if the user said one."),
@@ -70,23 +69,25 @@ object FnCalls {
         fn("set_timer", "Start a countdown timer in the phone's clock app.", obj(linkedMapOf("seconds" to int(1, 86_400)), listOf("seconds"))),
         fn("set_alarm", "Set an alarm in the phone's clock app. Use 24-hour time.",
             obj(linkedMapOf("hour" to int(0, 23), "minute" to int(0, 59)), listOf("hour", "minute"))),
-        fn("set_flashlight", "Turn the phone's flashlight on or off. Leave 'on' out to toggle.", obj(linkedMapOf("on" to bool()))),
-        fn("set_setting", "Change an app or phone setting. volume: up/down. speech_rate: faster/slower/normal. text_size: larger/smaller/normal. " +
-            "speak_answers, tap_to_talk, high_contrast: on/off. self_timer: 0, 3, 5 or 10 (seconds).",
+        fn("set_setting", "Change an app or phone setting. volume: up/down. speech_rate: faster/slower/normal. " +
+            "speak_answers, tap_to_talk: on/off. self_timer: 0, 3, 5 or 10 (seconds).",
             obj(linkedMapOf(
-                "name" to str(enum = listOf("volume", "speech_rate", "text_size", "speak_answers", "tap_to_talk", "high_contrast", "self_timer")),
+                "name" to str(enum = listOf("volume", "speech_rate", "speak_answers", "tap_to_talk", "self_timer")),
                 "value" to str("See the function description for allowed values."),
             ), listOf("name", "value"))),
         fn("open_screen", "Show a screen of the app.",
-            obj(linkedMapOf("name" to str(enum = listOf("gallery", "glasses", "assistant", "settings", "import", "diagnostics"))), listOf("name"))),
+            obj(linkedMapOf("name" to str(enum = listOf("home", "assistant", "gallery", "settings"))), listOf("name"))),
         fn("assistant", "Control the conversation: stop talking, repeat the last answer, clear the chat history, or list what the user can say.",
             obj(linkedMapOf("action" to str(enum = listOf("stop", "repeat", "clear", "help"))), listOf("action"))),
     )
 
     val names: List<String> get() = FUNCTIONS.map { it["name"] as String }
 
+    /** 4.3.0: the declarations one Gemini voice turn carries: the 12 core ones and the opt-ins whose experiment is on. */
+    fun declarations(on: Set<Experiment>): List<Map<String, Any?>> = (FUNCTIONS + FeatureFns.forExperiments(on)).distinctBy { it["name"] }
+
     /** The system prompt for the voice-chat turn with tools (§2.3), with the reply-language rule. */
-    fun toolsPrompt(replyLanguage: String): String {
+    fun toolsPrompt(replyLanguage: String, on: Set<Experiment> = emptySet()): String {
         val lang = Languages.byName(replyLanguage).name
         return "You are the voice assistant in the user's P3 camera glasses. You can work the glasses and the phone with the functions you have.\n" +
             "- If the user wants something a function does, call it. Do not describe the call or say it is done; the phone speaks the result.\n" +
@@ -96,7 +97,7 @@ object FnCalls {
             "- If the request is unclear, or a needed value is missing (which language, how long), ask one short question and call nothing.\n" +
             "- For deleting or clearing, just call the function. The phone asks the user for a spoken yes itself; never ask for that yes yourself and never say it was done.\n" +
             "- Never call more than three functions for one request.\n" +
-            FeatureFns.PROMPT_LINES +
+            FeatureFns.promptLines(on) +
             AiWire.languageRule(lang)
     }
 
@@ -158,15 +159,6 @@ object FnCalls {
             "ask" -> s(c, "question")?.let { listOf(Match(ASK_VIEW, mapOf("question" to it))) }
             else -> null
         }
-        "record" -> {
-            val on = b(c, "on")
-            when {
-                on == null -> null
-                s(c, "kind") == "video" -> listOf(Match(if (on) "glasses.video_start" else "glasses.video_stop"))
-                s(c, "kind") == "audio" -> listOf(Match(if (on) "rec.memo_start" else "rec.memo_stop"))
-                else -> null
-            }
-        }
         "live_view" -> when (s(c, "action")) {
             "open" -> listOf(Match("glasses.live_open"))
             "close" -> listOf(Match("glasses.live_close"))
@@ -176,7 +168,6 @@ object FnCalls {
         "get_status" -> STATUS[s(c, "what")]?.let { listOf(Match(it)) }
         "glasses" -> when (s(c, "action")) {
             "connect" -> listOf(Match("glasses.connect"))
-            "import" -> listOf(Match("import.start"))
             else -> null
         }
         "last_photo" -> when (s(c, "action")) {
@@ -186,7 +177,6 @@ object FnCalls {
             "delete" -> listOf(Match("gallery.delete_last"))
             else -> null
         }
-        "scan" -> listOf(Match("suprevolt.scan"))
         "translate" -> translate(c)
         "set_language" -> when (s(c, "target")) {
             "replies" -> lang(s(c, "language"))?.let { listOf(Match("tr.reply_language", mapOf("lang" to it))) }
@@ -207,14 +197,9 @@ object FnCalls {
             if (h == null || m == null || h !in 0..23 || m !in 0..59) null
             else listOf(Match("util.alarm", mapOf("h" to h.toString(), "m" to m.toString(), "ampm" to "1")))
         }
-        "set_flashlight" -> {
-            if (c.args.containsKey("on") && c.args["on"] != null && b(c, "on") == null) null
-            else listOf(Match("util.torch", mapOf("onoff" to when (b(c, "on")) { true -> "true"; false -> "false"; null -> "toggle" })))
-        }
         "set_setting" -> setting(c)
         "open_screen" -> when (val name = s(c, "name")) {
-            "diagnostics" -> listOf(Match("nav.diagnostics"))
-            "gallery", "glasses", "assistant", "settings", "import" -> listOf(Match("nav.tab", mapOf("tab" to name.uppercase())))
+            "home", "glasses", "gallery", "assistant", "settings" -> listOf(Match("nav.tab", mapOf("tab" to name.uppercase())))
             else -> null
         }
         "assistant" -> when (s(c, "action")) {
@@ -236,7 +221,7 @@ object FnCalls {
 
     private val STATUS = mapOf(
         "glasses_battery" to "glasses.battery", "phone_battery" to "util.phone_battery", "connection" to "glasses.status",
-        "glasses_storage" to "glasses.counts", "recording" to "rec.status", "saved_photos" to "gallery.count",
+        "saved_photos" to "gallery.count",
         "screen" to "acc.where_am_i", "time" to "util.time", "date" to "util.date",
     )
 
@@ -253,8 +238,6 @@ object FnCalls {
                 if (to == null) null else listOf(Match("tr.say_in", mapOf("phrase" to text, "lang" to to)))
             }
             "listen" -> listOfNotNull(pair, Match("tr.start"))
-            "conversation" -> listOfNotNull(pair, Match("tr.conversation"))
-            "stop" -> listOf(Match("tr.conversation_stop"))
             else -> null
         }
     }
@@ -266,11 +249,8 @@ object FnCalls {
             "volume" -> when (v) { "up", "louder", "higher" -> "up"; "down", "quieter", "lower" -> "down"; else -> null }?.let { listOf(Match("util.volume", mapOf("dir" to it))) }
             "speech_rate" -> when (v) { "faster", "up", "fast" -> "up"; "slower", "down", "slow" -> "down"; "normal", "default" -> "normal"; else -> null }
                 ?.let { listOf(Match("set.speech_rate", mapOf("dir" to it))) }
-            "text_size" -> when (v) { "larger", "bigger", "up" -> "up"; "smaller", "down" -> "down"; "normal", "default" -> "normal"; else -> null }
-                ?.let { listOf(Match("acc.text_size", mapOf("dir" to it))) }
             "speak_answers" -> onOff()?.let { listOf(Match("set.speak_answers", mapOf("onoff" to it))) }
             "tap_to_talk" -> onOff()?.let { listOf(Match("set.tap_to_talk", mapOf("onoff" to it))) }
-            "high_contrast" -> onOff()?.let { listOf(Match("acc.high_contrast", mapOf("onoff" to it))) }
             "self_timer" -> {
                 val secs = if (v == "off") 0L else v.removeSuffix("seconds").removeSuffix("s").trim().toLongOrNull()
                 secs?.takeIf { it in 0..30 }?.let { listOf(Match("set.self_timer", mapOf("n" to it.toString()))) }
@@ -306,7 +286,6 @@ object FnCalls {
         "take_photo" -> if (s(c, "then") == "ask") "What would you like to know about it?" else "What should I do with the photo?"
         "last_photo" -> "What would you like to know about that photo?"
         "set_setting" -> "Which setting, and to what?"
-        "record" -> "Video or a voice memo, start or stop?"
         else -> FeatureFns.missingQuestion(c) ?: "Sorry, could you say that another way?"
     }
 

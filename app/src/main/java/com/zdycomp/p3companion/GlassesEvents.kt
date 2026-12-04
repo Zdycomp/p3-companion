@@ -87,7 +87,7 @@ object GlassesEvents {
         }
         val a = activity()
         if (a != null) a.onPhotoSaved(uri, fromButton)
-        else if (prefs.photoNote != Prefs.PhotoNote.OFF) photoNotification(uri)
+        // 4.3.0: the photo-saved notification became the vibration (Settings › Photos and live view).
     }
 
     private fun vibrate() {
@@ -103,34 +103,6 @@ object GlassesEvents {
             val s = sound ?: MediaActionSound().also { it.load(MediaActionSound.SHUTTER_CLICK); sound = it }
             s.play(MediaActionSound.SHUTTER_CLICK)
         }
-    }
-
-    private fun photoNotification(uri: Uri) {
-        val withPicture = prefs.photoNote == Prefs.PhotoNote.PICTURE
-        Thread {
-            val bmp = if (withPicture) ImagePrep.thumbnail(app.contentResolver, uri, 512) else null
-            val id = 1000 + (uri.lastPathSegment?.toIntOrNull() ?: uri.hashCode()).let { if (it < 0) -it else it } % 100_000
-            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            val share = Intent.createChooser(
-                Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share photo"
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            val b = Notification.Builder(app, CHANNEL_PHOTOS)
-                .setSmallIcon(R.drawable.ic_photo_camera)
-                .setContentTitle("Photo saved")
-                .setContentText("From your glasses, in the \"${prefs.albumName}\" album")
-                .setContentIntent(PendingIntent.getActivity(app, id, view, flags))
-                .setAutoCancel(true)
-                .addAction(Notification.Action.Builder(Icon.createWithResource(app, R.drawable.ic_share), "Share",
-                    PendingIntent.getActivity(app, id + 1, share, flags)).build())
-            if (bmp != null) {
-                b.setLargeIcon(bmp)
-                b.setStyle(Notification.BigPictureStyle().bigPicture(bmp).bigLargeIcon(null as Icon?))
-            }
-            runCatching { app.getSystemService(NotificationManager::class.java)?.notify(id, b.build()) }
-        }.start()
     }
 
     // ---------------- battery, tile, connection feedback ----------------

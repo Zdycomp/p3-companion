@@ -10,7 +10,6 @@ import org.junit.Test
 class VoiceCommandsTest {
 
     private val none = CommandState()
-    private val video = CommandState(videoRecording = true)
     private val memo = CommandState(memoRecording = true)
     private val live = CommandState(liveViewOpen = true)
 
@@ -21,8 +20,6 @@ class VoiceCommandsTest {
         Row(2, "hey could you snap a photo please", none, "glasses.photo"),
         Row(3, "take a picture in 5 seconds", none, "glasses.photo_timer", mapOf("n" to "5")),
         Row(4, "photo in ten seconds", none, "glasses.photo_timer", mapOf("n" to "10")),
-        Row(5, "start recording video", none, "glasses.video_start"),
-        Row(6, "stop recording", video, "glasses.video_stop"),
         Row(7, "stop recording", memo, "rec.memo_stop"),
         Row(8, "stop", none, "ai.stop"),
         Row(9, "open live view", none, "glasses.live_open"),
@@ -31,7 +28,6 @@ class VoiceCommandsTest {
         Row(12, "battery", none, "util.phone_battery"),
         Row(13, "are the glasses connected", none, "glasses.status"),
         Row(14, "reconnect", none, "glasses.connect"),
-        Row(15, "how many photos are on the glasses", none, "glasses.counts"),
         Row(16, "how many photos do I have", none, "gallery.count"),
         Row(17, "start a voice memo", none, "rec.memo_start"),
         Row(18, "how long have I been recording", none, "rec.status"),
@@ -67,23 +63,14 @@ class VoiceCommandsTest {
         Row(48, "louder", none, "util.volume", mapOf("dir" to "up")),
         Row(49, "go to settings", none, "nav.tab", mapOf("tab" to "SETTINGS")),
         Row(50, "open photos", none, "nav.tab", mapOf("tab" to "GALLERY")),
-        Row(51, "show the log", none, "nav.diagnostics"),
         Row(52, "stop reading answers aloud", none, "set.speak_answers", mapOf("onoff" to "false")),
         Row(53, "talk faster", none, "set.speech_rate", mapOf("dir" to "up")),
         Row(54, "set self timer to 5 seconds", none, "set.self_timer", mapOf("n" to "5")),
-        Row(55, "bigger text", none, "acc.text_size", mapOf("dir" to "up")),
-        Row(56, "high contrast on", none, "acc.high_contrast", mapOf("onoff" to "true")),
         Row(57, "where am I", none, "acc.where_am_i"),
         Row(58, "what can I say", none, "sys.help"),
-        Row(59, "import from the glasses", none, "import.start"),
         Row(60, "tell me a joke about pizza", none, null),
         Row(61, "can you take a picture of the moon and tell me how far away it is", none, null),
         Row(62, "what is the capital of France", none, null),
-        Row(63, "scan this", none, "suprevolt.scan"),
-        Row(64, "SupRevolt scan", none, "suprevolt.scan"),
-        Row(65, "hey could you run a scan please", none, "suprevolt.scan"),
-        Row(66, "super revolt scan that", none, "suprevolt.scan"),
-        Row(67, "scan it with SupRevolt", none, "suprevolt.scan"),
         Row(68, "scan the whole room and tell me what is dangerous", none, null),
     )
 
@@ -146,42 +133,6 @@ class VoiceCommandsTest {
         assertTrue(!VoiceCommands.isStop("hello"))
     }
 
-    @Test fun scanThisIsANetCommandAndIsNotHeardDuringTranslation() {
-        val rule = VoiceCommands.rule("suprevolt.scan")!!
-        assertTrue(rule.needsNet)
-        assertEquals("scan this", rule.helpLabel)
-        // In translation mode only a stop word is a command (Assistant checks isStop); "scan this" is translated.
-        assertFalse(VoiceCommands.isStop("scan this"))
-        assertFalse(VoiceCommands.isStop("SupRevolt scan"))
-        assertTrue(VoiceCommands.helpText().contains("SupRevolt: \"scan this\""))
-    }
-
-    @Test fun conversationTranslateCommands() {
-        listOf(
-            "translate conversation", "Start translating", "start translating the conversation", "translate this conversation",
-            "conversation mode", "hey could you translate the conversation please", "start conversation translation",
-            "interpret the conversation", "translate everything they say", "keep translating",
-        ).forEach { assertEquals(it, "tr.conversation", VoiceCommands.match(it)?.id) }
-        listOf("stop translating", "Stop the translation.", "end conversation", "finish translating").forEach {
-            assertEquals(it, "tr.conversation_stop", VoiceCommands.match(it)?.id)
-        }
-        // The one-sentence translator and the other translation commands are unchanged.
-        assertEquals("tr.start", VoiceCommands.match("translate")?.id)
-        assertEquals("tr.start", VoiceCommands.match("translation mode")?.id)
-        assertEquals("ai.translate_view", VoiceCommands.match("translate this sign")?.id)
-        assertEquals("tr.say_in", VoiceCommands.match("translate good night to French")?.id)
-        assertEquals("ai.stop", VoiceCommands.match("stop")?.id)
-    }
-
-    @Test fun whatEndsAConversationWhileItListens() {
-        assertTrue(VoiceCommands.isConversationStop("stop"))
-        assertTrue(VoiceCommands.isConversationStop("Stop translating."))
-        assertTrue(VoiceCommands.isConversationStop("never mind"))
-        assertFalse(VoiceCommands.isConversationStop("stop by the store on your way home"))
-        assertFalse(VoiceCommands.isConversationStop("translate conversation"))
-        assertFalse(VoiceCommands.isConversationStop("¿dónde está la estación?"))
-    }
-
     @Test fun atLeast34CommandsWithUniqueIds() {
         val ids = VoiceCommands.ids
         assertEquals(ids.size, ids.toSet().size)
@@ -190,10 +141,8 @@ class VoiceCommandsTest {
     }
 
     @Test fun everyHelpLabelMatchesItsOwnRule() {
-        // 4.2.2: a guide-only command is tried with a guide open.
-        fun st(r: Rule) = CommandState(guideActive = r.onlyInGuide)
-        val wrong = VoiceCommands.rules.filter { VoiceCommands.match(it.helpLabel, st(it))?.id != it.id }
-            .map { "${it.id}: \"${it.helpLabel}\" → ${VoiceCommands.match(it.helpLabel, st(it))?.id}" }
+        val wrong = VoiceCommands.rules.filter { VoiceCommands.match(it.helpLabel)?.id != it.id }
+            .map { "${it.id}: \"${it.helpLabel}\" → ${VoiceCommands.match(it.helpLabel)?.id}" }
         assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
     }
 

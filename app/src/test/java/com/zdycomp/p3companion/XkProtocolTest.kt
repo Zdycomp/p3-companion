@@ -83,10 +83,4 @@ class XkProtocolTest {
         assertArrayEquals(jpeg, asm.jpeg())
     }
 
-    @Test fun mediaKinds() {
-        assertEquals(MediaKind.VIDEO, MediaImporter.kindOf("VID_0001.MP4", ""))
-        assertEquals(MediaKind.PHOTO, MediaImporter.kindOf("a.jpg", "application/octet-stream"))
-        assertEquals(MediaKind.AUDIO, MediaImporter.kindOf("x", "audio/wav"))
-        assertNull(MediaImporter.kindOf("readme.txt", "text/plain"))
-    }
 }

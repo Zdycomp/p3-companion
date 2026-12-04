@@ -39,16 +39,16 @@ class AboutScreen(private val a: MainActivity) : Screen {
         col.addView(head)
 
         val g = a.glasses
-        if (g.firmware != null || g.model != null || g.deviceName != null) {
-            val gl = ui.card()
-            gl.addView(ui.heading("Your glasses", R.drawable.ic_glasses_tab))
-            gl.addView(ui.body(listOfNotNull(
-                g.deviceName?.let { "Name: $it" },
-                g.model?.let { "Model: $it" },
-                g.firmware?.let { "Firmware: $it" },
-            ).joinToString("\n"), muted = true, sizeSp = 14f))
-            col.addView(gl)
-        }
+        val gl = ui.card()
+        gl.addView(ui.heading("Your glasses", R.drawable.ic_glasses_tab))
+        gl.addView(ui.body(listOfNotNull(
+            g.deviceName?.let { "Name: $it" },
+            g.model?.let { "Model: $it" },
+            g.firmware?.let { "Firmware: $it" },
+            // 4.3.0 (plan §0.1 #16): the app never updates firmware; LensMoo's own update screen does.
+            "Firmware updates: through the LensMoo app",
+        ).joinToString("\n"), muted = true, sizeSp = 14f))
+        col.addView(gl)
 
         val news = ui.card()
         news.addView(ui.heading("What's new in ${WhatsNew.VERSION}", R.drawable.ic_auto_awesome))

@@ -2,15 +2,27 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.2.5"
+    const val VERSION = "4.3.0"
 
     val headlines = listOf(
-        "Full glasses test: each tap step waits for your tap (up to 10 s) and a tap that arrives a moment late still counts",
-        "The glasses' voice button (5760) now starts or stops a voice question, and never runs twice with the tap of the same press",
-        "Gemini busy? It's asked again once, then as WAV, all within 15 s (no more 51 s waits), and Gemini's voice without billing switches to the phone's voice for 12 h",
+        "Faster answers: a tap starts listening at once, the phone's recognizer listens first, the glasses' audio goes in the question itself, and Gemini doesn't stop to think for voice turns",
+        "Leaner app: Home, Assistant and Gallery, a Settings page of 8 groups and 27 rows, and everything else one level down in Advanced",
+        "One Device check (Settings › Advanced) proves each feature on your glasses and makes one report to share",
     )
 
     val details = listOf(
+        "4.3.0" to listOf(
+            "Quicker voice: a tap that starts a question runs at once (it used to wait a third of a second to rule out the rear button; a rear-button press right after takes it back silently). With the phone or call-audio mic the phone's recognizer listens first and a short command like \"take a picture\" ends the listen as soon as it's heard; Gemini listens only if the recognizer heard nothing.",
+            "With the glasses' own mic, your words go to Gemini inside the question (one round trip instead of two); the chat shows what you said a moment later. Voice turns ask Gemini not to think first, connections to Gemini stay open between questions, and each earlier answer sent along is kept short.",
+            "Gemini's voice is off by default and needs billing on your Google account (Settings › Advanced › Voice); when Google refuses it for billing, the phone's voice is used until the key changes, said once.",
+            "The connection log has one line per voice turn with each stage's time (key, mic, speech, end, words, request, first word, first sound); the Device check gives the median.",
+            "Settings: Glasses, Glasses buttons, Voice and assistant, Photos and live view, Privacy, Appearance, Advanced and About. New: Stay connected (one switch), Microphone (Automatic, Phone or Glasses), Lock the app (Off, at once, after 1 or 5 minutes) and Colors from your wallpaper (on by default). The theme follows the phone by default.",
+            "Advanced: the Device check, Test voice, the full glasses test, the connection log, Bluetooth quick fixes, Experiments (memory, parking, the inspection log, saving the last 30 s, recording live view, live sharpening, the last 16 live pictures, burst photos, face blur, the find tone, voice memos and the flashlight by voice: each off until you turn it on), Gemini's voice, the AI provider and model, the media key switches and the settings file.",
+            "Gemini gets 12 app functions by default (33 before); an experiment adds its own when it's on. With Claude, doing things by talking isn't available (Settings says so).",
+            "Live view opens once with the Smooth setting and, if no picture comes, once more by itself; snapshot view, the live view test and \"Try higher quality\" are gone.",
+            "Removed because they didn't work on these glasses or weren't used: import over the cable, Wi-Fi, SupRevolt, recording video on the glasses, conversation translate, reminders and check-ins, SOS, the notification reader, meetings, guides, the document reader, the briefing, sound alerts, the reply helper, find and identify by voice, the glasses' storage and counts, text size, contrast and app-level motion and vibration settings, the start tab, and the flashlight tile. Your memories, logs and photos stay.",
+            "About shows that firmware updates come only through the LensMoo app.",
+        ),
         "4.2.5" to listOf(
             "Your 4.2.4 test: the tap step said nothing and its pause key arrived 0.2 s into the double-tap step. Now each tap, hold, swipe and button step shows \"Now: Tap once. Waiting…\" with a countdown, waits until something arrives (up to 10 s), listens a moment more, and counts each key for the step that was on screen when the key went down. A key up to a second after a step closed still counts for it.",
             "Each step's report line lists its keys with how long they were held, whether a 5760 push came, and the other pushes.",

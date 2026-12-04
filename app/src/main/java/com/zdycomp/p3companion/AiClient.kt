@@ -13,13 +13,58 @@ import javax.net.ssl.SSLException
  *
  * [askStreaming] (3.1) reads the answer as it's written, so the first sentence can be spoken
  * straight away; it falls back to [ask] when the service won't stream.
+ *
+ * 4.3.0, faster answers: a connection whose answer was read to the end goes back to Android's pool instead of being
+ * closed ([KeepAlive]), so the next request (speech, chat, voice) skips the TCP and TLS setup; [warmUp] opens one
+ * when a voice turn starts; voice turns and transcription ask for no thinking ([Thinking]).
  */
 object AiClient {
 
     private const val TIMEOUT_MS = 60_000
 
-    /** Streaming didn't work for a reason a plain request may not share. */
-    private class StreamUnsupported(message: String) : IOException(message)
+    /** 4.3.0: Gemini models that refused a thinkingConfig in this run; they're asked without one. */
+    private val noThinking = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** The thinking setting to send for [model] ([Thinking.config]), unless it refused one before. */
+    fun thinkingFor(model: String): Map<String, Any?>? =
+        if (model.lowercase() in noThinking) null else Thinking.config(model)
+
+    @Volatile private var warmedAt = 0L
+
+    /**
+     * 4.3.0: opens a pooled connection to Gemini in the background (a GET with no key; the answer is read and dropped)
+     * so the first request of a voice turn needn't pay the TLS handshake. At most once a minute.
+     */
+    fun warmUp() {
+        val now = System.currentTimeMillis()
+        if (!KeepAlive.warmDue(warmedAt, now)) return
+        warmedAt = now
+        watchdogs.execute {
+            var conn: HttpsURLConnection? = null
+            var clean = false
+            try {
+                conn = URL(KeepAlive.WARM_URL).openConnection() as HttpsURLConnection
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 5_000
+                conn.readTimeout = 5_000
+                conn.useCaches = false
+                val code = conn.responseCode
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
+                clean = true
+            } catch (_: Exception) {
+            } finally {
+                if (!clean) conn?.disconnect()
+            }
+        }
+    }
+
+    /** Closes [conn] for good only when it can't be reused ([KeepAlive.reusable]); otherwise it goes back to the pool. */
+    private fun done(conn: HttpsURLConnection?, reusable: Boolean) {
+        if (conn != null && !reusable) runCatching { conn.disconnect() }
+    }
+
+    /** Streaming didn't work for a reason a plain request may not share. [thinkingRefused]: the 400 was about thinking. */
+    private class StreamUnsupported(message: String, val thinkingRefused: Boolean = false) : IOException(message)
 
     fun ask(
         provider: AiProvider,
@@ -28,9 +73,16 @@ object AiClient {
         system: String,
         turns: List<AiTurn>,
         imageJpeg: ByteArray? = null,
+        fast: Boolean = false,
     ): String {
-        val req = AiWire.build(provider, apiKey, model, system, turns, imageJpeg)
-        val (code, body) = post(req, provider, apiKey)
+        val thinking = if (fast && provider == AiProvider.GEMINI) thinkingFor(model) else null
+        val req = AiWire.build(provider, apiKey, model, system, turns, imageJpeg, opts = AiOptions(thinking = thinking))
+        var (code, body) = post(req, provider, apiKey)
+        if (thinking != null && Thinking.refused(code, body)) {
+            noThinking += model.lowercase()
+            val again = post(AiWire.build(provider, apiKey, model, system, turns, imageJpeg), provider, apiKey)
+            code = again.first; body = again.second
+        }
         if (code !in 200..299) throw AiException(AiWire.errorMessage(provider, code, body, apiKey), code)
         return AiWire.parse(provider, body)
     }
@@ -44,16 +96,26 @@ object AiClient {
      */
     fun askWithTools(
         apiKey: String, model: String, system: String, turns: List<AiTurn>,
-        onCall: (FnCall) -> Unit = {}, image: ByteArray? = null, onText: (String) -> Unit,
+        onCall: (FnCall) -> Unit = {}, image: ByteArray? = null, functions: List<Map<String, Any?>>? = null,
+        audio: Pair<ByteArray, String>? = null, fast: Boolean = true, onText: (String) -> Unit,
     ): Answer {
         val calls = ArrayList<FnCall>()
         var got = false
+        var opts = AiOptions(functions = functions, thinking = if (fast) thinkingFor(model) else null, audio = audio)
         return try {
-            val text = stream(AiProvider.GEMINI, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }, image = image) { got = true; onText(it) }
+            val text = try {
+                stream(AiProvider.GEMINI, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }, image = image, opts = opts) { got = true; onText(it) }
+            } catch (e: StreamUnsupported) {
+                // 4.3.0: a model that refuses the thinking setting is asked once more without it, and remembered.
+                if (got || calls.isNotEmpty() || opts.thinking == null || !e.thinkingRefused) throw e
+                noThinking += model.lowercase()
+                opts = opts.copy(thinking = null)
+                stream(AiProvider.GEMINI, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }, image = image, opts = opts) { got = true; onText(it) }
+            }
             Answer(text, calls)
         } catch (e: StreamUnsupported) {
             if (got || calls.isNotEmpty()) throw AiException(AiWire.redact("Google Gemini stopped in the middle of the answer.", apiKey))
-            val req = AiWire.build(AiProvider.GEMINI, apiKey, model, system, turns, image, tools = true)
+            val req = AiWire.build(AiProvider.GEMINI, apiKey, model, system, turns, image, tools = true, opts = opts.copy(thinking = null))
             val (code, body) = post(req, AiProvider.GEMINI, apiKey)
             if (code !in 200..299) throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code)
             val found = AiWire.parseGeminiCalls(body)
@@ -124,6 +186,7 @@ object AiClient {
         val req = GeminiVoice.ttsRequest(apiKey, model, text, voice, languageTag, stream = true)
         var conn: HttpsURLConnection? = null
         var got = false
+        var reusable = false
         try {
             conn = open(req)
             val code = conn.responseCode
@@ -135,6 +198,7 @@ object AiClient {
             val type = conn.contentType?.lowercase() ?: ""
             if (!type.contains("event-stream")) {
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                reusable = true
                 onAudio(GeminiVoice.parseUnary(body))
                 return
             }
@@ -146,20 +210,23 @@ object AiClient {
                     is GeminiVoice.Event.Stop -> {}
                 }
             }
+            var ended = false
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
                 while (!cancelled()) {
-                    val line = r.readLine() ?: break
+                    val line = r.readLine() ?: run { ended = true; null } ?: break
                     sse.line(line)?.let { handle(it) }
                 }
             }
+            reusable = KeepAlive.reusable(bodyRead = ended, cancelled = cancelled(), timedOut = false, failed = false)
             if (!cancelled()) sse.flush()?.let { handle(it) }
             if (!got && !cancelled()) throw AiException("Gemini's voice sent back no audio.")
         } catch (e: AiException) {
             throw e
         } catch (e: IOException) {
+            reusable = false
             throw netError(e, AiProvider.GEMINI, apiKey)
         } finally {
-            conn?.disconnect()
+            done(conn, reusable)
         }
     }
 
@@ -186,14 +253,6 @@ object AiClient {
         return resp
     }
 
-    /** Several pictures in order with one prompt (document pages). */
-    fun askImages(apiKey: String, model: String, system: String, prompt: String, jpegs: List<ByteArray>): String =
-        AiWire.parseGemini(geminiPost(apiKey, model, FeatureWire.imagesBody(system, prompt, jpegs)))
-
-    /** An audio file with a prompt (a meeting chunk). */
-    fun askAudio(apiKey: String, model: String, prompt: String, audio: ByteArray, mime: String): String =
-        AiWire.parseGemini(geminiPost(apiKey, model, FeatureWire.audioBody(prompt, audio, mime)))
-
     /** A question answered with Google Search grounding; the cited sites come back too. */
     fun askSearch(apiKey: String, model: String, system: String, question: String): Pair<String, List<String>> {
         val body = geminiPost(apiKey, model, FeatureWire.searchBody(system, listOf(AiTurn(true, question))))
@@ -208,8 +267,17 @@ object AiClient {
      */
     fun transcribe(apiKey: String, wav: ByteArray, languageName: String, model: String = AiWire.TRANSCRIBE_MODEL, mime: String = "audio/wav",
                    timeoutMs: Long = 0): String? {
-        val req = AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime)
-        val (code, body) = post(req, AiProvider.GEMINI, apiKey, timeoutMs)
+        // 4.3.0: no thinking for transcription (0.3-1.5 s less on models that think by default).
+        val thinking = thinkingFor(model)
+        val t0 = System.currentTimeMillis()
+        var (code, body) = post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, thinking), AiProvider.GEMINI, apiKey, timeoutMs)
+        if (thinking != null && Thinking.refused(code, body)) {
+            noThinking += model.lowercase()
+            val left = if (timeoutMs > 0) timeoutMs - (System.currentTimeMillis() - t0) else 0L
+            if (timeoutMs > 0 && left <= 0) throw tooSlow(AiProvider.GEMINI, timeoutMs)
+            val again = post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, null), AiProvider.GEMINI, apiKey, left)
+            code = again.first; body = again.second
+        }
         if (code !in 200..299) throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code)
         return AiWire.parseTranscript(body)
     }
@@ -228,11 +296,20 @@ object AiClient {
         image: ByteArray? = null,
         search: Boolean = false,
         onSources: ((List<String>) -> Unit)? = null,
+        fast: Boolean = false,
         onText: (String) -> Unit,
     ): String {
         var got = false
+        val thinking = if (fast && provider == AiProvider.GEMINI) thinkingFor(model) else null
         return try {
-            stream(provider, apiKey, model, system, turns, image = image, search = search && provider == AiProvider.GEMINI, onSources = onSources) { got = true; onText(it) }
+            try {
+                stream(provider, apiKey, model, system, turns, image = image, search = search && provider == AiProvider.GEMINI, onSources = onSources,
+                    opts = AiOptions(thinking = thinking)) { got = true; onText(it) }
+            } catch (e: StreamUnsupported) {
+                if (got || thinking == null || !e.thinkingRefused) throw e
+                noThinking += model.lowercase()
+                stream(provider, apiKey, model, system, turns, image = image, search = search && provider == AiProvider.GEMINI, onSources = onSources) { got = true; onText(it) }
+            }
         } catch (e: StreamUnsupported) {
             if (got) throw AiException(AiWire.redact("${provider.label} stopped in the middle of the answer.", apiKey))
             val whole = ask(provider, apiKey, model, system, turns, image)
@@ -252,23 +329,27 @@ object AiClient {
         image: ByteArray? = null,
         search: Boolean = false,
         onSources: ((List<String>) -> Unit)? = null,
+        opts: AiOptions = AiOptions(),
         onText: (String) -> Unit,
     ): String {
-        val req = AiWire.buildStream(provider, apiKey, model, system, turns, tools, image, search)
+        val req = AiWire.buildStream(provider, apiKey, model, system, turns, tools, image, search, opts)
         val sites = LinkedHashSet<String>()
         var conn: HttpsURLConnection? = null
+        var reusable = false
         try {
             conn = open(req)
             val code = conn.responseCode
             if (code !in 200..299) {
                 val body = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-                if (code == 400 || code == 405 || code == 415 || code == 501) throw StreamUnsupported("HTTP $code")
+                reusable = true
+                if (code == 400 || code == 405 || code == 415 || code == 501) throw StreamUnsupported("HTTP $code", Thinking.refused(code, body))
                 throw AiException(AiWire.errorMessage(provider, code, body, apiKey), code)
             }
             val type = conn.contentType?.lowercase() ?: ""
             if (!type.contains("event-stream")) {
                 // Some proxies answer a stream request with the whole JSON: use it as is.
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                reusable = true
                 val text = runCatching { AiWire.parse(provider, body) }.getOrElse { throw StreamUnsupported("not a stream") }
                 onText(text)
                 return text
@@ -294,6 +375,7 @@ object AiClient {
                     sse.line(line)?.let { handle(it) }
                 }
             }
+            reusable = true
             sse.flush()?.let { handle(it) }
             if (events == 0) throw StreamUnsupported("no events")
             if (sites.isNotEmpty()) onSources?.invoke(sites.toList())
@@ -305,9 +387,10 @@ object AiClient {
         } catch (e: StreamUnsupported) {
             throw e
         } catch (e: IOException) {
+            reusable = false
             throw netError(e, provider, apiKey)
         } finally {
-            conn?.disconnect()
+            done(conn, reusable)
         }
     }
 
@@ -329,6 +412,7 @@ object AiClient {
 
     private fun get(req: AiHttpRequest, provider: AiProvider, apiKey: String): Pair<Int, String> {
         var conn: HttpsURLConnection? = null
+        var reusable = false
         try {
             conn = URL(req.url).openConnection() as HttpsURLConnection
             conn.requestMethod = "GET"
@@ -338,11 +422,13 @@ object AiClient {
             req.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            return code to (stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "")
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            reusable = true
+            return code to body
         } catch (e: IOException) {
             throw netError(e, provider, apiKey)
         } finally {
-            conn?.disconnect()
+            done(conn, reusable)
         }
     }
 
@@ -351,6 +437,7 @@ object AiClient {
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
         // 4.2.5: a hard limit for the whole request (the read timeout alone restarts with every byte).
         var watchdog: java.util.concurrent.ScheduledFuture<*>? = null
+        var bodyRead = false
         try {
             conn = open(req, timeoutMs) { c ->
                 if (timeoutMs > 0) watchdog = watchdogs.schedule({ timedOut.set(true); runCatching { c.disconnect() } }, timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -358,6 +445,7 @@ object AiClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            bodyRead = true
             if (timedOut.get()) throw tooSlow(provider, timeoutMs)
             return code to body
         } catch (e: AiException) {
@@ -367,7 +455,7 @@ object AiClient {
             throw netError(e, provider, apiKey)
         } finally {
             watchdog?.cancel(false)
-            conn?.disconnect()
+            done(conn, KeepAlive.reusable(bodyRead, cancelled = false, timedOut = timedOut.get(), failed = false))
         }
     }
 

@@ -13,7 +13,6 @@ import org.junit.Test
 class SimpleCommandsTest {
 
     private val none = CommandState()
-    private val video = CommandState(videoRecording = true)
 
     private data class L(val n: Int, val text: String, val state: CommandState, val id: String?, val slots: Map<String, String> = emptyMap())
 
@@ -21,8 +20,6 @@ class SimpleCommandsTest {
         L(1, "take a picture", none, "glasses.photo"),
         L(2, "snap a pic please", none, "glasses.photo"),
         L(3, "snap one", none, "glasses.photo"),
-        L(4, "start video", none, "glasses.video_start"),
-        L(5, "stop recording", video, "glasses.video_stop"),
         L(6, "what am I looking at", none, "ai.look"),
         L(7, "what's this", none, "ai.look"),
         L(8, "read the sign", none, "ai.read_text"),
@@ -38,7 +35,6 @@ class SimpleCommandsTest {
         L(18, "live view", none, "glasses.live_open"),
         L(19, "never mind", none, "ai.stop"),
         L(20, "what can I say", none, "sys.help"),
-        L(21, "scan this", none, "suprevolt.scan"),
         L(22, "set a timer for 5 minutes", none, "util.timer", mapOf("dur" to "300")),
         L(23, "delete the last photo", none, "gallery.delete_last"),
         L(24, "can you snap that sign and tell me what it says in Spanish", none, null),
@@ -78,23 +74,24 @@ class SimpleCommandsTest {
         assertPlan(26, answer("take_photo" to mapOf("then" to "none", "delay_seconds" to 3)), Match("glasses.photo_timer", mapOf("n" to "3")))
         assertPlan(27, answer("take_photo" to mapOf("then" to "ask", "question" to "Is this mushroom safe to eat?")),
             Match(FnCalls.ASK_VIEW, mapOf("question" to "Is this mushroom safe to eat?")))
-        assertPlan(28, answer("record" to mapOf("kind" to "video", "on" to true)), Match("glasses.video_start"))
+        // 4.3.0: recording video on the glasses, the glasses' storage counts, import and conversation translate were cut.
+        assertTrue(run(answer("record" to mapOf("kind" to "video", "on" to true))).matches.isEmpty())
         assertPlan(29, answer("record" to mapOf("kind" to "audio", "on" to true)), Match("rec.memo_start"))
         assertPlan(30, answer("get_status" to mapOf("what" to "connection")), Match("glasses.status"))
-        assertPlan(31, answer("get_status" to mapOf("what" to "glasses_storage")), Match("glasses.counts"))
-        assertPlan(32, answer("glasses" to mapOf("action" to "import")), Match("import.start"))
+        assertTrue(run(answer("get_status" to mapOf("what" to "glasses_storage"))).matches.isEmpty())
+        assertTrue(run(answer("glasses" to mapOf("action" to "import"))).matches.isEmpty())
         assertPlan(33, answer("last_photo" to mapOf("action" to "describe")), Match("gallery.describe_last"))
         assertPlan(34, answer("last_photo" to mapOf("action" to "delete")), Match("gallery.delete_last"))
         assertPlan(35, answer("translate" to mapOf("action" to "phrase", "text" to "where is the bathroom", "to" to "Italian")),
             Match("tr.say_in", mapOf("phrase" to "where is the bathroom", "lang" to "Italian")))
-        assertPlan(36, answer("translate" to mapOf("action" to "conversation", "to" to "Portuguese")),
-            Match("tr.set_pair", mapOf("to" to "Portuguese")), Match("tr.conversation"))
+        assertTrue(run(answer("translate" to mapOf("action" to "conversation", "to" to "Portuguese"))).matches.isEmpty())
         assertPlan(37, answer("set_alarm" to mapOf("hour" to 6, "minute" to 45)), Match("util.alarm", mapOf("h" to "6", "m" to "45", "ampm" to "1")))
         assertPlan(38, answer("set_flashlight" to mapOf("on" to true)), Match("util.torch", mapOf("onoff" to "true")))
         assertPlan(39, answer(
             "set_setting" to mapOf("name" to "speech_rate", "value" to "slower"),
-            "set_setting" to mapOf("name" to "text_size", "value" to "larger"),
-        ), Match("set.speech_rate", mapOf("dir" to "down")), Match("acc.text_size", mapOf("dir" to "up")))
+        ), Match("set.speech_rate", mapOf("dir" to "down")))
+        // 4.3.0: text size follows the system now.
+        assertNull(FnCalls.toMatches(FnCall("set_setting", mapOf("name" to "text_size", "value" to "larger"))))
         // Row 40: only words ("How long should the timer be?"): no call. And a timer with no length asks back.
         assertTrue(AiWire.parseGeminiCalls(answer(text = "How long should the timer be?")).isEmpty())
         val p = run(answer("set_timer" to emptyMap()))
@@ -141,7 +138,7 @@ class SimpleCommandsTest {
         assertEquals(Match("tr.start"), FnCalls.toMatch(FnCall("translate", mapOf("action" to "listen"))))
         assertEquals(listOf(Match("tr.set_pair", mapOf("to" to "French", "from" to "German")), Match("tr.start")),
             FnCalls.toMatches(FnCall("translate", mapOf("action" to "listen", "to" to "French", "from" to "German"))))
-        assertEquals(Match("nav.diagnostics"), FnCalls.toMatch(FnCall("open_screen", mapOf("name" to "diagnostics"))))
+        assertNull(FnCalls.toMatch(FnCall("open_screen", mapOf("name" to "diagnostics"))))
         assertEquals(Match("gallery.describe_last", mapOf("question" to "who is that")),
             FnCalls.toMatch(FnCall("last_photo", mapOf("action" to "ask", "question" to "who is that"))))
         assertEquals(Match("set.self_timer", mapOf("n" to "5")), FnCalls.toMatch(FnCall("set_setting", mapOf("name" to "self_timer", "value" to "5"))))
@@ -149,9 +146,10 @@ class SimpleCommandsTest {
     }
 
     @Test fun everyDeclaredFunctionIsHandledAndTheDeclarationsAreValidJson() {
-        assertEquals(15, FnCalls.FUNCTIONS.size)
-        val parsed = Json.parse(Json.write(FnCalls.FUNCTIONS)) as List<*>
-        assertEquals(15, parsed.size)
+        // 4.3.0 (plan §2.5): 12 core functions (33 before); the rest come with their experiment.
+        assertEquals(12, FnCalls.FUNCTIONS.size)
+        val parsed = Json.parse(Json.write(FnCalls.FUNCTIONS + FeatureFns.FUNCTIONS)) as List<*>
+        assertEquals(12 + FeatureFns.FUNCTIONS.size, parsed.size)
         parsed.forEach { f ->
             val m = f as Map<*, *>
             assertTrue((m["description"] as String).isNotBlank())
@@ -159,11 +157,11 @@ class SimpleCommandsTest {
         }
         // Each function with a minimal valid call gives a command.
         val minimal = mapOf(
-            "take_photo" to mapOf("then" to "none"), "record" to mapOf("kind" to "video", "on" to false),
+            "take_photo" to mapOf("then" to "none"),
             "live_view" to mapOf("action" to "snapshot"), "get_status" to mapOf("what" to "time"), "glasses" to mapOf("action" to "connect"),
-            "last_photo" to mapOf("action" to "show"), "scan" to emptyMap(), "translate" to mapOf("action" to "stop"),
+            "last_photo" to mapOf("action" to "show"), "translate" to mapOf("action" to "listen"),
             "set_language" to mapOf("target" to "swap"), "set_timer" to mapOf("seconds" to 60), "set_alarm" to mapOf("hour" to 7, "minute" to 0),
-            "set_flashlight" to emptyMap(), "set_setting" to mapOf("name" to "high_contrast", "value" to "on"),
+            "set_setting" to mapOf("name" to "volume", "value" to "up"),
             "open_screen" to mapOf("name" to "settings"), "assistant" to mapOf("action" to "help"),
         )
         assertEquals(FnCalls.names.toSet(), minimal.keys)
@@ -180,9 +178,9 @@ class SimpleCommandsTest {
         assertEquals(1, (withTools["tools"] as List<*>).size)
         val tools = (withTools["tools"] as List<*>)[0] as Map<*, *>
         val decls = tools["functionDeclarations"] as List<*>
-        // 4.2: the 15 simple commands come first, unchanged, then the feature functions in the same tool.
-        assertEquals(15, FnCalls.FUNCTIONS.size)
-        assertEquals(FnCalls.names, decls.take(15).map { (it as Map<*, *>)["name"] })
+        // 4.3.0: the 12 core functions only, unless an experiment adds its own.
+        assertEquals(12, FnCalls.FUNCTIONS.size)
+        assertEquals(FnCalls.names, decls.map { (it as Map<*, *>)["name"] })
         assertEquals("AUTO", ((withTools["toolConfig"] as Map<*, *>)["functionCallingConfig"] as Map<*, *>)["mode"])
         val plain = Json.parse(AiWire.geminiBody("S", turns, null)) as Map<*, *>
         assertFalse(plain.containsKey("tools"))

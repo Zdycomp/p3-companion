@@ -23,6 +23,58 @@ data class AiHttpRequest(val url: String, val headers: List<Pair<String, String>
 /** Thrown with a message that can be shown to the user as is. */
 class AiException(message: String, val httpCode: Int = 0, val detail: String? = null) : Exception(message)
 
+/**
+ * 4.3.0: what else a Gemini request carries: [functions] (with tools), [thinking] ([Thinking.config]; null = the
+ * model's default) and [audio] (bytes, MIME type) on the last user turn, the glasses' audio sent with the question.
+ */
+data class AiOptions(
+    val functions: List<Map<String, Any?>>? = null,
+    val thinking: Map<String, Any?>? = null,
+    val audio: Pair<ByteArray, String>? = null,
+)
+
+/**
+ * 4.3.0, faster answers: thinking off (or as low as the model allows) for voice turns and transcription, since a
+ * spoken answer gains little from it and pays 0.5-2 s before the first word. Chosen by the model id from
+ * discovery; a model that refuses the setting is asked again without it (AiClient remembers it). Pure Kotlin.
+ */
+object Thinking {
+    private val VERSION = Regex("^gemini-(\\d+)(?:\\.(\\d+))?")
+
+    /** The generationConfig.thinkingConfig for [model], or null to send none (models that don't think, or unknown). */
+    fun config(model: String): Map<String, Any?>? {
+        val m = model.trim().lowercase(Locale.US).removePrefix("models/")
+        val v = VERSION.find(m) ?: return null
+        val major = v.groupValues[1].toIntOrNull() ?: return null
+        val minor = v.groupValues[2].toIntOrNull() ?: 0
+        val pro = "-pro" in m
+        return when {
+            major < 2 || (major == 2 && minor < 5) -> null
+            major == 2 -> mapOf("thinkingBudget" to if (pro) 128 else 0)
+            else -> mapOf("thinkingLevel" to if (pro) "low" else "minimal")
+        }
+    }
+
+    /** A 400 that says the thinking setting isn't accepted: ask again without it. */
+    fun refused(code: Int, body: String?): Boolean =
+        code == 400 && (body ?: "").lowercase(Locale.US).let { "thinking" in it }
+}
+
+/** 4.3.0: when an HTTPS connection may go back to the pool for the next request (no TLS handshake then). Pure Kotlin. */
+object KeepAlive {
+    /** Reusable only after the whole body was read, with no early stop, no hard-limit close and no network error. */
+    fun reusable(bodyRead: Boolean, cancelled: Boolean, timedOut: Boolean, failed: Boolean): Boolean =
+        bodyRead && !cancelled && !timedOut && !failed
+
+    /** A warm-up request opens the connection at most this often (it lives about 5 minutes in the pool). */
+    const val WARM_EVERY_MS = 60_000L
+
+    fun warmDue(lastAt: Long, now: Long): Boolean = lastAt == 0L || now - lastAt >= WARM_EVERY_MS || now < lastAt
+
+    /** The cheap GET that opens a connection to Gemini (no key sent; the answer is read and thrown away). */
+    const val WARM_URL = "https://generativelanguage.googleapis.com/"
+}
+
 /** A spoken or written language: name for people, BCP 47 tag for speech engines. */
 data class Language(val name: String, val tag: String)
 
@@ -203,6 +255,7 @@ object AiWire {
         turns: List<AiTurn>,
         imageJpeg: ByteArray? = null,
         tools: Boolean = false,
+        opts: AiOptions = AiOptions(),
     ): AiHttpRequest {
         val key = apiKey.trim()
         if (key.isEmpty()) throw AiException("Add your ${provider.label} key first.")
@@ -211,7 +264,7 @@ object AiWire {
             AiProvider.GEMINI -> AiHttpRequest(
                 GEMINI_BASE + m + ":generateContent",
                 listOf("x-goog-api-key" to key, "Content-Type" to "application/json"),
-                geminiBody(system, turns, imageJpeg, tools),
+                geminiBody(system, turns, imageJpeg, tools, opts.functions ?: GEMINI_FUNCTIONS, opts.thinking, opts.audio),
             )
             AiProvider.CLAUDE -> AiHttpRequest(
                 CLAUDE_URL,
@@ -240,7 +293,9 @@ object AiWire {
     fun parseGeminiCalls(body: String): List<FnCall> = FnCalls.parse(body)
 
     /** A Gemini request with a WAV clip inline (audio/wav, base64) and the transcribe instruction. */
-    fun geminiTranscribe(apiKey: String, wav: ByteArray, languageName: String, model: String = TRANSCRIBE_MODEL, mime: String = "audio/wav"): AiHttpRequest {
+    /** 4.3.0: [thinking] off by default for transcription ([Thinking.config]); null sends the model's default. */
+    fun geminiTranscribe(apiKey: String, wav: ByteArray, languageName: String, model: String = TRANSCRIBE_MODEL, mime: String = "audio/wav",
+                         thinking: Map<String, Any?>? = Thinking.config(model)): AiHttpRequest {
         val key = apiKey.trim()
         if (key.isEmpty()) throw AiException("Add your ${AiProvider.GEMINI.label} key first.")
         val body = Json.write(
@@ -254,7 +309,7 @@ object AiWire {
                         ),
                     )
                 ),
-                "generationConfig" to mapOf("temperature" to 0),
+                "generationConfig" to (if (thinking != null) mapOf("temperature" to 0, "thinkingConfig" to thinking) else mapOf("temperature" to 0)),
             )
         )
         return AiHttpRequest(
@@ -281,15 +336,27 @@ object AiWire {
         return clean
     }
 
-    /** 4.2: every Gemini function in one declaration list, the 15 of [FnCalls] first; a repeated name keeps its first. */
-    val GEMINI_FUNCTIONS: List<Map<String, Any?>> by lazy { (FnCalls.FUNCTIONS + FeatureFns.FUNCTIONS).distinctBy { it["name"] } }
+    /** 4.3.0: the 12 core Gemini functions; the opt-in ones are added per request ([FnCalls.declarations]). */
+    val GEMINI_FUNCTIONS: List<Map<String, Any?>> get() = FnCalls.FUNCTIONS
 
-    fun geminiBody(system: String, turns: List<AiTurn>, imageJpeg: ByteArray?, tools: Boolean = false): String {
+    /**
+     * [functions]: the declarations sent with [tools] (default the 12 core ones). [thinking]: the thinkingConfig to send
+     * ([Thinking.config]), or null for the model's default. [audio] (bytes and MIME type) rides on the last user turn
+     * before its text: 4.3.0 sends the glasses' own audio inside the chat request instead of transcribing it first.
+     */
+    fun geminiBody(
+        system: String, turns: List<AiTurn>, imageJpeg: ByteArray?, tools: Boolean = false,
+        functions: List<Map<String, Any?>> = GEMINI_FUNCTIONS, thinking: Map<String, Any?>? = null,
+        audio: Pair<ByteArray, String>? = null,
+    ): String {
         val conv = normalize(turns)
         val contents = conv.mapIndexed { i, t ->
             val parts = mutableListOf<Any?>()
             if (imageJpeg != null && i == conv.lastIndex) {
                 parts += mapOf("inline_data" to mapOf("mime_type" to "image/jpeg", "data" to b64(imageJpeg)))
+            }
+            if (audio != null && i == conv.lastIndex) {
+                parts += mapOf("inline_data" to mapOf("mime_type" to audio.second, "data" to b64(audio.first)))
             }
             parts += mapOf("text" to t.text)
             mapOf("role" to (if (t.fromUser) "user" else "model"), "parts" to parts)
@@ -302,9 +369,10 @@ object AiWire {
         if (tools) {
             // 4.2: one tool with every declaration (the 15 simple commands first, then the feature functions);
             // Gemini may refuse several functionDeclarations tools in one request. Names must be unique.
-            body["tools"] = listOf(mapOf("functionDeclarations" to GEMINI_FUNCTIONS))
+            body["tools"] = listOf(mapOf("functionDeclarations" to functions))
             body["toolConfig"] = mapOf("functionCallingConfig" to mapOf("mode" to "AUTO"))
         }
+        if (thinking != null) body["generationConfig"] = mapOf("thinkingConfig" to thinking)
         return Json.write(body)
     }
 
@@ -345,15 +413,15 @@ object AiWire {
      */
     fun buildStream(
         provider: AiProvider, apiKey: String, model: String, system: String, turns: List<AiTurn>, tools: Boolean = false,
-        image: ByteArray? = null, search: Boolean = false,
+        image: ByteArray? = null, search: Boolean = false, opts: AiOptions = AiOptions(),
     ): AiHttpRequest {
         val gemini = provider == AiProvider.GEMINI
-        val base = build(provider, apiKey, model, system, turns, image, tools && gemini && !search)
+        val base = build(provider, apiKey, model, system, turns, image, tools && gemini && !search, opts)
         val m = cleanModel(model, provider)
         val headers = base.headers + ("Accept" to "text/event-stream")
         return when (provider) {
             AiProvider.GEMINI -> base.copy(url = GEMINI_BASE + m + ":streamGenerateContent?alt=sse", headers = headers,
-                body = if (search) FeatureWire.searchBody(system, turns) else base.body)
+                body = if (search) FeatureWire.searchBody(system, turns, opts.thinking) else base.body)
             AiProvider.CLAUDE -> base.copy(headers = headers, body = claudeBody(m, system, turns, image, stream = true))
         }
     }

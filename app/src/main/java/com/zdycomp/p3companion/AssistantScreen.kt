@@ -83,7 +83,6 @@ class AssistantScreen(private val a: MainActivity) : Screen {
 
         render()
         return ui.screen("Assistant", col, actions = listOf(
-            BarAction(R.drawable.ic_shield_scan, "SupRevolt scan") { a.showSupRevolt() },
             BarAction(R.drawable.ic_settings, "AI setup") { showSetup = !showSetup; a.refresh() },
         ))
     }
@@ -101,8 +100,6 @@ class AssistantScreen(private val a: MainActivity) : Screen {
         liveBox = ui.column().also { card.addView(it) }
         card.addView(ui.buttonRow(
             ui.button("What can I say?", Btn.TEXT, R.drawable.ic_info, full = false) { AiSetup.showCommands(a) },
-            // 4.2: memory, parking, reminders, guides, documents, the notification reader and more.
-            ui.button("Features", Btn.TEXT, R.drawable.ic_auto_awesome, full = false) { a.showFeatures() },
             ui.button("Clear conversation", Btn.TEXT, R.drawable.ic_delete_sweep, full = false) { a.assistant.clearChat() },
         ))
     }
@@ -134,18 +131,6 @@ class AssistantScreen(private val a: MainActivity) : Screen {
         langs.addView(swap, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)).apply { marginStart = ui.dp(8); marginEnd = ui.dp(8) })
         langs.addView(to, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
         card.addView(langs)
-        // 3.6: the continuous, logged version.
-        val convo = ui.tonalCard().apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = ui.dp(12) }
-        convo.addView(ui.text("Conversation translate", Type.TITLE_SMALL))
-        convo.addView(ui.body(
-            if (a.assistant.convoOn) "Running now. Open it to see the log." else
-                "Keeps listening: every phrase is translated, shown with the time, saved, and can be read again or spoken back. Two-way and auto-detect too.",
-            muted = true, sizeSp = 13f,
-        ).apply { setPadding(0, ui.dp(4), 0, ui.dp(4)) })
-        convo.addView(ui.button(if (a.assistant.convoOn) "Open Conversation translate" else "Start Conversation translate", Btn.TONAL, R.drawable.ic_translate, full = false) {
-            a.showConversation()
-        })
-        card.addView(convo, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = ui.dp(12) })
         liveBox = ui.column().also { card.addView(it) }
         card.addView(ui.button("Clear translations", Btn.TEXT, R.drawable.ic_delete_sweep, full = false) { a.assistant.clearTranslations() })
     }
@@ -239,7 +224,7 @@ class AssistantScreen(private val a: MainActivity) : Screen {
             // 3.5: which mic the next question starts with (Test voice decides; others are tried if it fails).
             val next = asst.plannedMic()
             box.addView(ui.banner("$text\nMic for the next question: the ${next.label}" +
-                (if (next == MicRoute.PHONE && a.prefs.useGlassesAudio && a.prefs.voiceTestSummary == null) " (run Test voice in Diagnostics to try the glasses' mic)" else "") +
+                (if (next == MicRoute.PHONE && a.prefs.useGlassesAudio && a.prefs.voiceTestSummary == null) " (run Test voice in Settings › Advanced to try the glasses' mic)" else "") +
                 (asst.glassesMicNote()?.let { "\n$it" } ?: ""),
                 tone).apply { (layoutParams as LinearLayout.LayoutParams).bottomMargin = ui.dp(8) })
         }

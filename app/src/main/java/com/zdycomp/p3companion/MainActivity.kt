@@ -29,23 +29,22 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import java.lang.ref.WeakReference
 
-class MainActivity : Activity() {
+class MainActivity : Activity(), AppHost {
 
-    lateinit var prefs: Prefs
+    override lateinit var prefs: Prefs
         private set
     lateinit var ui: Ui
         private set
-    lateinit var importer: MediaImporter
+    override lateinit var glasses: XkGlasses
         private set
-    lateinit var glasses: XkGlasses
+    override lateinit var assistant: Assistant
         private set
-    lateinit var assistant: Assistant
+    override lateinit var recorder: VoiceRecorder
         private set
-    lateinit var recorder: VoiceRecorder
+    /** 4.2: the feature commands kept as Advanced › Experiments (memory, places, the inspection log…). */
+    override lateinit var features: FeatureRunner
         private set
-    /** 4.2: the feature commands (memory, places, reminders, guides…). */
-    lateinit var features: FeatureRunner
-        private set
+    override val context: android.content.Context get() = this
 
     private lateinit var content: FrameLayout
     private lateinit var shell: LinearLayout
@@ -71,13 +70,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         prefs = Prefs(this)
-        prefs.migrateLiveDetail() // 4.1.2: a remembered [01 0x] from 4.1.1 opens Smooth [01] again
         prefs.migrateGestures421() // 4.2.1: untouched gestures move to what the E13C-5 really sends
         ui = Themes.ui(this, prefs)
         setTheme(if (ui.p.isDark) android.R.style.Theme_DeviceDefault_NoActionBar else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         super.onCreate(savedInstanceState)
         GlassesEvents.install(this)
-        importer = App.importer(this)
         glasses = XkGlasses.get(this, prefs)
         assistant = Assistant.get(this, prefs)
         recorder = VoiceRecorder.get(this, prefs)
@@ -88,18 +85,17 @@ class MainActivity : Activity() {
         val fr = java.lang.ref.WeakReference(features)
         HardwareKeys.featureActive = {
             val f = fr.get()
-            KeyOwnership.featureRunning(asst.voiceChatOn, asst.convoOn, MeetingRecorder.recording,
-                f?.docScanning == true, f?.guide?.finished == false, f?.lookOn == true)
+            KeyOwnership.featureRunning(asst.voiceChatOn, f?.lookOn == true)
         }
         // 4.2.4: the app's own audio for the keys (a claim clip, or the optional loop) stays off the Bluetooth link while
         // live view, a photo, call audio, the glasses' mic, voice, speech or a recording uses it. App-wide objects only.
         val gl0 = glasses
         val rec0 = recorder
         HardwareKeys.audioBusy = {
-            MediaKeys.audioBusy(liveView = gl0.preview != XkGlasses.Preview.OFF || gl0.liveOpening || gl0.probing,
+            MediaKeys.audioBusy(liveView = gl0.preview != XkGlasses.Preview.OFF || gl0.liveOpening,
                 photoTransfer = gl0.photoBusy, callAudio = asst.route.active, glassesMic = gl0.micStreaming,
-                voiceChat = asst.voiceChatOn || asst.convoOn, voiceTurn = asst.phase != Assistant.Phase.IDLE,
-                speaking = asst.speech.speaking, recording = rec0.recording || MeetingRecorder.recording)
+                voiceChat = asst.voiceChatOn, voiceTurn = asst.phase != Assistant.Phase.IDLE,
+                speaking = asst.speech.speaking, recording = rec0.recording)
         }
         glasses.addListener(HardwareKeys.glassesWatch)
         assistant.addListener(HardwareKeys.assistantWatch)
@@ -111,10 +107,10 @@ class MainActivity : Activity() {
 
         setUpWindow()
 
+        // 4.3.0: Home, Assistant, Gallery and Settings, then Advanced, Live view, About, the Full test and the Device check.
         screens = listOf(
-            ImportScreen(this), GalleryScreen(this), GlassesScreen(this), AssistantScreen(this), SettingsScreen(this),
-            DiagnosticsScreen(this), LiveViewScreen(this), AboutScreen(this), SupRevoltScreen(this), ConversationScreen(this),
-            WifiScreen(this), HardwareTestsScreen(this), FeaturesScreen(this), FullTestScreen(this),
+            GlassesScreen(this), AssistantScreen(this), GalleryScreen(this), SettingsScreen(this),
+            AdvancedScreen(this), LiveViewScreen(this), AboutScreen(this), FullTestScreen(this), DeviceCheckScreen(this),
         )
 
         overlay = FrameLayout(this).apply { setBackgroundColor(ui.s.surface) }
@@ -140,9 +136,9 @@ class MainActivity : Activity() {
         }
         setContentView(overlay)
 
-        val start = savedInstanceState?.getInt("tab") ?: prefs.startTab
+        val start = savedInstanceState?.getInt("tab") ?: TAB_HOME
         show(start.coerceIn(0, TAB_COUNT - 1), animate = false)
-        if (prefs.connectOnLaunch && prefs.glassesAddress != null && prefs.userKey != null && hasBluetoothPermission() && !prefs.userStopped) {
+        if (prefs.stayConnected && prefs.glassesAddress != null && prefs.userKey != null && hasBluetoothPermission() && !prefs.userStopped) {
             // The service keeps the link up in the background; it connects if the glasses are paired.
             GlassesService.start(this)
             glasses.reconnectSaved()
@@ -185,15 +181,7 @@ class MainActivity : Activity() {
     /** Home-screen shortcuts and the tile. Returns true when [intent] was one of them. */
     private fun handleAction(intent: Intent?): Boolean {
         val action = intent?.action ?: return false
-        if (action !in listOf(ACTION_PHOTO, ACTION_LIVE, ACTION_VOICE, ACTION_GLASSES, ACTION_CONVERSATION, Intent.ACTION_VOICE_COMMAND, ACTION_SOS, ACTION_MEETING_STOP)) return false
-        // 4.2.2: the activity is exported (the launcher, shortcuts), so SOS and "stop the meeting" run only for the
-        // app's own notifications, which carry this install's token; another app's intent is ignored.
-        val token = runCatching { intent.getStringExtra(IntentGuard.EXTRA_TOKEN) }.getOrNull()
-        if (!IntentGuard.allowed(action, INTERNAL_ACTIONS, token, prefs.internalToken)) {
-            glasses.addLog("Ignored $action from outside the app")
-            setIntent(Intent(this, MainActivity::class.java))
-            return true
-        }
+        if (action !in listOf(ACTION_PHOTO, ACTION_LIVE, ACTION_VOICE, ACTION_GLASSES)) return false
         setIntent(Intent(this, MainActivity::class.java))
         if (lockCover != null || AppLock.shouldLock(this, prefs)) { pendingAction = action; return true }
         runAction(action)
@@ -205,10 +193,6 @@ class MainActivity : Activity() {
         if (id != null) runCatching { getSystemService(ShortcutManager::class.java)?.reportShortcutUsed(id) }
         when (action) {
             ACTION_GLASSES -> show(TAB_GLASSES)
-            ACTION_CONVERSATION -> showConversation()
-            // 4.2: a missed check-in's notification opens the SOS text (the owner presses Send).
-            ACTION_SOS -> { showFeatures(FeaturesScreen.SAFETY); features.openSos() }
-            ACTION_MEETING_STOP -> { showFeatures(FeaturesScreen.MEETINGS); features.run(Match("meet.stop"))?.let { r -> r.say?.let { assistant.say(it) }; r.after?.invoke() } }
             ACTION_PHOTO -> { show(TAB_GLASSES); whenConnected("take the photo") { glasses.takePhoto() } }
             ACTION_LIVE -> { show(TAB_GLASSES); whenConnected("open live view") { showLiveView() } }
             ACTION_VOICE -> {
@@ -216,16 +200,11 @@ class MainActivity : Activity() {
                 show(TAB_ASSISTANT)
                 withMic { if (assistant.phase == Assistant.Phase.IDLE) assistant.voiceChat() }
             }
-            // 4.1: the hands-free voice-dial key (HFP) of the glasses, or any headset.
-            Intent.ACTION_VOICE_COMMAND -> {
-                glasses.addLog("Key from the headset: voice-dial (ACTION_VOICE_COMMAND)")
-                onGesture(Gesture.VOICE_KEY)
-            }
         }
     }
 
     /** Runs [then] once the glasses are connected, connecting first when needed (25 s limit). */
-    fun whenConnected(what: String, then: () -> Unit) {
+    override fun whenConnected(what: String, then: () -> Unit) {
         if (glasses.state == XkGlasses.State.READY) { then(); return }
         val addr = prefs.glassesAddress
         if (addr == null || prefs.userKey == null) { snack("Set up your glasses first to $what."); return }
@@ -341,10 +320,9 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val tabs = listOf(
-            "Import" to R.drawable.ic_download,
-            "Gallery" to R.drawable.ic_photo_library,
-            "Glasses" to R.drawable.ic_glasses_tab,
+            "Home" to R.drawable.ic_glasses_tab,
             "Assistant" to R.drawable.ic_auto_awesome,
+            "Gallery" to R.drawable.ic_photo_library,
             "Settings" to R.drawable.ic_settings,
         )
         val labelScale = minOf(ui.textScale, 1.15f)
@@ -419,8 +397,7 @@ class MainActivity : Activity() {
         val expected = prefs.glassesAddress != null && prefs.userKey != null && !prefs.userStopped
         val down = glasses.state == XkGlasses.State.IDLE && expected && glasses.lastError != null
         navItems[TAB_GLASSES].badge.visibility = if (down) View.VISIBLE else View.GONE
-        navItems[TAB_GLASSES].root.contentDescription = "Glasses, tab 3 of 5" + if (down) ", not connected" else ""
-        navItems[0].badge.visibility = if (importer.running) View.VISIBLE else View.GONE
+        navItems[TAB_GLASSES].root.contentDescription = "Home, tab 1 of $TAB_COUNT" + if (down) ", glasses not connected" else ""
     }
 
     /** The tab to go back to from Diagnostics, Live view or About. */
@@ -434,6 +411,24 @@ class MainActivity : Activity() {
     /** The Live view screen, for "save a snapshot". */
     fun liveView(): LiveViewScreen? = screens.getOrNull(SCREEN_LIVE) as? LiveViewScreen
 
+    // ---------- 4.3.0: AppHost ----------
+
+    override val route: Route get() = routeOf(current)
+
+    override fun show(route: Route) = when (route) {
+        Route.LIVE -> showLiveView()
+        Route.FULL_TEST -> showFullTest()
+        else -> show(indexOf(route))
+    }
+
+    override fun recreateUi() = recreate()
+
+    override fun liveFrameJpeg(): ByteArray? = liveView()?.takeIf { current == SCREEN_LIVE }?.frameJpeg()
+    override fun liveFrameBitmap(): android.graphics.Bitmap? = liveView()?.takeIf { current == SCREEN_LIVE }?.frameBitmap()
+    override fun liveSnapshot(): Boolean = liveView()?.takeIf { current == SCREEN_LIVE }?.let { it.snapshot(); true } ?: false
+    override fun liveSharpSnapshot(): Boolean = liveView()?.takeIf { current == SCREEN_LIVE }?.let { it.sharpSnapshot(); true } ?: false
+    override fun liveSaveClip(done: (String) -> Unit): Boolean = liveView()?.takeIf { current == SCREEN_LIVE }?.let { it.saveClip(done); true } ?: false
+
     /** Opens the Assistant tab on one of its sections. */
     fun openAssistant(section: Int) {
         (screens[TAB_ASSISTANT] as? AssistantScreen)?.section = section
@@ -445,8 +440,6 @@ class MainActivity : Activity() {
         if (switching && current >= 0) assistant.clearPendingConfirm()
         // 3.6: full screen belongs to Live view only.
         if (index != SCREEN_LIVE && liveFullscreen) setLiveFullscreen(false)
-        // 3.6: leaving Conversation translate stops listening, unless it may keep going in the background.
-        if (switching && current == SCREEN_CONVERSATION && assistant.convoOn && !prefs.convoBackground) assistant.stopConversation()
         val drillIn = switching && index >= TAB_COUNT && current < TAB_COUNT
         val drillOut = switching && current >= TAB_COUNT && index < TAB_COUNT
         if (current in screens.indices) screens[current].onHidden()
@@ -486,15 +479,10 @@ class MainActivity : Activity() {
     }
 
     /** Leaves Diagnostics, Live view or About for the tab they were opened from. */
-    fun goBack() { if (current >= TAB_COUNT) show(returnTab) }
+    override fun goBack() { if (current >= TAB_COUNT) show(returnTab) }
 
-    fun showDiagnostics() = show(SCREEN_DIAGNOSTICS)
-    fun showHardwareTests() = show(SCREEN_HARDWARE)
-    /** 4.2: the Features screen, scrolled to [section] when given. */
-    fun showFeatures(section: String? = null) {
-        (screens[SCREEN_FEATURES] as? FeaturesScreen)?.focus = section
-        if (current == SCREEN_FEATURES) refresh() else show(SCREEN_FEATURES)
-    }
+    fun showDiagnostics() = show(SCREEN_ADVANCED)
+    fun showDeviceCheck() = show(SCREEN_DEVICE_CHECK)
     /** 4.2.2: where the Full glasses test was opened from, for its back arrow. */
     var fullTestFrom = SCREEN_DIAGNOSTICS
         private set
@@ -505,12 +493,6 @@ class MainActivity : Activity() {
     }
     fun showLiveView() = show(SCREEN_LIVE)
     fun showAbout() = show(SCREEN_ABOUT)
-    fun showSupRevolt() = show(SCREEN_SUPREVOLT)
-    fun showConversation() = show(SCREEN_CONVERSATION)
-
-    /** 3.8: the Wi-Fi screen. Its permissions are asked here, when the person opens it, and none is required. */
-    fun showWifi() = withWifi { show(SCREEN_WIFI) }
-
     /** 3.6: Live view's full screen: no status, navigation or app bars, landscape. */
     var liveFullscreen = false
         private set
@@ -542,22 +524,6 @@ class MainActivity : Activity() {
         if (lv != null) lv.onConfigChanged() else refresh()
     }
 
-    /** Scans one gallery photo or file with SupRevolt and shows the result screen. */
-    fun sendToSupRevolt(uri: Uri) {
-        if (!prefs.srReady) { snack("Set up your SupRevolt server first."); showSupRevolt(); return }
-        SupRevolt.get(prefs).scanUri(contentResolver, uri)
-        showSupRevolt()
-    }
-
-    /** System document picker (any type) for SupRevolt. */
-    fun pickDocumentForSupRevolt() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
-        launchForResult(intent, REQ_SR_DOC, "This phone has no file picker.")
-    }
-
     @Deprecated("Framework back handling")
     override fun onBackPressed() {
         if (current in screens.indices && screens[current].onBack()) return
@@ -566,7 +532,7 @@ class MainActivity : Activity() {
     }
 
     /** Rebuild the visible screen in place, for example after a setting changes. */
-    fun refresh() { if (current >= 0) show(current, animate = false) }
+    override fun refresh() { if (current >= 0) show(current, animate = false) }
 
     /** 4.0: a new picture (an enhanced copy) appeared: rebuild the gallery if it's what's on screen. */
     fun refreshGalleryIfShown() { if (current == TAB_GALLERY) refresh() }
@@ -579,9 +545,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         AppLock.expectingReturn = false
-        // 4.2.2: alarms-and-reminders was just allowed (or taken away): reminders and check-ins are set again to match.
-        val exact = ReminderScheduler.exactAllowed(this)
-        if (exact != prefs.exactAlarmsSeen) { prefs.exactAlarmsSeen = exact; ReminderScheduler.rescheduleAll(this) }
+        (screens.getOrNull(SCREEN_DEVICE_CHECK) as? DeviceCheckScreen)?.resumed()
         refresh()
     }
 
@@ -606,7 +570,6 @@ class MainActivity : Activity() {
                 onGesture(Gesture.GLASSES_VOICE_BUTTON)
             }
         }
-        glasses.onGlassesMic = { onGlassesStartedMic() }
         glasses.onBattery = { level, charging, was ->
             if (was != null && was != charging) snack(if (charging) "Glasses charging ($level%)." else "Glasses off the charger ($level%).")
             else if (!charging && level < RoutePolicy.LOW_BATTERY && assistant.voiceChatOn) snack("Glasses battery $level%: voice chat moves to the phone's mic.")
@@ -624,7 +587,7 @@ class MainActivity : Activity() {
         // 4.2.2: set from the application context (no activity kept), and taken back from a stopped music app only here.
         HardwareKeys.install(this)
         HardwareKeys.foreground = true
-        HardwareKeys.waitForDouble = GestureMap.actionFor(prefs.gestureMap, Gesture.MEDIA_DOUBLE) != HwAction.NOTHING
+        HardwareKeys.waitForDouble = false
         assistant.onVoiceChatChanged = { on -> HardwareKeys.refresh(applicationContext, on, prefs.mediaKeysAlways); refresh() }
         HardwareKeys.reclaim(applicationContext, assistant.voiceChatOn, prefs.mediaKeysAlways)
         // Offline voice commands, and the system speech dialog when no recognition service works.
@@ -641,7 +604,6 @@ class MainActivity : Activity() {
         glasses.onTouch = null
         glasses.onTouchEvent = null
         glasses.onButtonPush = null
-        glasses.onGlassesMic = null
         glasses.onBattery = null
         HardwareKeys.onGesture = null
         // 4.2: with taps going to the app and the glasses kept connected in the background, the keys stay with the
@@ -661,6 +623,7 @@ class MainActivity : Activity() {
                 bgKeys = XkGlasses.Listener { main.post { HardwareKeys.refresh(app, false, Prefs(app).mediaKeysAlways) } }.also { glasses.addListener(it) }
             }
             (screens.getOrNull(SCREEN_FULL_TEST) as? FullTestScreen)?.left()
+            (screens.getOrNull(SCREEN_DEVICE_CHECK) as? DeviceCheckScreen)?.left()
         }
         assistant.onVoiceChatChanged = null
         assistant.onNeedKey = null
@@ -668,11 +631,8 @@ class MainActivity : Activity() {
         // The microphone can't be used from the background, so end any voice turn.
         // (Not while the system speech dialog is open for this voice turn: it hands back the words.)
         if (speechDelivery == null) {
-            // 3.6: Conversation translate may keep going with the app closed (a notification shows it).
-            val keepConvo = assistant.convoOn && prefs.convoBackground && !isChangingConfigurations
-            if (assistant.convoOn && !keepConvo && !isChangingConfigurations) assistant.stopConversation()
-            // 4.2.2: leaving the app doesn't cancel an SOS countdown or the find tone.
-            if (assistant.phase != Assistant.Phase.IDLE && !keepConvo) assistant.stop(cancelFeatures = false)
+            // 4.2.2: leaving the app doesn't cancel the find tone.
+            if (assistant.phase != Assistant.Phase.IDLE) assistant.stop(cancelFeatures = false)
             assistant.commands?.release()
             assistant.commands = null
             assistant.speech.activityFallback = null
@@ -691,23 +651,24 @@ class MainActivity : Activity() {
     // ---------- 4.1: gestures, buttons and keys ----------
 
     private var classifier: TouchClassifier? = null
-    /** Hardware test T1: while set, touch pushes go here instead of to the gestures. */
-    var touchTap: ((String, ByteArray) -> Unit)? = null
     private val pollTouch = Runnable { classifier?.poll(SystemClock.elapsedRealtime())?.forEach { onGesture(it) } }
 
     /** Forget the classifier so changed settings or learned codes apply to the next touch. */
     fun gesturesChanged() {
         classifier = null
         rearFilter = null
-        HardwareKeys.waitForDouble = GestureMap.actionFor(prefs.gestureMap, Gesture.MEDIA_DOUBLE) != HwAction.NOTHING
+        HardwareKeys.waitForDouble = false
     }
 
     private fun onGlassesTouch(node: String, data: ByteArray) {
-        touchTap?.let { it(node, data); return }
         // 4.2.1: on the E13C-5 a C101 push is the rear button (it also sends play/pause; only the rear action runs).
         // 4.2.2: always, even when a hardware test learned a C101 code as something else (that broke the rear button).
         if (node == "C101") {
-            rear().rear(SystemClock.elapsedRealtime()).forEach { onGesture(it) }
+            val f = rear()
+            val out = f.rear(SystemClock.elapsedRealtime())
+            // 4.3.0: the play/pause just before was this press, and it started a voice turn at once: take it back silently.
+            if (f.cancelTap) { glasses.addLog("Gesture: the tap just before was the rear button's; its voice turn is cancelled"); assistant.cancelQuietly() }
+            out.forEach { onGesture(it) }
             return
         }
         val c = classifier ?: TouchClassifier(prefs.gestureCodes,
@@ -733,7 +694,11 @@ class MainActivity : Activity() {
             return
         }
         val f = rear()
-        f.key(g, SystemClock.elapsedRealtime()).forEach { onGesture(it) }
+        // 4.3.0 (plan §2.6): a tap that starts a voice turn from idle runs at once, not 350 ms later; a rear-button C101
+        // right after it cancels that turn without a trace ([RearButtonFilter.cancelTap]).
+        val speculative = g == Gesture.MEDIA_PLAY_PAUSE && GestureMap.actionFor(prefs.gestureMap, g) == HwAction.VOICE_TURN &&
+            assistant.phase == Assistant.Phase.IDLE && !assistant.voiceChatOn && !recorder.recording && prefs.tapToTalk
+        f.key(g, SystemClock.elapsedRealtime(), speculative).forEach { onGesture(it) }
         if (f.waiting) { main.removeCallbacks(pollRear); main.postDelayed(pollRear, f.holdMs + 20) }
     }
 
@@ -753,7 +718,8 @@ class MainActivity : Activity() {
             HwAction.VOICE_TURN -> onGlassesTapped()
             HwAction.VOICE_CHAT_TOGGLE -> withMic { openVoice(); assistant.toggleVoiceChat() }
             HwAction.TAKE_PHOTO -> whenConnected("take the photo") { glasses.takePhoto() }
-            HwAction.BURST_PHOTO -> whenConnected("take a burst photo") { burstPhoto() }
+            HwAction.BURST_PHOTO -> if (!prefs.experiment(Experiment.BURST_PHOTO)) snack("Turn on Burst photo in Settings › Advanced first.")
+                else whenConnected("take a burst photo") { burstPhoto() }
             HwAction.SHARP_SNAPSHOT -> if (current == SCREEN_LIVE) liveView()?.sharpSnapshot() else snack("Open live view for a sharp snapshot.")
             HwAction.LIVE_VIEW -> if (current == SCREEN_LIVE) goBack() else whenConnected("open live view") { showLiveView() }
             // 4.2.1: while an answer is being spoken this stops it; otherwise it says the last answer again.
@@ -762,18 +728,12 @@ class MainActivity : Activity() {
             HwAction.VOLUME_UP -> snack(HardwareKeys.stepVolume(this, up = true))
             HwAction.VOLUME_DOWN -> snack(HardwareKeys.stepVolume(this, up = false))
             HwAction.FLASHLIGHT -> snack(TorchController.get(this).toggle())
-            HwAction.VOICE_MEMO -> if (recorder.recording) {
-                recorder.stop(); snack("Memo saved.")
-                if (prefs.announceRecording) assistant.say("Recording stopped.")
-            } else withMic(forRecording = true) {
-                recorder.start()
-                if (prefs.announceRecording) assistant.say("Recording started.")
-            }
+            HwAction.VOICE_MEMO -> if (recorder.recording) { recorder.stop(); snack("Memo saved.") }
+                else if (!prefs.experiment(Experiment.VOICE_MEMO)) snack("Turn on Voice memo in Settings › Advanced first.")
+                else withMic(forRecording = true) { recorder.start() }
             HwAction.LOOK -> runFeature(Match("ai.look"))
             HwAction.REMEMBER -> runFeature(Match("mem.save", mapOf("photo" to "1")))
             HwAction.PARK -> runFeature(Match("park.save", mapOf("kind" to "parking")))
-            HwAction.BRIEFING -> runFeature(Match("brief.run"))
-            HwAction.READ_NOTIFICATIONS -> runFeature(Match("notif.read"))
             HwAction.LOG_THIS -> runFeature(Match("log.add"))
             HwAction.SAVE_CLIP -> runFeature(Match("clip.save"))
             HwAction.NOTHING -> {}
@@ -820,16 +780,8 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 4.1: the glasses started streaming their mic themselves (their own button or wake word): voice chat takes it. */
-    private fun onGlassesStartedMic() {
-        if (!prefs.adoptGlassesMic || lockCover != null) { glasses.addLog("Glasses mic: not used (Settings › Glasses buttons)"); return }
-        if (assistant.voiceChatOn || assistant.phase != Assistant.Phase.IDLE || BurstCapture.running) return
-        openVoice()
-        assistant.startVoiceChat(adopt = true)
-    }
-
     /** 4.1: "Burst photo": voice chat on the glasses' mic pauses for it (the link carries the photos), then comes back. */
-    fun burstPhoto() {
+    override fun burstPhoto() {
         val chat = assistant.voiceChatOn
         if (chat) assistant.endVoiceChat("burst photo")
         BurstCapture.photoBurst(this, glasses, progress = { snack(it) }) { uri, line ->
@@ -841,11 +793,7 @@ class MainActivity : Activity() {
 
     private fun onGlassesTapped() {
         if (!prefs.tapToTalk || lockCover != null) return
-        // 3.6: during Conversation translate a tap pauses or resumes listening.
-        if (assistant.convoOn) {
-            if (assistant.convoPaused) assistant.resumeConversation() else assistant.pauseConversation()
-            return
-        }
+        assistant.markKey()
         // A tap while a voice memo records stops the memo instead of starting a question.
         if (recorder.recording) { recorder.stop(); toast("Memo saved."); return }
         // 3.3: no voice question during the live view test, and none in the first 3 s of a new link
@@ -902,7 +850,7 @@ class MainActivity : Activity() {
 
     fun connectionFeedback(ok: Boolean) = ui.haptic(content, if (ok) Haptic.CONFIRM else Haptic.REJECT)
 
-    fun openMedia(uri: Uri, mime: String) {
+    override fun openMedia(uri: Uri, mime: String) {
         runCatching {
             startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.onFailure { toast("No app on this phone can open it.") }
@@ -941,31 +889,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- glasses drive ----------
-
-    fun pickDrive() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-            )
-        }
-        launchForResult(intent, REQ_TREE, "This phone has no file picker for drives.")
-    }
-
-    fun forgetDrive() {
-        prefs.driveUri?.let { old ->
-            runCatching {
-                contentResolver.releasePersistableUriPermission(
-                    Uri.parse(old),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            }
-        }
-        prefs.driveUri = null
-        prefs.driveLabel = null
-    }
-
     private fun launchForResult(intent: Intent, code: Int, missing: String) {
         try {
             AppLock.expectingReturn = true
@@ -977,36 +900,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private var wifiAddResult: ((Boolean, Intent?) -> Unit)? = null
-
-    /** 3.9: Android's Add networks dialog (Settings.ACTION_WIFI_ADD_NETWORKS); [onResult] gets RESULT_OK and its data. */
-    fun addWifiNetwork(intent: Intent, onResult: (Boolean, Intent?) -> Unit) {
-        wifiAddResult = onResult
-        launchForResult(intent, REQ_WIFI_ADD, "This phone can't add Wi-Fi networks from an app. Use the Wi-Fi panel.")
-    }
-
     @Deprecated("Framework activity result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
-            REQ_TREE -> {
-                val tree = data?.data
-                if (resultCode != RESULT_OK || tree == null) return
-                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                try {
-                    contentResolver.takePersistableUriPermission(tree, flags)
-                } catch (e: SecurityException) {
-                    runCatching {
-                        contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                }
-                forgetDriveKeepingNew(tree)
-                prefs.driveUri = tree.toString()
-                prefs.driveLabel = driveLabel(tree)
-                toast("Saved. The app will use this drive from now on.")
-                refresh()
-            }
             REQ_KEYFILE -> {
                 val uri = data?.data
                 if (resultCode == RESULT_OK && uri != null) readKeyFrom(uri)
@@ -1021,18 +919,6 @@ class MainActivity : Activity() {
                     runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                     askAboutPhoto(uri)
                 }
-            }
-            REQ_SR_DOC -> {
-                val uri = data?.data
-                if (resultCode == RESULT_OK && uri != null) {
-                    SupRevolt.get(prefs).scanUri(contentResolver, uri)
-                    if (current != SCREEN_SUPREVOLT) showSupRevolt()
-                }
-            }
-            REQ_WIFI_ADD -> {
-                val cb = wifiAddResult
-                wifiAddResult = null
-                cb?.invoke(resultCode == RESULT_OK, data)
             }
             REQ_BACKUP_SAVE -> data?.data?.takeIf { resultCode == RESULT_OK }?.let { writeBackup(it) }
             REQ_BACKUP_OPEN -> data?.data?.takeIf { resultCode == RESULT_OK }?.let { readBackup(it) }
@@ -1084,27 +970,8 @@ class MainActivity : Activity() {
         launchForResult(intent, REQ_IMAGE, "This phone has no photo picker.")
     }
 
-    private fun forgetDriveKeepingNew(newTree: Uri) {
-        val old = prefs.driveUri ?: return
-        if (old == newTree.toString()) return
-        runCatching {
-            contentResolver.releasePersistableUriPermission(
-                Uri.parse(old),
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-        }
-    }
-
-    private fun driveLabel(tree: Uri): String = try {
-        val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        contentResolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
-            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "USB drive"
-    } catch (e: Exception) {
-        "USB drive"
-    }
-
     /** Ask Android to delete gallery items; it shows its own confirmation. */
-    fun requestDelete(uris: List<Uri>, then: () -> Unit) {
+    override fun requestDelete(uris: List<Uri>, then: () -> Unit) {
         if (uris.isEmpty()) return
         try {
             val pending = android.provider.MediaStore.createDeleteRequest(contentResolver, uris)
@@ -1182,7 +1049,7 @@ class MainActivity : Activity() {
     }
 
     /** A Gemini feature was used with no key: a button to AI setup, and the prompt spoken once a run (by voice, a short line after). */
-    fun keyNudge(voice: Boolean) {
+    override fun keyNudge(voice: Boolean) {
         if (prefs.aiKey(AiProvider.GEMINI) != null && assistant.hasKey()) return
         snack(KeyNudge.MESSAGE, "AI setup") { showAiSetup() }
         KeyNudge.spoken(keySpokenThisRun, voice)?.let { assistant.say(it) }
@@ -1231,13 +1098,6 @@ class MainActivity : Activity() {
                 confirm = "See all", dismiss = "Close") { showAbout(); true }
         }, 600)
         return true
-    }
-
-    // ---------- keep screen on while importing ----------
-
-    fun keepAwake(on: Boolean) {
-        if (on && prefs.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     // ---------- permissions ----------
@@ -1302,7 +1162,7 @@ class MainActivity : Activity() {
     }
 
     /** Connecting also asks to show the connection notification (Android 13+), which doesn't block. */
-    fun withBluetooth(action: () -> Unit) =
+    override fun withBluetooth(action: () -> Unit) =
         withPermissions(
             bluetoothPermissions(),
             optional = if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList(),
@@ -1331,7 +1191,7 @@ class MainActivity : Activity() {
         }
 
     /** Microphone for the assistant and the recorder. Recording also asks to show its notification. */
-    fun withMic(forRecording: Boolean = false, action: () -> Unit) =
+    override fun withMic(forRecording: Boolean, action: () -> Unit) =
         withPermissions(
             listOf(Manifest.permission.RECORD_AUDIO),
             optional = if (forRecording && Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.POST_NOTIFICATIONS) else emptyList(),
@@ -1339,64 +1199,14 @@ class MainActivity : Activity() {
             action = action,
         )
 
-    /** 3.3 live view test: Nearby Wi-Fi devices (Android 13+, never for location), asked only when the test starts; never required. */
-    fun withNearbyWifi(action: (Boolean) -> Unit) =
-        withPermissions(
-            emptyList(),
-            optional = if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.NEARBY_WIFI_DEVICES) else emptyList(),
-            denied = "",
-        ) { action(Build.VERSION.SDK_INT >= 33 && granted(Manifest.permission.NEARBY_WIFI_DEVICES)) }
-
-    /**
-     * 3.8 Wi-Fi screen: Nearby Wi-Fi devices (Android 13+, never for location) for Wi-Fi Direct, and
-     * location, which Android requires to show network names and the scan list on every version (the
-     * app never reads the location). Asked when the screen opens; none is required.
-     */
-    fun withWifi(action: () -> Unit) =
-        withPermissions(
-            emptyList(),
-            optional = buildList {
-                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
-                add(Manifest.permission.ACCESS_FINE_LOCATION)
-                add(Manifest.permission.ACCESS_COARSE_LOCATION)
-            },
-            denied = "",
-            action = action,
-        )
-
-    /** Asks again for the Wi-Fi screen's permissions (its Allow button), then runs [action]. */
-    fun askWifiAgain(action: () -> Unit) {
-        askedOptional.removeAll(listOf(Manifest.permission.NEARBY_WIFI_DEVICES, Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION).toSet())
-        val need = listOf(Manifest.permission.ACCESS_FINE_LOCATION) + if (Build.VERSION.SDK_INT >= 33) listOf(Manifest.permission.NEARBY_WIFI_DEVICES) else emptyList()
-        if (need.any { prefs.wasAsked(it) && !granted(it) && !shouldShowRequestPermissionRationale(it) }) {
-            confirm("Permission needed", "Android won't ask again, so open the app's settings › Permissions and allow Location " +
-                "(and Nearby devices). The app uses it only to read Wi-Fi names.", "Open settings") {
-                runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
-            }
-            return
-        }
-        need.forEach { prefs.markAsked(it) }
-        withWifi(action)
-    }
-
     /** 4.2: the phone's location, when in use only (parking, where am I, memories); approximate is enough. */
-    fun withLocation(action: () -> Unit) =
+    override fun withLocation(action: () -> Unit) =
         withPermissions(
             listOf(Manifest.permission.ACCESS_COARSE_LOCATION),
             optional = listOf(Manifest.permission.ACCESS_FINE_LOCATION),
             denied = "Location permission is needed for this. The app reads it only when you ask, and keeps it on the phone.",
             action = action,
         )
-
-    fun hasCalendarPermission(): Boolean = granted(Manifest.permission.READ_CALENDAR)
-
-    /** 4.2: today's calendar events (read only), asked for when first used. [action] gets them on the main thread. */
-    fun withCalendar(action: (List<Briefing.Event>) -> Unit) =
-        withPermissions(listOf(Manifest.permission.READ_CALENDAR), denied = "Calendar permission is needed to read your next event.") {
-            val now = System.currentTimeMillis()
-            FeatureStores.io.execute { val ev = FeatureRunner.todayEvents(this, now); main.post { action(ev) } }
-        }
 
     /** Notifications for photo and battery alerts (Android 13+); asked once, never required. */
     fun withNotifications(action: () -> Unit) =
@@ -1418,10 +1228,11 @@ class MainActivity : Activity() {
     // ---------- small helpers ----------
 
     /** Kept for every screen: messages now show as a snackbar above the navigation bar. */
-    fun toast(msg: String) = snack(msg)
+    override fun toast(message: String) = snack(message)
+    override fun snack(message: String) = snack(message, null, null)
 
     /** Snackbar (DESIGN-SPEC 3.10): inverse surface, optional action, 4 s (7 s with an action). */
-    fun snack(msg: String, action: String? = null, onAction: (() -> Unit)? = null) {
+    fun snack(msg: String, action: String?, onAction: (() -> Unit)?) {
         if (isFinishing) return
         val s = ui.s
         snackView?.let { overlay.removeView(it) }
@@ -1485,7 +1296,7 @@ class MainActivity : Activity() {
     }
 
     /** Starts a share sheet or another app the person will come back from without re-locking. */
-    fun launch(intent: Intent) {
+    override fun launch(intent: Intent) {
         AppLock.expectingReturn = true
         runCatching { startActivity(intent) }.onFailure { AppLock.expectingReturn = false; toast("No app on this phone can do that.") }
     }
@@ -1498,7 +1309,6 @@ class MainActivity : Activity() {
         /** 4.2.1: the no-key prompt was shown at start in this run of the app. */
         private var startNudged = false
 
-        private const val REQ_TREE = 41
         private const val REQ_DELETE = 42
         private const val REQ_PERMS = 43
         private const val REQ_KEYFILE = 44
@@ -1506,51 +1316,54 @@ class MainActivity : Activity() {
         private const val REQ_BACKUP_SAVE = 46
         private const val REQ_BACKUP_OPEN = 47
         private const val REQ_SPEECH = 48
-        private const val REQ_SR_DOC = 49
-        private const val REQ_WIFI_ADD = 50
 
-        const val TAB_IMPORT = 0
-        const val TAB_GALLERY = 1
-        const val TAB_GLASSES = 2
-        const val TAB_ASSISTANT = 3
-        const val TAB_SETTINGS = 4
-        const val TAB_COUNT = 5
-        const val SCREEN_DIAGNOSTICS = 5
-        const val SCREEN_LIVE = 6
-        const val SCREEN_ABOUT = 7
-        const val SCREEN_SUPREVOLT = 8
-        const val SCREEN_CONVERSATION = 9
-        const val SCREEN_WIFI = 10
-        const val SCREEN_HARDWARE = 11
-        const val SCREEN_FEATURES = 12
-        const val SCREEN_FULL_TEST = 13
+        const val TAB_HOME = 0
+        const val TAB_GLASSES = TAB_HOME
+        const val TAB_ASSISTANT = 1
+        const val TAB_GALLERY = 2
+        const val TAB_SETTINGS = 3
+        const val TAB_COUNT = 4
+        const val SCREEN_ADVANCED = 4
+        const val SCREEN_DIAGNOSTICS = SCREEN_ADVANCED
+        const val SCREEN_LIVE = 5
+        const val SCREEN_ABOUT = 6
+        const val SCREEN_FULL_TEST = 7
+        const val SCREEN_DEVICE_CHECK = 8
+
+        /** 4.3.0: the screen index for a [Route] (Setup lives on Home in the View UI). */
+        fun indexOf(r: Route): Int = when (r) {
+            Route.HOME, Route.SETUP -> TAB_HOME
+            Route.ASSISTANT -> TAB_ASSISTANT
+            Route.GALLERY -> TAB_GALLERY
+            Route.SETTINGS -> TAB_SETTINGS
+            Route.ADVANCED -> SCREEN_ADVANCED
+            Route.LIVE -> SCREEN_LIVE
+            Route.ABOUT -> SCREEN_ABOUT
+            Route.FULL_TEST -> SCREEN_FULL_TEST
+            Route.DEVICE_CHECK -> SCREEN_DEVICE_CHECK
+        }
+
+        fun routeOf(i: Int): Route = when (i) {
+            TAB_ASSISTANT -> Route.ASSISTANT
+            TAB_GALLERY -> Route.GALLERY
+            TAB_SETTINGS -> Route.SETTINGS
+            SCREEN_ADVANCED -> Route.ADVANCED
+            SCREEN_LIVE -> Route.LIVE
+            SCREEN_ABOUT -> Route.ABOUT
+            SCREEN_FULL_TEST -> Route.FULL_TEST
+            SCREEN_DEVICE_CHECK -> Route.DEVICE_CHECK
+            else -> Route.HOME
+        }
 
         const val ACTION_PHOTO = "com.zdycomp.p3companion.action.PHOTO"
         const val ACTION_LIVE = "com.zdycomp.p3companion.action.LIVE"
         const val ACTION_VOICE = "com.zdycomp.p3companion.action.VOICE"
         const val ACTION_GLASSES = "com.zdycomp.p3companion.action.GLASSES"
-        const val ACTION_CONVERSATION = "com.zdycomp.p3companion.action.CONVERSATION"
-        const val ACTION_SOS = "com.zdycomp.p3companion.action.SOS"
-        const val ACTION_MEETING_STOP = "com.zdycomp.p3companion.action.MEETING_STOP"
-        /** 4.2.2: actions only the app's own notifications may start ([IntentGuard]). */
-        val INTERNAL_ACTIONS = setOf(ACTION_SOS, ACTION_MEETING_STOP)
-
         private val TAB_ICONS = intArrayOf(
-            R.drawable.ic_download, R.drawable.ic_photo_library, R.drawable.ic_glasses_tab,
-            R.drawable.ic_auto_awesome, R.drawable.ic_settings,
+            R.drawable.ic_glasses_tab, R.drawable.ic_auto_awesome, R.drawable.ic_photo_library, R.drawable.ic_settings,
         )
 
         /** A message to show after recreate() (settings restore). */
         private var pendingSnack: String? = null
     }
-}
-
-/** App-wide singletons that must outlive a single screen (an import keeps running across tab changes). */
-object App {
-    @Volatile private var importer: MediaImporter? = null
-
-    fun importer(activity: Activity): MediaImporter =
-        importer ?: synchronized(this) {
-            importer ?: MediaImporter(activity.applicationContext, Prefs(activity)).also { importer = it }
-        }
 }

@@ -45,7 +45,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
     private var visible = false
     private var saved: Saved? = null
 
-    private class Saved(val onGesture: ((Gesture) -> Unit)?, val touchTap: ((String, ByteArray) -> Unit)?, val button: ((String, ByteArray) -> Unit)?)
+    private class Saved(val onGesture: ((Gesture) -> Unit)?, val button: ((String, ByteArray) -> Unit)?)
 
     private fun connected() = a.glasses.state.let { it == XkGlasses.State.READY || it == XkGlasses.State.BUSY }
 
@@ -63,8 +63,6 @@ class FullTestScreen(private val a: MainActivity) : Screen {
 
         val opts = ui.card()
         opts.addView(ui.heading("Optional, asked first", R.drawable.ic_warning))
-        opts.addView(ui.switchRow("Prompt language round trip (2420)", "Reads the glasses' prompt language, sets it to the same (or English), reads it back, and sets the original again",
-            optLanguage, enabled = !running) { optLanguage = it })
         val findNote = if (ModelQuirks.unsupported(a.glasses.model, a.glasses.deviceName).contains("5110")) ModelQuirks.FIND_NOTE
             else "Asks the glasses to ring once for 3 seconds, then stop. The glasses may ring or beep; most likely they refuse it"
         opts.addView(ui.switchRow("Find device (5110 / 5120)", findNote,
@@ -114,7 +112,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         running = true
         if (a.assistant.voiceChatOn) a.assistant.endVoiceChat("full glasses test")
         // Capture instead of acting: media keys, touch pushes and the photo button go to the test while it runs.
-        saved = Saved(HardwareKeys.onGesture, a.touchTap, a.glasses.onButtonPush)
+        saved = Saved(HardwareKeys.onGesture, a.glasses.onButtonPush)
         HardwareKeys.onGesture = { }
         // 4.2.5: every key of the pass is kept with the time of its DOWN; steps take theirs by time ([GuidedSteps.stepFor]).
         HardwareKeys.keyTap = { name, _, down, t ->
@@ -129,7 +127,6 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         HardwareKeys.pinned = true
         HardwareKeys.setActive(a, true)
         main.post { a.glasses.addLog("Full test keys: " + HardwareKeys.describe()) }
-        a.touchTap = { _, _ -> }
         a.glasses.onButtonPush = null
         a.glasses.pushTap = { node, data ->
             if (node in SafeNodes.LISTEN) pushCounts.merge(node, 1, Int::plus)
@@ -260,26 +257,10 @@ class FullTestScreen(private val a: MainActivity) : Screen {
 
     // ---- W1: 2420 round trip (opt-in) ----
     private fun language() {
-        val g = a.glasses
-        g.readPromptLanguage { list, cur ->
-            if (list == null || cur == null) { done(FullTest.Result(FullStep.LANGUAGE, FullTest.Status.NONE, "the glasses didn't answer 2410/2420 (list ${list?.joinToString() ?: "?"}, current ${cur ?: "?"}); nothing written")); return@readPromptLanguage }
-            val target = if ("en" in list) "en" else cur
-            if (!SafeNodes.languageWriteOk(list, target)) { done(FullTest.Result(FullStep.LANGUAGE, FullTest.Status.NONE, "no tag from the glasses' own list to write; nothing written")); return@readPromptLanguage }
-            g.testRequest("2420", SafeNodes.WRITE, PromptLanguage.payload(target), optedIn = true) { w ->
-                g.readPromptLanguage { _, back ->
-                    val accepted = w.answered && w.error == null
-                    val restore = { text: String ->
-                        if (FullTest.mustRestoreLanguage(accepted, target, cur, back) && SafeNodes.languageWriteOk(list, cur)) g.testRequest("2420", SafeNodes.WRITE, PromptLanguage.payload(cur), optedIn = true) { r2 ->
-                            done(FullTest.Result(FullStep.LANGUAGE, FullTest.Status.PASS, "$text; set back to $cur (${r2.error ?: if (r2.answered) "ok" else "no answer"})"))
-                        } else done(FullTest.Result(FullStep.LANGUAGE, if (w.answered && w.error == null) FullTest.Status.PASS else FullTest.Status.INFO, "$text; nothing to restore"))
-                    }
-                    restore("list ${list.joinToString()}, was $cur, wrote $target (${w.error ?: if (w.answered) "accepted" else "no answer"}), read back ${back ?: "?"}")
-                }
-            }
-        }
+        // 4.3.0: the prompt language commands (2410/2420) left the app; the step is never planned.
+        done(FullTest.Result(FullStep.LANGUAGE, FullTest.Status.NONE, "not part of 4.3.0"))
     }
 
-    // ---- W2: find device (opt-in) ----
     private fun find() {
         say("The glasses may ring now.")
         a.glasses.testRequest("5110", SafeNodes.EXECUTE, SafeNodes.FIND_PAYLOAD, optedIn = true) { r ->
@@ -399,7 +380,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         waitingFor = null
         main.removeCallbacks(poll)
         now = why?.let { "Stopped." } ?: "Finished."
-        saved?.let { HardwareKeys.onGesture = it.onGesture; a.touchTap = it.touchTap; a.glasses.onButtonPush = it.button }
+        saved?.let { HardwareKeys.onGesture = it.onGesture; a.glasses.onButtonPush = it.button }
         saved = null
         HardwareKeys.keyTap = null
         HardwareKeys.pinned = false

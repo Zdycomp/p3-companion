@@ -184,10 +184,9 @@ object AiSetup {
             p.geminiVoiceOn, R.drawable.ic_volume_up, enabled = gem,
         ) { p.geminiVoiceOn = it; a.refresh() })
         // 4.2.5: Gemini's voice was refused for billing: say so, and a button to try it again now.
-        val now = System.currentTimeMillis()
-        if (gem && p.geminiVoiceOn && TtsBilling.blocked(TtsBilling.blockedThisRun, p.geminiVoiceBillingUntil, now)) {
+        if (gem && p.geminiVoiceOn && TtsBilling.blocked(TtsBilling.blockedThisRun, p.geminiVoiceRefusedKey, p.aiKey(AiProvider.GEMINI))) {
             g.addView(padded(a, ui.row().apply {
-                addView(ui.banner(TtsBilling.setupLine(p.geminiVoiceBillingUntil, now), Tone.WARN, "Try Gemini voice again") {
+                addView(ui.banner(TtsBilling.SETUP_LINE, Tone.WARN, "Try Gemini voice again") {
                     a.assistant.speech.retryGeminiVoice()
                     a.refresh()
                     previewVoice(a, p.geminiVoice)
@@ -254,7 +253,7 @@ object AiSetup {
     }
 
     /** 4.0: one sentence in [voice] with Gemini's voice, in the reply language. */
-    private fun previewVoice(a: MainActivity, voice: String) {
+    fun previewVoice(a: MainActivity, voice: String) {
         a.assistant.speech.previewGemini(voice, Languages.byName(a.prefs.replyLanguage).tag) { err -> err?.let { a.toast(it) } }
     }
 

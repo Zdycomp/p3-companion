@@ -10,44 +10,6 @@ import java.util.Locale
  * logged for later (1017, 2600), the voice-memo state pushes (5760), and the nudge to add a Gemini key.
  */
 
-/** 5712 (read only): `{"total_memory":665338288,"remain_memory":665338288}`, bytes. */
-object GlassesStorage {
-    class Info(val freeBytes: Long, val totalBytes: Long) {
-        val freeMb: Long get() = mb(freeBytes)
-        val totalMb: Long get() = mb(totalBytes)
-        /** "Glasses storage: 635 MB free of 635 MB". */
-        val line: String get() = "Glasses storage: $freeMb MB free of $totalMb MB"
-    }
-
-    private const val MIB = 1024L * 1024L
-
-    /** Whole MB (MiB), rounded to the nearest. */
-    fun mb(bytes: Long): Long = (bytes + MIB / 2) / MIB
-
-    private fun num(v: Any?): Long? = when (v) {
-        is Number -> v.toLong()
-        is String -> v.trim().toLongOrNull()
-        else -> null
-    }
-
-    /** The storage from a parsed 5712 JSON object, or null when it isn't there or makes no sense. */
-    fun parse(j: Map<*, *>?): Info? {
-        if (j == null) return null
-        val total = num(j["total_memory"]) ?: return null
-        val free = num(j["remain_memory"]) ?: return null
-        if (total <= 0 || free < 0 || free > total) return null
-        return Info(free, total)
-    }
-
-    /** The same from the reply's JSON text. */
-    fun parseText(json: String?): Info? {
-        val total = FullRes.jsonNumber(json, "total_memory") ?: return null
-        val free = FullRes.jsonNumber(json, "remain_memory") ?: return null
-        if (total <= 0 || free < 0 || free > total) return null
-        return Info(free, total)
-    }
-}
-
 /** What a glasses model is known not to do (from the owner's own tests), so the app doesn't keep asking. */
 object ModelQuirks {
     /** E13C-5, firmware 1.0.0: Find device 5110 [01 03] and its stop 5120 answer status 04 ("not supported"). */
@@ -68,24 +30,6 @@ object ModelQuirks {
         "Only this test sends 5110 / 5120, and only when you switch it on"
 }
 
-/** The raw sign-in reads kept in the log for later (read only): 1017 and 2600 aren't understood yet. */
-object SignInReads {
-    val NODES = listOf("1017", "2600")
-
-    /** 4.2.3: how long the sign-in storage read (5712) waits; 1 s was just too short on an E13C-5 (it answered late). */
-    const val STORAGE_TIMEOUT_MS = 2_500L
-
-    /** 4.2.2: the reads are due for [device] only once per run of the app ([done]: the devices already read). */
-    fun due(done: Set<String>, device: String): Boolean = device !in done
-
-    /** "Sign-in read 2600 (raw, not understood yet): 00 08 00 12 00 3C 00 0C 00 0D 00". */
-    fun line(node: String, hex: String?, error: String?): String = when {
-        error != null -> "Sign-in read $node: $error"
-        hex == null -> "Sign-in read $node: no answer"
-        else -> "Sign-in read $node (raw, not understood yet): " + hex.ifEmpty { "(empty)" }
-    }
-}
-
 /** 5760 pushes: the glasses' voice memo state, with the time and how long after the mic stream started. */
 object MemoState {
     /** "5760 voice memo state 1 at 14:03:22.517, 3.8 s after the mic stream started". */
@@ -103,8 +47,8 @@ object KeyNudge {
     const val MESSAGE = "Add a free Gemini key in AI setup to use voice chat, the Gemini voice and the smart features."
     /** Spoken after the first time in a run, when a voice request needs the key. */
     const val SHORT = "That needs a Gemini key. Add one in AI setup."
-    const val WORKS_WITHOUT = "Without a key these still work: photos, live view, the flashlight, voice commands like \"take a picture\", " +
-        "burst sharpening, saving your parking spot, and reminders spoken by the phone's voice."
+    const val WORKS_WITHOUT = "Without a key these still work: photos, live view, the gallery, and voice commands like \"take a picture\", " +
+        "\"set a timer\" and \"volume up\", answered by the phone's voice."
 
     val STEPS = listOf(
         "Tap Open Google AI Studio below.",

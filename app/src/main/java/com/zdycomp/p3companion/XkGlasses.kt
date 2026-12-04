@@ -79,12 +79,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     @Volatile var deviceName: String? = null; private set
     @Volatile var firmware: String? = null; private set
     @Volatile var model: String? = null; private set
-    @Volatile var photoCount: Int? = null; private set
-    /** 4.2.1: the glasses' storage from 5712, read once at sign-in (read only). */
-    @Volatile var storage: GlassesStorage.Info? = null; private set
-    @Volatile var videoCount: Int? = null; private set
-    @Volatile var audioCount: Int? = null; private set
-    @Volatile var recording = false; private set
     @Volatile var lastPhoto: Uri? = null; private set
 
     // Live view
@@ -104,10 +98,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     @Volatile var previewState57A0: Int? = null; private set
     @Volatile var mediaFramesSeen = 0L; private set
     @Volatile var mediaFrag5 = 0L; private set
-    /** True while [runLiveProbe] is trying the live view commands. */
-    @Volatile var probing = false; private set
-    /** The probe path the open live view used ("5710/3"…), or null for the standard 5720 open. */
-    @Volatile private var openedWith: String? = null
     // Receive sniffer (3.3): every byte read, and what the parser skipped or couldn't route.
     /** Every byte read from the socket since the app started. */
     @Volatile var rxBytes = 0L; private set
@@ -130,9 +120,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     /** Pictures a second and kilobits a second over the last 5 s of live video (0 when none). */
     @Volatile var liveFps = 0.0; private set
     @Volatile var liveKbps = 0.0; private set
-    private val ackPicker = LiveAckPicker(LiveAck.parse(prefs.liveAck))
-    /** Which ack the app sends for live fragments, and whether it is still being tried out. */
-    val liveAckLabel: String get() = ackPicker.current.label + if (ackPicker.locked) "" else " (testing)"
+    /** 4.3.0: live fragments are always acked per fragment (the only strategy the E13C-5 needed). */
+    val liveAckLabel: String get() = LiveAck.Strategy.PER_FRAGMENT.label
     @Volatile private var lastLiveAt = 0L
     private var liveStatAt = 0L
     private var liveStatPics = 0L
@@ -171,7 +160,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     /** True once the glasses accepted the owner's key in this session. */
     @Volatile var signedIn = false; private set
     /** Plain-English lines saying what answered when connected without a key. */
-    @Volatile var keylessReport: List<String> = emptyList(); private set
     val linkLosses = Collections.synchronizedList(mutableListOf<String>())
     @Volatile var parserDropped = 0L; private set
     @Volatile var parserBadCrc = 0L; private set
@@ -353,18 +341,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
 
     /** Every 500 ms: the ack strategy's verdict, and once per 5 s the live video rate in the log. */
     private fun liveTick(now: Long) {
-        if (preview == Preview.OFF && !probing) { liveStatAt = 0L; liveFps = 0.0; liveKbps = 0.0; return }
-        if (!probing) ackPicker.tick(now)?.let { d ->
-            when (d.kind) {
-                LiveAckPicker.Kind.MEASURED -> {}
-                LiveAckPicker.Kind.SWITCHED -> addLog("Live view: %s gave %.1f fps (under 2); trying %s".format(Locale.US, d.tried.label, d.fps, d.now.label))
-                LiveAckPicker.Kind.CHOSEN -> {
-                    prefs.liveAck = d.now.name
-                    prefs.liveAckReport = ackPicker.report()
-                    addLog("Live view: using %s for live video from now on (%s)".format(Locale.US, d.now.label, ackPicker.report()))
-                }
-            }
-        }
+        if (preview == Preview.OFF) { liveStatAt = 0L; liveFps = 0.0; liveKbps = 0.0; return }
         if (liveStatAt == 0L) { liveStatAt = now; liveStatPics = livePictures; liveStatBytes = liveBytes; return }
         val dt = now - liveStatAt
         if (dt < 5_000) return
@@ -478,13 +455,11 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     /**
      * Connects to the glasses at [address]. [manual] is true when the person asked for it: only then
      * does it pair (Android shows its pairing popup) if the phone isn't paired with them yet.
-     * Without a saved key (or with [withoutKey]) it still opens the link, starts the session and
-     * asks the read-only questions, and reports which ones the glasses answered. [testPhoto] also
-     * tries the shutter without a key (diagnostics only).
+     * Without a saved key it still opens the link and reads the battery and device info only.
      */
-    fun connect(address: String, name: String?, manual: Boolean = true, withoutKey: Boolean = false, testPhoto: Boolean = false) {
+    fun connect(address: String, name: String?, manual: Boolean = true) {
         if (state != State.IDLE) return
-        val key = if (withoutKey) null else prefs.userKey
+        val key = prefs.userKey
         prefs.glassesAddress = address
         if (name != null) prefs.glassesName = name
         userDisconnect = false
@@ -495,7 +470,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         busyText = null
         bindVerified = false
         signedIn = false
-        keylessReport = emptyList()
         infoRead = false
         byNodeLogged.clear()
         state = State.CONNECTING
@@ -513,12 +487,12 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 ensureBonded(device, manual, mine)
                 openSocket(device, mine)
                 startSession(mine)
-                if (key != null) signInWith(key) else probeWithoutKey(testPhoto)
+                if (key != null) signInWith(key) else readWithoutKey()
                 if (mine != session.get()) { dropLink("cancelled"); return@execute }
                 state = State.READY
                 readySince = SystemClock.elapsedRealtime()
                 recovery.ready(readySince)
-                lastMessage = if (signedIn) "Connected." else "Connected without your key. " + keylessSummary()
+                lastMessage = if (signedIn) "Connected." else "Connected without your key. Add it in Setup to use the glasses."
                 attempt = 0
                 main.removeCallbacks(retry)
                 runCatching { retryLock?.release() }
@@ -754,19 +728,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             flags7110 = hex(it.data.take(16).toByteArray())
             addLog("7110 flags: $flags7110")
         }
-        // 4.1 hardware test T13 (only when asked for, once): the capability mask 7100 (a read) and the
-        // whole 1001 JSON. The normal setup order above and below is unchanged. 4.1.2: 7100 is the watch
-        // platform's template (HARDWARE-MAP §9.3), so it is only logged: no app feature is ever turned on or off by it.
-        val rawOnce = rawSetupLog
-        if (rawOnce) request("7100", Xk.ACTION_READ, ByteArray(0), 1_200).let {
-            addLog("T13 7100 capabilities: " + (it?.let { f -> f.errCode?.let { c -> "refused (${Xk.errorText(c)})" } ?: hex(f.data.take(48).toByteArray()) } ?: "no answer"))
-        }
         val info = request("1001", Xk.ACTION_READ, ByteArray(0), 2_000)
         info?.let { applyInfo(it) }
-        if (rawOnce) {
-            addLog("T13 1001 info: " + (info?.let { Xk.jsonObject(it)?.let { j -> redactMac(j) } } ?: "no answer"))
-            main.postDelayed({ rawSetupLog = false }, 10_000)
-        }
         val batt = request("1003", Xk.ACTION_READ, ByteArray(0), 2_500)
         val code = batt?.errCode ?: info?.errCode
         if (code != null && code != 0) {
@@ -789,48 +752,12 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         else -> "$what: answered"
     }
 
-    /** Without a key: ask only read-only questions and record which ones the glasses answer. */
-    private fun probeWithoutKey(testPhoto: Boolean) {
-        val lines = mutableListOf<String>()
-        val batt = request("1003", Xk.ACTION_READ, ByteArray(0), 2_500)
-        batt?.let { f -> Xk.battery(f)?.let { charging = it.first; battery = it.second } }
-        lines += answerText(batt, "Battery") + (if (batt?.errCode == null && battery != null) " ($battery%)" else "")
-        val info = request("1001", Xk.ACTION_READ, ByteArray(0), 2_000)
-        info?.let { applyInfo(it) }
-        lines += answerText(info, "Device info") + (if (info?.errCode == null && deviceName != null) " ($deviceName)" else "")
-        val counts = request("5713", Xk.ACTION_READ, ByteArray(0), 2_000)
-        counts?.let { applyCounts(it) }
-        lines += answerText(counts, "Media counts")
+    /** Without a key: only the battery and device info are read (read only). */
+    private fun readWithoutKey() {
+        request("1003", Xk.ACTION_READ, ByteArray(0), 2_500)?.let { f -> Xk.battery(f)?.let { charging = it.first; battery = it.second } }
+        request("1001", Xk.ACTION_READ, ByteArray(0), 2_000)?.let { applyInfo(it) }
         infoRead = true
-        if (testPhoto) {
-            val q = expectPush("7320")
-            try {
-                val r = request("57B0", Xk.ACTION_EXECUTE, ByteArray(0), 4_000)
-                val announce = if (r != null && (r.errCode ?: 0) == 0) awaitPush("7320", q, 10_000) else null
-                lines += answerText(r, "Take photo") + when {
-                    announce != null -> ", and a photo was announced"
-                    r != null && (r.errCode ?: 0) == 0 -> ", but no photo followed"
-                    else -> ""
-                }
-                if (announce != null) release("test photo without a key")
-            } finally {
-                pushWaiters.remove("7320")
-            }
-        }
-        keylessReport = lines.toList()
-        lines.forEach { addLog("Without key: $it") }
-    }
-
-    /** One plain sentence about what answered without a key. */
-    fun keylessSummary(): String {
-        val yes = keylessReport.filter { it.contains("answered") && !it.contains("no answer") }.map { it.substringBefore(":").lowercase(Locale.US) }
-        val no = keylessReport.filterNot { it.contains(": answered") }.map { it.substringBefore(":").lowercase(Locale.US) }
-        return when {
-            keylessReport.isEmpty() -> ""
-            no.isEmpty() -> "The glasses answered everything: ${yes.joinToString(", ")}."
-            yes.isEmpty() -> "The glasses didn't answer anything without your key."
-            else -> "Answered: ${yes.joinToString(", ")}. Not answered: ${no.joinToString(", ")}."
-        }
+        addLog("Connected without a key: battery and device info only")
     }
 
     /** Signs in on the current link after the key was added while connected without it. */
@@ -842,7 +769,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             try {
                 signInWith(key)
                 lastMessage = "Signed in. Everything is ready."
-                if (signedIn) signInFactsLater()
             } catch (e: Exception) {
                 lastError = e.message ?: "Couldn't sign in."
             } finally {
@@ -851,45 +777,14 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         }
     }
 
-    /** Device info is answered once per session, so it's read at connect only. */
+    /**
+     * 4.3.0: nothing more is read after connecting. The 5713 counts (always 0 on the E13C-5) and the sign-in reads
+     * 5712/1017/2600 are gone, so the first photo or live view after connecting starts at once.
+     */
     private fun readInfo() {
         if (link == null) return
-        if (!infoRead) {
-            request("5713", Xk.ACTION_READ, ByteArray(0), 1_500)?.let { applyCounts(it) }
-            infoRead = true
-            if (signedIn) signInFactsLater()
-        }
+        infoRead = true
         changed()
-    }
-
-    /** 4.2.2: devices whose sign-in facts were read in this run of the app. */
-    private val signInFactsDone = HashSet<String>()
-
-    /**
-     * 4.2.2: the sign-in reads (storage, 1017, 2600) once per device per run of the app, queued after the connection
-     * is ready (they used to hold up the command thread for up to 4.5 s at every connect and reconnect).
-     */
-    private fun signInFactsLater() {
-        val dev = prefs.glassesAddress ?: deviceName ?: "?"
-        if (!SignInReads.due(synchronized(signInFactsDone) { signInFactsDone.toSet() }, dev)) return
-        synchronized(signInFactsDone) { signInFactsDone += dev }
-        io.execute { if (link != null && signedIn) runCatching { readSignInFacts() } }
-    }
-
-    /**
-     * 4.2.1, read only, once at sign-in: the storage (5712), and the raw 1017 and 2600 values for the log (their
-     * meaning isn't known yet). Nothing is written.
-     */
-    private fun readSignInFacts() {
-        runCatching { request("5712", Xk.ACTION_READ, ByteArray(0), SignInReads.STORAGE_TIMEOUT_MS) }.getOrNull()?.let { f ->
-            val info = GlassesStorage.parse(Xk.jsonObject(f)) ?: GlassesStorage.parseText(f.json())
-            if (info != null) { storage = info; addLog(info.line + " (5712: ${info.freeBytes} of ${info.totalBytes} bytes)") }
-            else addLog("Glasses storage (5712): no usable answer" + (f.errCode?.takeIf { it != 0 }?.let { " (${Xk.errorText(it)})" } ?: ""))
-        }
-        for (node in SignInReads.NODES) {
-            val f = runCatching { request(node, Xk.ACTION_READ, ByteArray(0), 1_000) }.getOrNull()
-            addLog(SignInReads.line(node, f?.let { hex(it.data.take(64).toByteArray()) }, f?.errCode?.takeIf { it != 0 }?.let { Xk.errorText(it) }))
-        }
     }
 
     private fun applyInfo(f: Xk.Frame) {
@@ -910,14 +805,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         }
     }
 
-    private fun applyCounts(f: Xk.Frame) {
-        val j = Xk.jsonObject(f) ?: return
-        fun num(k: String) = (j[k] as? String)?.trim()?.toIntOrNull() ?: (j[k] as? Number)?.toInt()
-        photoCount = num("photo_num")
-        videoCount = num("video_num")
-        audioCount = num("record_num")
-    }
-
     fun disconnect() {
         session.incrementAndGet()
         userDisconnect = true
@@ -931,7 +818,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         dropLink("you disconnected")
         state = State.IDLE
         busyText = null
-        recording = false
         setPreviewOff()
         addLog("Disconnected")
         changed()
@@ -954,7 +840,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         synchronized(linkLosses) { linkLosses += "${logTime.format(Date())} $reason"; while (linkLosses.size > 20) linkLosses.removeAt(0) }
         state = State.IDLE
         busyText = null
-        recording = false
         micStreaming = false
         micSink = null
         setPreviewOff()
@@ -1006,7 +891,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         dropLink("app in background")
         state = State.IDLE
         busyText = null
-        recording = false
         setPreviewOff()
         addLog("Paused while the app is in the background")
         changed()
@@ -1126,7 +1010,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 Xk.HEAD_MEDIA -> {
                     if (f.isAck) return
                     mediaFramesSeen++
-                    fullResMeter?.frame(f.payload.size)
                     if (f.fragment == 5) mediaFrag5++
                     lastMediaAt = SystemClock.elapsedRealtime()
                     burstOpen = f.fragment == 1 || f.fragment == 2
@@ -1136,7 +1019,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                     if (micStreaming && assembler == null) micBytes("4A frames", f.payload)
                     // 4.1.2 (T15): media the app asked for nothing about (no photo, live view, probe or mic): an
                     // offline "take a photo" would look like this. Listed once per burst, never acted on here.
-                    if (assembler == null && !capturing && !previewWanted && !micStreaming && !fullResProbing && !qualityProbing) {
+                    if (assembler == null && !capturing && !previewWanted && !micStreaming) {
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastUnaskedMediaAt > 3_000) {
                             lastUnaskedMediaAt = now
@@ -1173,7 +1056,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                     // 4.2 (full glasses test): every 2B frame's command id (its first payload byte) is counted; never answered.
                     if (!micStreaming && f.payload.isNotEmpty()) customCmdCounts.merge(f.payload[0].toInt() and 0xFF, 1, Int::plus)
                     // 4.1.2: the bytes are logged on every sign-in (not only under T13) and listed for T15.
-                    if (micSource != "2B frames") addLog(Xk.customFrameLine(f.payload, rawSetupLog))
+                    if (micSource != "2B frames") addLog(Xk.customFrameLine(f.payload, false))
                     if (!micStreaming && !previewWanted) recordHw("2B " + hex(f.payload.take(32).toByteArray()))
                     if (sniffing) sniffLog("2B " + Xk.describeRaw(f.payload))
                     if (previewWanted) liveElement(f.payload, "a 2B frame")
@@ -1221,14 +1104,13 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             Xk.ReplyMatch.LATE -> { addLog("Ignored a late $node reply"); return }
             Xk.ReplyMatch.NONE -> {
                 afterReply(f, node)
-                if (fullResProbing) fullResUnsolicited += "unsolicited ← $node: " + FullRes.replyText(f.replyType, f.errCode, f.data, f.json())
             }
         }
         when (node) {
             "7320" -> {
                 val waiter = pushWaiters["7320"]
                 // 4.1.2 (T15): a photo announce with no photo command from the app (button, or a voice command?).
-                if (waiter == null && !capturing && !fullResProbing) {
+                if (waiter == null && !capturing) {
                     unaskedPhotoPushes++
                     recordHw("7320 photo announced, no photo command from the app" + if (f.data.isNotEmpty() && f.data.size <= 24) ": " + hex(f.data) else "")
                 }
@@ -1250,9 +1132,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 addLog("Touch push $node, ${data.size} B" + (if (data.isNotEmpty()) ": " + hex(data.take(64).toByteArray()) else "") +
                     (if (gap >= 0) ", $gap ms after the last" else ""))
                 recordHw("$node " + (if (data.isEmpty()) "(no data)" else hex(data.take(64).toByteArray())) + (if (gap >= 0) " +$gap ms" else ""))
-                if (probing) addLog("Touch ignored: the live view test is running")
                 // 4.2.1: the E13C-5 pushes C107 when its mic stream opens; that isn't a touch.
-                else if (node == "C107" && micStreaming && now - micStartAt < MIC_START_TOUCH_MS) addLog("Touch push C107 at the mic stream's start: not a touch, ignored")
+                if (node == "C107" && micStreaming && now - micStartAt < MIC_START_TOUCH_MS) addLog("Touch push C107 at the mic stream's start: not a touch, ignored")
                 else {
                     val ev = onTouchEvent
                     if (ev != null) main.post { ev(node, data) } else onTouch?.let { cb -> main.post { cb() } }
@@ -1266,7 +1147,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                     shutterWhileLive = true
                 }
                 // 4.1.2 (T15): the shutter with no photo command from the app: the button, or an offline voice command.
-                if (!capturing && !fullResProbing) {
+                if (!capturing) {
                     unaskedPhotoPushes++
                     addLog("← 57B1 shutter with no photo command from the app (the photo button, or a voice command?)")
                     recordHw("57B1 shutter, no photo command from the app")
@@ -1274,7 +1155,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 if (!quietCapture) onShutter?.let { cb -> main.post { cb() } } // 2.1 hook: phone-side shutter sound
                 if (capturing) { busyText = "Processing the photo…"; changed() }
             }
-            "5790" -> if (f.data.isNotEmpty()) { recording = f.data[0].toInt() == 1; changed() }
             "5710" -> if (f.data.isNotEmpty()) onPreviewState(f.data[0].toInt() and 0xFF)
             "5760" -> {
                 val v = f.data.firstOrNull()?.toInt()
@@ -1329,8 +1209,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     val voiceButton = VoiceButton()
     /** The glasses pushed a battery change: level, charging, and whether it was charging before (null: unknown). */
     @Volatile var onBattery: ((Int, Boolean, Boolean?) -> Unit)? = null
-    /** The glasses started streaming their mic by themselves (head-0x1F audio the app didn't ask for). */
-    @Volatile var onGlassesMic: (() -> Unit)? = null
     /** Hardware test T1/T7/T9…: a watcher that sees every hardware event line as it happens. */
     @Volatile var hwWatcher: ((String) -> Unit)? = null
     private var lastTouchAt = 0L
@@ -1365,11 +1243,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     private var mediaNotes = 0
 
     /** Live view is open, opening or being tested: media that isn't a photo download goes to it. */
-    private val previewWanted get() = preview != Preview.OFF || probing
+    private val previewWanted get() = preview != Preview.OFF
 
     private fun onMediaElement(type: Int, e: ByteArray) {
-        // 3.8: during "Find full-size photos", anything that isn't the photo being downloaded is counted and kept.
-        if (assembler == null) fullResMeter?.let { it.element(type, e); return }
         when (type) {
             Xk.MEDIA_PHOTO -> {
                 val asm = assembler
@@ -1436,11 +1312,10 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     private fun onLiveFrame(l: Link, f: Xk.Frame) {
         val now = SystemClock.elapsedRealtime()
         val fed = l.live.feed(f)
-        LiveAck.framesFor(ackPicker.current, f, fed.lastOfPicture, ::nextOrder).forEach { l.trySend(it.encode()) }
+        LiveAck.framesFor(LiveAck.Strategy.PER_FRAGMENT, f, fed.lastOfPicture, ::nextOrder).forEach { l.trySend(it.encode()) }
         liveFragments++
         liveBytes += f.payload.size
         lastLiveAt = now
-        if (!probing) ackPicker.onFragment(now)
         fed.dropped?.let { why ->
             liveDropped++
             // 3.5: the decoder waits for the next key picture (no command is known that asks the glasses for one).
@@ -1462,7 +1337,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             ?: VideoAu.scan(e.body, ns)
         if (au == null) { liveNote("Live view: a head-1E picture without H.264 (${e.body.size} B): " + Xk.describeRaw(e.body)); return }
         livePictures++
-        if (!probing) ackPicker.onPicture(now)
         videoFrames++
         if (livePictures - livePicturesAtOpen == 1L) {
             val size = au.sps?.let { H264.spsSize(it) }?.let { "${it.first}×${it.second}" } ?: "size not in this picture"
@@ -1474,7 +1348,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
 
     /** 3.5: hands a picture to the screen, first replaying the cached start pictures to a screen that just reattached. */
     private fun deliver(au: VideoAu) {
-        qualityMeter?.feed(au.sps, au.picture, au.annexB.size)
         if (au.sps != null) lastSpsAu = au
         if (au.entry) lastEntryAu = au
         val sink = videoSink ?: return
@@ -1550,11 +1423,11 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
      * dropped the Bluetooth link on the owner's phone.
      */
     fun audioBlocker(): String? = audioBlockerFor(
-        state, probing, capturing || assembler != null, SystemClock.elapsedRealtime() - readySince,
+        state, false, capturing || assembler != null, SystemClock.elapsedRealtime() - readySince,
     )
 
     /** How long a glasses tap should wait before starting a voice question: 0 now, null to drop it. */
-    fun tapDelayMs(): Long? = tapDelayFor(state, probing, SystemClock.elapsedRealtime() - readySince)
+    fun tapDelayMs(): Long? = tapDelayFor(state, false, SystemClock.elapsedRealtime() - readySince)
 
     private fun onMediaBroken(type: Int?, why: String) {
         note("Media element dropped: $why")
@@ -1577,7 +1450,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             onDone?.let { cb -> main.post { cb(null) } }
             return
         }
-        if (state != State.READY || probing || !busyFlag.compareAndSet(false, true)) {
+        if (state != State.READY || !busyFlag.compareAndSet(false, true)) {
             onDone?.let { cb -> main.post { cb(null) } }
             return
         }
@@ -1648,7 +1521,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 // 3.5: the glasses' own shutter interrupted live view: open it again for the screen that wants it.
                 if (shutterWhileLive || (keepPreview && preview != Preview.ON)) {
                     shutterWhileLive = false
-                    if (keepPreview && link != null && preview != Preview.ON && !probing) {
+                    if (keepPreview && link != null && preview != Preview.ON) {
                         addLog("Live view: opening again after the photo from the glasses' button")
                         runCatching { openPreviewNow() }
                     }
@@ -1786,44 +1659,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         if (link == null) return@execute
         runCatching {
             request("1003", Xk.ACTION_READ, ByteArray(0), 1_500)
-            request("5713", Xk.ACTION_READ, ByteArray(0), 1_500)?.let { applyCounts(it) }
         }
         changed()
-    }
-
-    /** Start or stop recording on the glasses themselves (only some models store video). */
-    fun setRecording(on: Boolean) {
-        if (state != State.READY || !busyFlag.compareAndSet(false, true)) return
-        setBusy(if (on) "Starting video…" else "Stopping video…")
-        io.execute {
-            try {
-                if (on && preview != Preview.OFF) closePreviewNow()
-                val before = videoCount
-                val reply = request("5780", Xk.ACTION_EXECUTE, byteArrayOf(if (on) 1 else 0), 5_000)
-                    ?: throw LinkException("no answer from the glasses.")
-                reply.errCode?.takeIf { it != 0 }?.let { code ->
-                    throw LinkException(
-                        when (code) {
-                            2 -> "the glasses are busy (live view or mic in use). Try again in a moment."
-                            3, 4 -> "these glasses can't record from the app. Use Live view to record on the phone."
-                            else -> Xk.errorText(code) + "."
-                        }
-                    )
-                }
-                recording = on
-                if (!on) {
-                    request("5713", Xk.ACTION_READ, ByteArray(0), 1_500)?.let { applyCounts(it) }
-                    val after = videoCount
-                    lastMessage = if (before != null && after != null && after > before) "Recording saved on the glasses."
-                    else "Recording stopped. If no new video shows up, your glasses don't store videos: use Live view to record on the phone."
-                } else lastMessage = "Recording on the glasses."
-            } catch (e: Exception) {
-                lastError = "Video ${if (on) "start" else "stop"} failed: ${e.message}"
-            } finally {
-                busyFlag.set(false)
-                setReady()
-            }
-        }
     }
 
     // ---------------- live view ----------------
@@ -1861,33 +1698,17 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
 
     @Volatile private var openToken = 0
 
-    /**
-     * 3.6: the data the 5720 open sends. 4.1.1: the data the last open actually used (the detail
-     * ladder, [VideoQuality.OpenLadder]), else High's data, else the remembered detail setting, else the
-     * top of the chosen ladder (4.1.2: `[01]` for Smooth, `[01 03]` for Detail). The close is always `[00]`.
-     */
-    private fun openData(): ByteArray = openUsed
-        ?: (if (prefs.liveQualityHigh) prefs.liveQualityData else null)
-        ?: prefs.liveDetailData ?: VideoQuality.ladder(prefs.liveDetailFirst).first()
+    /** 4.3.0: live view always opens Smooth `[01]` (every other 5720 setting gave 320x240 or no video). */
+    private fun openData(): ByteArray = OPEN_SMOOTH
 
-    /** 4.1.1: the open data the live view is running with now (null before the first open). */
-    @Volatile private var openUsed: ByteArray? = null
+    /** The open data the live view is running with, while it runs (for Sharp snapshot's hint). */
+    val liveOpenData: ByteArray? get() = if (preview == Preview.ON) OPEN_SMOOTH else null
 
-    /** 4.1.2: the open data the live view is running with, while it runs (for Sharp snapshot's hint). */
-    val liveOpenData: ByteArray? get() = if (preview == Preview.ON) openUsed else null
-
-    /** 4.1.1: true while an open is still trying settings, so the screen doesn't start its own test. */
+    /** True while an open is still waiting for its first picture, so the screen doesn't start its own retry. */
     @Volatile var liveOpening = false; private set
 
-    /** 4.1.1: true while the open closes one setting itself before trying the next one down. */
-    @Volatile private var ladderClosing = false
-
-    /** 3.6: what the live view opens with, for the screen ("Standard · [01] smooth" or "High 640×480"). */
-    val qualityLabel: String get() {
-        val d = openData()
-        if (prefs.liveQualityHigh && d.contentEquals(prefs.liveQualityData)) return "High " + (prefs.liveQualitySize?.let { "${it.first}×${it.second}" } ?: VideoQuality.hex(d))
-        return "Standard · [${VideoQuality.hex(d)}]" + (VideoQuality.detailName(d)?.let { " $it" } ?: "")
-    }
+    /** What the live view opens with, for the screen. */
+    val qualityLabel: String get() = "320×240 · Smooth [01]"
 
     private fun openPreviewNow(): String? {
         if (link == null) return "Connect the glasses first."
@@ -1896,17 +1717,14 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         changed()
         startSniff("live view")
         link?.live?.reset()
-        ackPicker.restart()
         liveNotes = 0
         dropLog.reset()
         lastSpsAu = null
         lastEntryAu = null
-        addLog("Live view: acks for live video fragments: ${ackPicker.current.label}" +
-            if (ackPicker.locked) " (saved)" else " (testing; switches if under 2 fps for 5 s)")
         val q5710 = expectPush("5710")
         liveOpening = true
         try {
-            return openLadder(q5710)
+            return openOnce(q5710)
         } finally {
             liveOpening = false
             pushWaiters.remove("5710", q5710)
@@ -1914,82 +1732,40 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     }
 
     /**
-     * 4.1.1: opens with the first setting that works. Tries [VideoQuality.OpenLadder]'s order (High's
-     * data first when chosen, then 4.1.2's Smooth order `[01]`, `[01 03]`, `[01 02]`, `[01 01]`, or with
-     * Settings › Live view › Detail `[01 03]`, `[01 02]`, `[01 01]`, `[01]`, from the remembered one down):
-     * a refused setting goes straight to the next; an accepted one with no picture in
-     * [VideoQuality.NO_VIDEO_MS] is closed with `[00]` and, [LIVE_DEBOUNCE_MS] later, the next is opened.
-     * The setting that gave pictures is remembered ([Prefs.liveDetailData]). Busy is never a reason to
-     * step down. A command the live view test learned (not 5720) opens as before, with no ladder.
+     * 4.3.0: sends `5720 [01]`; when it is accepted but no picture comes in [NO_PICTURE_MS], closes with `[00]` and
+     * opens once more (one plain re-open replaces 4.1's detail ladder and 3.4's 6 s probe).
      */
-    private fun openLadder(q5710: LinkedBlockingQueue<Xk.Frame>): String? {
-        val high = if (prefs.liveQualityHigh) prefs.liveQualityData else null
-        if (prefs.migrateLiveDetail()) addLog("Live view: 4.1.2 opens Smooth [01] first (30 fps); the remembered detail setting was reset")
-        val detail = prefs.liveDetailFirst
-        val ladder = VideoQuality.OpenLadder(high, prefs.liveDetailData, detail)
-        var data = ladder.current
-        while (true) {
-            val name = VideoQuality.detailName(data)?.let { " ($it)" } ?: if (high != null && data.contentEquals(high)) " (High)" else ""
-            addLog("Live view: opening 5720/${prefs.previewAction} with [${VideoQuality.hex(data)}]$name" +
-                if (ladder.index == 0 && prefs.liveDetailData != null && data.contentEquals(prefs.liveDetailData)) ", the setting that worked last time" else "")
-            openUsed = data
-            val pictures0 = jpegFrames
-            val msg = openPreviewInner(data)
-            if (openedWith != null) {
-                if (preview == Preview.ON) afterOpen(q5710, data)
-                return msg
-            }
-            val outcome = when (preview) {
-                Preview.ON -> {
-                    val acceptedAt = SystemClock.elapsedRealtime()
-                    if (afterOpen(q5710, data)) VideoQuality.Outcome.BUSY
-                    else waitForPicture(acceptedAt, pictures0)
-                }
-                Preview.BUSY -> VideoQuality.Outcome.BUSY
-                else -> VideoQuality.Outcome.REFUSED
-            }
-            val next = ladder.next(outcome)
-            when (outcome) {
-                VideoQuality.Outcome.VIDEO -> {
-                    ladder.remember?.let { r ->
-                        if (!r.contentEquals(prefs.liveDetailData)) prefs.liveDetailData = r
-                        addLog("Live view: using [${VideoQuality.hex(r)}] (${VideoQuality.detailName(r)}); remembered for next time")
-                    } ?: addLog("Live view: using [${VideoQuality.hex(data)}]$name")
-                }
-                VideoQuality.Outcome.REFUSED -> if (next != null) addLog("Live view: [${VideoQuality.hex(data)}] refused; trying [${VideoQuality.hex(next)}]")
-                VideoQuality.Outcome.NO_VIDEO -> if (next != null) {
-                    addLog("Live view: no picture from [${VideoQuality.hex(data)}] in ${VideoQuality.NO_VIDEO_MS / 1000} s; " +
-                        "closing [00] and trying [${VideoQuality.hex(next)}]")
-                    ladderClosing = true
-                    try {
-                        runCatching { request("5720", prefs.previewAction, VideoQuality.CLOSE, 2_000) }
-                        preview = Preview.OPENING
-                        liveDebounce.closedNow(SystemClock.elapsedRealtime())
-                        changed()
-                        Thread.sleep(LIVE_DEBOUNCE_MS)
-                    } finally {
-                        ladderClosing = false
-                    }
-                    if (!keepPreview || link == null) return null
-                    q5710.clear()
-                    link?.live?.reset()
-                    ackPicker.restart()
-                    videoFrames = 0
-                } else addLog("Live view: no picture yet from [${VideoQuality.hex(data)}], the last setting; leaving it open")
-                VideoQuality.Outcome.BUSY, VideoQuality.Outcome.STOPPED -> {}
-            }
-            if (next == null) return msg
-            data = next
-        }
+    private fun openOnce(q5710: LinkedBlockingQueue<Xk.Frame>): String? {
+        val data = openData()
+        addLog("Live view: opening 5720/${prefs.previewAction} with [01] (Smooth), acks per fragment")
+        var msg = openPreviewInner(data)
+        if (preview != Preview.ON) return msg
+        val acceptedAt = SystemClock.elapsedRealtime()
+        if (afterOpen(q5710, data)) return msg
+        if (waitForPicture(acceptedAt)) return msg
+        if (!keepPreview || link == null) return null
+        addLog("Live view: no picture in ${NO_PICTURE_MS / 1000} s; closing [00] and opening once more")
+        runCatching { request("5720", prefs.previewAction, CLOSE_DATA, 2_000) }
+        preview = Preview.OPENING
+        liveDebounce.closedNow(SystemClock.elapsedRealtime())
+        changed()
+        Thread.sleep(LIVE_DEBOUNCE_MS)
+        if (!keepPreview || link == null) return null
+        q5710.clear()
+        link?.live?.reset()
+        videoFrames = 0
+        msg = openPreviewInner(data)
+        if (preview == Preview.ON) afterOpen(q5710, data)
+        return msg
     }
 
-    /** 4.1.1: waits until [VideoQuality.NO_VIDEO_MS] after [acceptedAt] for the first picture of this open. */
-    private fun waitForPicture(acceptedAt: Long, jpeg0: Long): VideoQuality.Outcome {
-        val end = acceptedAt + VideoQuality.NO_VIDEO_MS
+    /** Waits until [NO_PICTURE_MS] after [acceptedAt] for the first picture of this open; true when one came. */
+    private fun waitForPicture(acceptedAt: Long): Boolean {
+        val end = acceptedAt + NO_PICTURE_MS
         while (true) {
-            if (videoFrames > 0 || jpegFrames > jpeg0) return VideoQuality.Outcome.VIDEO
-            if (!keepPreview || link == null) return VideoQuality.Outcome.STOPPED
-            if (SystemClock.elapsedRealtime() >= end) return VideoQuality.Outcome.NO_VIDEO
+            if (videoFrames > 0) return true
+            if (!keepPreview || link == null) return false
+            if (SystemClock.elapsedRealtime() >= end) return false
             Thread.sleep(50)
         }
     }
@@ -2011,26 +1787,15 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             }
             if (v == 0 || v == 1) {
                 addLog("Live view: 5710 = %02X, opening once more".format(v))
-                val via = openedWith
-                val r = if (via != null) request(probeNode(via), probeAction(via), byteArrayOf(1), 4_000)
-                else request("5720", prefs.previewAction, data, 4_000)
+                val r = request("5720", prefs.previewAction, data, 4_000)
                 if ((r?.errCode ?: 0) == 0) preview = Preview.ON
             } else stillBusy = true
-        }
-        prefs.livePull?.let { name ->
-            PULL_TRIES.firstOrNull { pullName(it) == name }?.let { t ->
-                request(t.first, t.second, t.third, 1_500)?.let { addLog("Live view: ${pullName(t)} → ${describeReply(it)}") }
-            }
         }
         changed()
         return stillBusy
     }
 
     private fun openPreviewInner(data: ByteArray): String? {
-        // 3.1: a command the live view probe found working on these glasses goes first.
-        val learned = prefs.livePath
-        if (learned != null && learned in PROBE_PATHS && !learned.startsWith("5720/")) return openVia(learned)
-        openedWith = null
         var action = prefs.previewAction
         var r = request("5720", action, data, 4_000)
         if (r?.errCode in setOf(3, 4, 6)) {
@@ -2073,689 +1838,20 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     }
 
     private fun closePreviewNow() {
-        if (!probing && !micStreaming) stopSniff()
-        ackPicker.restart()
-        openUsed = null
+        if (!micStreaming) stopSniff()
         if (preview == Preview.OFF) return
         liveDebounce.closedNow(SystemClock.elapsedRealtime())
         preview = Preview.OFF
-        val via = openedWith
-        openedWith = null
-        if (via != null) {
-            if (link != null) runCatching { request(probeNode(via), probeAction(via), byteArrayOf(0), 2_000) }
-        } else if (link != null) runCatching { request("5720", prefs.previewAction, byteArrayOf(0), 2_000) }
+        if (link != null) runCatching { request("5720", prefs.previewAction, CLOSE_DATA, 2_000) }
         changed()
     }
-
-    /** Opens the live view with a command the probe learned (node and action, data [01]). */
-    private fun openVia(path: String): String? {
-        openedWith = path
-        addLog("Live view: opening with $path (found by the live view test)")
-        val r = request(probeNode(path), probeAction(path), byteArrayOf(1), 4_000)
-        val code = r?.errCode
-        preview = when (code) {
-            null, 0 -> Preview.ON
-            2 -> Preview.BUSY
-            3, 4, 6 -> Preview.UNSUPPORTED
-            else -> Preview.OFF
-        }
-        if (preview != Preview.ON) openedWith = null
-        changed()
-        return when (preview) {
-            Preview.ON -> null
-            Preview.BUSY -> "The glasses are busy (the mic or a call is using them). Stop that, then try again."
-            Preview.UNSUPPORTED -> "These glasses didn't accept the live view command."
-            else -> "The glasses said no (${Xk.errorText(code ?: 1)})."
-        }
-    }
-
-    // ---------------- higher quality probe (3.6) ----------------
-
-    /** Counts pictures, bytes and the SPS size while "Try higher quality" listens to one setting (reader thread). */
-    @Volatile private var qualityMeter: VideoQuality.Meter? = null
-    /** True while "Try higher quality" runs. */
-    @Volatile var qualityProbing = false; private set
-
-    /** What [runQualityProbe] found: every setting's result, the best one (or null) and one sentence. */
-    data class QualityProbe(val standard: VideoQuality.Result?, val results: List<VideoQuality.Result>, val best: VideoQuality.Result?,
-                            val summary: String, val complete: Boolean)
-
-    /**
-     * 3.6 "Try higher quality", only when the person asks. With the live view closed, opens `5720` (the
-     * saved action) with [VideoQuality.STANDARD] and then each of [VideoQuality.CANDIDATES], listens
-     * [VideoQuality.LISTEN_MS] to each, reads the SPS size, pictures a second and kilobits a second,
-     * and always closes the same node and action with `[00]`, waiting 1.5 s before the next open. 2410
-     * and 2420 hold the translation languages and are never written. Nothing is reopened here: the
-     * Live view screen opens the standard (or chosen) setting afterwards. [onLine] and [done] run on
-     * the main thread.
-     */
-    fun runQualityProbe(onLine: ((String) -> Unit)?, done: (QualityProbe) -> Unit) {
-        if (state != State.READY || recording || capturing || micStreaming || !busyFlag.compareAndSet(false, true)) {
-            val why = when {
-                state == State.IDLE || state == State.CONNECTING -> "Connect the glasses first."
-                recording -> "The glasses are recording video. Stop that first."
-                micStreaming -> "The glasses' mic is in use. Stop the voice question first."
-                else -> "The glasses are busy. Try again in a moment."
-            }
-            main.post { done(QualityProbe(null, emptyList(), null, why, complete = false)) }
-            return
-        }
-        probing = true
-        qualityProbing = true
-        keepPreview = false
-        setBusy("Trying higher quality…")
-        io.execute {
-            fun say(s: String) {
-                addLog("Quality: $s")
-                onLine?.let { cb -> main.post { cb(s) } }
-            }
-            var standard: VideoQuality.Result? = null
-            val results = mutableListOf<VideoQuality.Result>()
-            var complete = false
-            val action = prefs.previewAction
-            try {
-                if (preview != Preview.OFF) {
-                    closePreviewNow()
-                    Thread.sleep(LIVE_DEBOUNCE_MS)
-                }
-                say("Glasses ${model ?: "?"}, firmware ${firmware ?: "?"}; open 5720/$action with each setting for " +
-                    "${VideoQuality.LISTEN_MS / 1000} s, then close [00]. 2410/2420 (languages) are not written.")
-                for (data in listOf(VideoQuality.STANDARD) + VideoQuality.CANDIDATES) {
-                    if (link == null) throw LinkException("Lost the connection to the glasses.")
-                    link?.live?.reset()
-                    val meter = VideoQuality.Meter()
-                    preview = Preview.OPENING
-                    changed()
-                    var r: Xk.Frame? = null
-                    var answered = false
-                    val t0: Long
-                    try {
-                        qualityMeter = meter
-                        r = request("5720", action, data, 3_000)
-                        answered = r != null
-                        t0 = SystemClock.elapsedRealtime()
-                        val code = r?.errCode
-                        if (answered && (code == null || code == 0)) {
-                            val end = t0 + VideoQuality.LISTEN_MS
-                            while (SystemClock.elapsedRealtime() < end && link != null) Thread.sleep(50)
-                        }
-                    } finally {
-                        qualityMeter = null
-                        // Always back to a known state: the same node and action, data [00].
-                        if (link != null) {
-                            val c = runCatching { request("5720", action, VideoQuality.CLOSE, 2_000) }.getOrNull()
-                            if (c == null) say("  close [00] for [${VideoQuality.hex(data)}]: no answer")
-                        }
-                        preview = Preview.OFF
-                        liveDebounce.closedNow(SystemClock.elapsedRealtime())
-                        changed()
-                    }
-                    val listened = if (answered && (r?.errCode ?: 0) == 0) VideoQuality.LISTEN_MS else 0L
-                    val res = meter.result(data, r?.errCode, answered, listened)
-                    if (data.contentEquals(VideoQuality.STANDARD)) standard = res else results += res
-                    say(VideoQuality.line(res, "5720", action))
-                    Thread.sleep(LIVE_DEBOUNCE_MS)
-                }
-                complete = true
-            } catch (e: Exception) {
-                say("Stopped early: ${e.message}")
-            } finally {
-                qualityMeter = null
-                preview = Preview.OFF
-                openedWith = null
-                qualityProbing = false
-                probing = false
-                busyFlag.set(false)
-                setReady()
-            }
-            val best = if (complete) VideoQuality.best(standard, results) else null
-            // 4.1.1: the first setting of the chosen ladder that sent pictures becomes the one the live view opens
-            // with. 4.1.2: the line also weighs Smooth against Detail by fps × bits a picture.
-            val detailFirst = prefs.liveDetailFirst
-            val summary = if (complete) VideoQuality.summary(standard, results) + " " + VideoQuality.detailSummary(standard, results, detailFirst)
-                else "The test didn't finish, so nothing was changed. The live view is closed; open it again."
-            say(summary)
-            if (complete) {
-                prefs.liveQualityData = best?.data
-                prefs.liveQualitySize = best?.size
-                if (best == null) prefs.liveQualityHigh = false
-                VideoQuality.detailFromProbe(standard, results, detailFirst)?.let { d ->
-                    prefs.liveDetailData = d
-                    addLog("Quality: live view will open with [${VideoQuality.hex(d)}] (${VideoQuality.detailName(d)})")
-                }
-                prefs.liveQualityReport = summary
-                prefs.liveQualityAt = System.currentTimeMillis()
-            }
-            val out = QualityProbe(standard, results.toList(), best, summary, complete)
-            main.post { done(out) }
-        }
-    }
-
-    // ---------------- 3.8 "Find full-size photos" ----------------
-
-    /** Media that arrived while one probe request was open: frames, bytes, elements, and any photo slices. */
-    private class ProbeMeter {
-        var frames = 0; private set
-        var bytes = 0L; private set
-        var largest = 0; private set
-        var elements = 0; private set
-        private val jpeg = java.io.ByteArrayOutputStream()
-
-        @Synchronized fun frame(n: Int) { frames++; bytes += n; if (n > largest) largest = n }
-
-        /** A whole element: a photo-type one is `[00][length LE4][JPEG slice]`; its slice is kept (at most 2 MB). */
-        @Synchronized fun element(type: Int, e: ByteArray) {
-            elements++
-            if (type == Xk.MEDIA_PHOTO && e.size > 5 && jpeg.size() < PROBE_MAX_BYTES) jpeg.write(e, 5, e.size - 5)
-        }
-
-        @Synchronized fun jpegBytes(): ByteArray = jpeg.toByteArray()
-
-        @Synchronized fun total(): Long = bytes
-    }
-
-    @Volatile private var fullResMeter: ProbeMeter? = null
-    @Volatile private var fullResProbing = false
-    private val fullResUnsolicited = java.util.concurrent.ConcurrentLinkedQueue<String>()
-
-    /** What [runFullResProbe] found: the summary line, every line it logged, and whether it ran to the end. */
-    data class FullResProbe(val summary: String, val log: List<String>, val complete: Boolean)
-
-    /** One probe request's outcome. [photo]/[photoBytes] describe a JPEG it brought, if any. */
-    private class ProbeReply(val key: String, val sent: Boolean, val reply: Xk.Frame?, val media: FullRes.Media,
-                             val photo: JpegInfo.Info?, val photoBytes: Long) {
-        val answered get() = reply != null
-        val errCode get() = reply?.errCode
-        fun line() = FullRes.nodeLine(key, reply?.replyType, reply?.errCode, reply?.json(), reply?.data?.size ?: 0, photo, photoBytes)
-    }
-
-    /**
-     * 3.8 "Find full-size photos" (docs/FULL-RES-PLAN.md section 2), only when the person taps it in
-     * Diagnostics. Takes one photo the normal way, asks once for a part past its last one (7300 action 2
-     * [N+1]) before its 7500, reads 5713/5712 before and after, reads 7200/7310/7600 with no data and
-     * with [00], then tries the indexes the plan allows, while looking for the glasses on Wi-Fi. Every
-     * request passes [FullRes.allowed] first: 7400 (delete), the OTA nodes and 9000/9001 are never sent.
-     * After any media burst 7500 goes out. [onLine] and [done] run on the main thread.
-     */
-    fun runFullResProbe(onLine: ((String) -> Unit)?, wifi: Boolean, done: (FullResProbe) -> Unit) {
-        if (state != State.READY || recording || capturing || micStreaming || assembler != null || pendingAnnounce != null ||
-            probing || !busyFlag.compareAndSet(false, true)) {
-            val why = when {
-                state == State.IDLE || state == State.CONNECTING -> "Connect the glasses first."
-                recording -> "The glasses are recording video. Stop that first."
-                micStreaming -> "The glasses' mic is in use. Stop the voice question first."
-                else -> "The glasses are busy (a photo is still coming). Try again in a moment."
-            }
-            main.post { done(FullResProbe(why, emptyList(), complete = false)) }
-            return
-        }
-        probing = true
-        fullResProbing = true
-        val wantLive = keepPreview
-        setBusy("Looking for full-size photos…")
-        io.execute {
-            val lines = mutableListOf<String>()
-            fun say(s: String) {
-                synchronized(lines) { lines += s }
-                addLog("Full size: $s")
-                onLine?.let { cb -> main.post { cb(s) } }
-            }
-            var complete = false
-            var baseline: BtPhoto? = null
-            val found = mutableListOf<FullRes.Found>()
-            val nodeLines = mutableListOf<String>()
-            var rose: Boolean? = null
-            var q7320: LinkedBlockingQueue<Xk.Frame>? = null
-
-            // A request that was in flight when the link dropped last time is skipped from now on.
-            val before = prefs.fullResDropped
-            val dropped = FullRes.droppedAfterStart(before, prefs.fullResCurrent)
-            if (dropped != before) { prefs.fullResDropped = dropped; prefs.fullResCurrent = null }
-
-            fun drainUnsolicited() { while (true) { val u = fullResUnsolicited.poll() ?: break; say("  $u") } }
-
-            /** Sends one request under the plan's rules: 3 s for the answer, 3 s more listening, then restore. */
-            fun ask(node: String, action: Int, data: ByteArray = ByteArray(0), restore: Boolean = true): ProbeReply {
-                val key = FullRes.key(node, action, data)
-                val none = FullRes.Media(0, 0, 0, 0, null, 0)
-                if (!FullRes.allowed(node, action, data)) {
-                    say("$key: not sent (outside the probe's safety list)")
-                    return ProbeReply(key, false, null, none, null, 0)
-                }
-                if (key in dropped) {
-                    say("$key: skipped (it dropped the link in an earlier run)")
-                    return ProbeReply(key, false, null, none, null, 0)
-                }
-                if (link == null) throw LinkException("Lost the connection to the glasses.")
-                val meter = ProbeMeter()
-                prefs.fullResCurrent = key
-                fullResMeter = meter
-                var photo: JpegInfo.Info? = null
-                var photoBytes = 0L
-                val r: Xk.Frame?
-                var announce: Xk.Frame? = null
-                try {
-                    r = request(node, action, data, PROBE_REPLY_MS)
-                    val listenEnd = SystemClock.elapsedRealtime() + PROBE_LISTEN_MORE_MS
-                    while (SystemClock.elapsedRealtime() < listenEnd && link != null) {
-                        q7320?.poll()?.let { if (it !== linkDown) announce = it }
-                        Thread.sleep(50)
-                    }
-                    // Stray media with no 7320: collect for at most 20 s or 2 MB while it keeps coming.
-                    if (announce == null && meter.frames > 0) {
-                        val cap = SystemClock.elapsedRealtime() + PROBE_STRAY_MS
-                        while (link != null && SystemClock.elapsedRealtime() < cap && meter.total() < PROBE_MAX_BYTES &&
-                            SystemClock.elapsedRealtime() - lastMediaAt < 1_500) {
-                            q7320?.poll()?.let { if (it !== linkDown) announce = it }
-                            Thread.sleep(50)
-                        }
-                    }
-                } finally {
-                    fullResMeter = null
-                    prefs.fullResCurrent = null
-                }
-                val stray = meter.jpegBytes()
-                val strayInfo = if (stray.size > 4) JpegInfo.parse(stray) else null
-                val media = FullRes.Media(meter.frames, meter.bytes, meter.largest, meter.elements, strayInfo, stray.size)
-                say("$key → " + FullRes.replyText(r?.replyType, r?.errCode, r?.data ?: ByteArray(0), r?.json()) + "; " + media.text())
-                drainUnsolicited()
-                if (restore) {
-                    val a = announce
-                    if (a != null) {
-                        say("  7320 after $key: " + hex(a.data.take(16).toByteArray()))
-                        val count = Xk.elementCount(a)
-                        if (count == null) release("unreadable 7320 during the full-size probe")
-                        else runCatching { download(count, "P3_probe-${node}_", record = false) }
-                            .onSuccess {
-                                lastBtPhoto?.let { p ->
-                                    photo = p.info; photoBytes = p.bytes.toLong()
-                                    say("  saved it: " + JpegInfo.headline(p.info, photoBytes) + " (" + JpegInfo.details(p.info, p.pictures) + ")")
-                                }
-                            }
-                            .onFailure { say("  couldn't fetch it: ${it.message}") }
-                    } else if (meter.frames > 0) {
-                        release("media arrived during the full-size probe")
-                        if (stray.size > 4 && stray[0] == 0xFF.toByte() && stray[1] == 0xD8.toByte()) {
-                            photo = strayInfo; photoBytes = stray.size.toLong()
-                            runCatching { saveJpeg(stray, "P3_probe-${node}_") }
-                            say("  a JPEG came with it: " + JpegInfo.headline(strayInfo, photoBytes) + " (saved as P3_probe-$node)")
-                        }
-                    }
-                    // 1.5 s of quiet before the next request.
-                    val quietCap = SystemClock.elapsedRealtime() + 6_000
-                    while (link != null && SystemClock.elapsedRealtime() - lastMediaAt < 1_500 && SystemClock.elapsedRealtime() < quietCap) Thread.sleep(50)
-                }
-                if (photoBytes > 0) found += FullRes.Found(key, photo, photoBytes)
-                return ProbeReply(key, true, r, media, photo, photoBytes)
-            }
-
-            var finder: WifiFinder? = null
-            try {
-                say("Takes one photo and asks the glasses about stored photos. Deletes nothing.")
-                if (dropped.isNotEmpty()) say("Skipped because they dropped the link before: ${dropped.joinToString(", ")}")
-                if (preview != Preview.OFF) {
-                    closePreviewNow()
-                    Thread.sleep(LIVE_DEBOUNCE_MS)
-                }
-                // 1. Baseline
-                say("1. Baseline. Glasses ${model ?: "?"}, firmware ${firmware ?: "?"}")
-                say("7110 flags (at sign-in): ${flags7110 ?: "not answered"}")
-                say("1001 preview fields: " + (previewInfo.takeIf { it.isNotEmpty() }?.entries?.joinToString(", ") { "${it.key}=${it.value}" } ?: "none"))
-                val count1 = ask("5713", Xk.ACTION_READ)
-                val mem1 = ask("5712", Xk.ACTION_READ)
-                val photos1 = FullRes.jsonNumber(count1.reply?.json(), "photo_num")
-                val remain1 = FullRes.jsonNumber(mem1.reply?.json(), "remain_memory")
-
-                // 2. Baseline photo, the normal way, with one 7300 [N+1] before its 7500.
-                say("2. Baseline photo (57B0)")
-                if (!FullRes.allowed("57B0", Xk.ACTION_EXECUTE)) throw IllegalStateException("57B0 refused by the safety list")
-                capturing = true
-                quietCapture = true
-                val q = expectPush("7320")
-                q7320 = q
-                val r = request("57B0", Xk.ACTION_EXECUTE, ByteArray(0), 4_000)
-                r?.errCode?.takeIf { it != 0 }?.let { throw LinkException("the camera said ${Xk.errorText(it)}") }
-                val ann = awaitPush("7320", q, 12_000) ?: throw LinkException("the glasses didn't report a new photo.")
-                say("7320 raw: " + hex(ann.payload.take(32).toByteArray()) + " (data " + hex(ann.data) + ")")
-                val count = Xk.elementCount(ann) ?: run { release("bad part count"); throw LinkException("unreadable 7320") }
-                download(count, beforeRelease = {
-                    val extra = FullRes.extraPartIndex(count)
-                    if (extra != null) {
-                        val x = ask("7300", Xk.ACTION_WRITE, extra, restore = false)
-                        nodeLines += x.line() + if (x.media.any) " (" + x.media.text() + ")" else ""
-                    }
-                })
-                baseline = lastBtPhoto
-                capturing = false
-                baseline?.let { b ->
-                    say("Baseline: " + JpegInfo.headline(b.info, b.bytes.toLong()) + " (" + JpegInfo.details(b.info, b.pictures) + ")")
-                    say("Parts (type/size): ${b.parts}")
-                }
-
-                // 3. Did the glasses keep it?
-                say("3. Counts after the photo")
-                val count2 = ask("5713", Xk.ACTION_READ)
-                val mem2 = ask("5712", Xk.ACTION_READ)
-                val photos2 = FullRes.jsonNumber(count2.reply?.json(), "photo_num")
-                val remain2 = FullRes.jsonNumber(mem2.reply?.json(), "remain_memory")
-                rose = FullRes.rose(photos1, photos2)
-                say("photo_num ${photos1 ?: "?"} → ${photos2 ?: "?"}; remain_memory ${remain1 ?: "?"} → ${remain2 ?: "?"}")
-
-                // 4. Read pass (and the Wi-Fi look while 4 and 5 run)
-                if (wifi) finder = WifiFinder(app).also { it.start(wifiTokens()) }
-                say("4. Read pass (action 1)" + if (wifi) "; looking for the glasses on Wi-Fi meanwhile" else "")
-                val reads = mutableMapOf<String, MutableList<FullRes.ReadOutcome>>()
-                for (node in FullRes.READ_PASS) {
-                    for (d in listOf(ByteArray(0), byteArrayOf(0))) {
-                        val x = ask(node, Xk.ACTION_READ, d)
-                        if (x.sent) reads.getOrPut(node) { mutableListOf() } += FullRes.ReadOutcome(x.answered, x.errCode)
-                        nodeLines += x.line()
-                    }
-                }
-
-                // 5. Index pass, only where the plan allows it
-                say("5. Index pass (action 2)")
-                for (node in FullRes.READ_PASS) {
-                    val tries = FullRes.indexTries(node, reads[node].orEmpty(), photos2?.toInt())
-                    if (tries.isEmpty()) { say("$node: no index tries (" + (if (reads[node].orEmpty().any { it.errCode == FullRes.ERR_INVALID_URN }) "INVALID_URN" else "not answered") + ")"); continue }
-                    for (d in tries) nodeLines += ask(node, Xk.ACTION_WRITE, d).line()
-                }
-
-                // 6. Wi-Fi
-                finder?.let { f ->
-                    val res = f.finish(3_000)
-                    finder = null
-                    res.lines.forEach { say("Wi-Fi: $it") }
-                }
-
-                // 7. Final
-                say("7. Final")
-                ask("7500", Xk.ACTION_EXECUTE)
-                ask("5713", Xk.ACTION_READ)
-                complete = true
-            } catch (e: Exception) {
-                say("Stopped early: ${e.message}")
-            } finally {
-                finder?.let { f -> runCatching { f.finish(1_000) } }
-                q7320?.let { pushWaiters.remove("7320", it) }
-                fullResMeter = null
-                capturing = false
-                quietCapture = false
-                fullResProbing = false
-                fullResUnsolicited.clear()
-                probing = false
-                busyFlag.set(false)
-                setReady()
-                fetchPendingAnnounce()
-                if (wantLive && link != null) runCatching { keepPreview = true; openPreviewNow() }
-            }
-            say("Per request:")
-            nodeLines.forEach { say("  $it") }
-            val b = baseline
-            val summary = FullRes.summary(b?.info, b?.bytes?.toLong() ?: 0L, found.toList(), rose, complete)
-            say(summary)
-            prefs.fullResReport = summary
-            val out = FullResProbe(summary, synchronized(lines) { lines.toList() }, complete)
-            main.post { done(out) }
-        }
-    }
-
-    // ---------------- 3.9: wake the glasses' Wi-Fi ----------------
-
-    /**
-     * Asks the glasses, with read-only requests (action 1, no data) on [WifiWake.nodes] only, whether
-     * anything switches their Wi-Fi on. Every request passes [FullRes.allowed] and skips any that dropped
-     * the link in an earlier full-size probe. Refused while live view, a photo, a recording, the mic or a
-     * test is running. Media that arrives anyway is closed with 7500. [done] gets the log lines, on the
-     * main thread.
-     */
-    fun askWifiWake(done: (List<String>) -> Unit) {
-        val nodes = WifiWake.nodes()
-        if (nodes.isEmpty()) { main.post { done(listOf(WifiWake.intro(nodes))) }; return }
-        val why = when {
-            state == State.IDLE || state == State.CONNECTING -> "The glasses aren't connected over Bluetooth, so nothing was asked."
-            preview == Preview.OPENING || preview == Preview.ON || preview == Preview.BUSY -> "Live view is open, so nothing was asked (close it to try the wake)."
-            recording -> "The glasses are recording video, so nothing was asked."
-            micStreaming -> "The glasses' mic is in use, so nothing was asked."
-            capturing || assembler != null || pendingAnnounce != null || probing -> "The glasses are busy with a photo or a test, so nothing was asked."
-            !busyFlag.compareAndSet(false, true) -> "The glasses are busy, so nothing was asked."
-            else -> null
-        }
-        if (why != null) { main.post { done(listOf(why)) }; return }
-        setBusy("Asking the glasses about Wi-Fi…")
-        io.execute {
-            val out = mutableListOf(WifiWake.intro(nodes))
-            val dropped = prefs.fullResDropped
-            val mediaBefore = lastMediaAt
-            try {
-                for (node in nodes) {
-                    val key = FullRes.key(node, Xk.ACTION_READ, ByteArray(0))
-                    if (!FullRes.allowed(node, Xk.ACTION_READ)) { out += "$key: not sent (outside the safety list)"; continue }
-                    if (key in dropped) { out += "$key: skipped (it dropped the link in an earlier run)"; continue }
-                    if (link == null) throw LinkException("Lost the connection to the glasses.")
-                    val r = request(node, Xk.ACTION_READ, ByteArray(0), 1_500)
-                    out += "$key → " + FullRes.replyText(r?.replyType, r?.errCode, r?.data ?: ByteArray(0), r?.json())
-                    Thread.sleep(300)
-                }
-                Thread.sleep(700)
-                if (lastMediaAt != mediaBefore) { release("media arrived during the Wi-Fi wake"); out += "Media arrived, so the transfer was closed (7500)." }
-            } catch (e: Exception) {
-                out += "Stopped: ${e.message}"
-            } finally {
-                busyFlag.set(false)
-                setReady()
-                fetchPendingAnnounce()
-            }
-            out.forEach { addLog("Wi-Fi wake: $it") }
-            main.post { done(out) }
-        }
-    }
-
-    // ---------------- live view probe (3.1) ----------------
-
-    /** Result of [runLiveProbe]: the command that produced video, or null, and every line it logged. */
-    data class LiveProbe(val path: String?, val summary: String, val log: List<String>, val complete: Boolean, val keptOpen: Boolean = false)
-
-    private fun describeReply(f: Xk.Frame?): String {
-        if (f == null) return "no answer"
-        val type = f.replyType
-        val base = "type 0x%02X, %d byte(s)".format(type and 0xFF, f.data.size)
-        return when {
-            type == Xk.FMT_ERRCODE && f.data.isNotEmpty() ->
-                "$base, status 0x%02X (%s)".format(f.data[0].toInt() and 0xFF, Xk.errorText(f.data[0].toInt() and 0xFF))
-            type == Xk.FMT_JSON -> "$base, JSON " + (f.json()?.take(160) ?: "?")
-            f.data.isNotEmpty() -> "$base, data " + hex(f.data.take(16).toByteArray())
-            else -> base
-        }
-    }
-
-    /**
-     * Learns how (and whether) these glasses send live video over Bluetooth: reads the preview info
-     * (1001 preview_*, 57A0, 2410, 2420), then tries each open command in turn. 3.3: a refused command
-     * is skipped at once; after an accepted one it waits for the 5710 push (busy → waits and opens once
-     * more), listens 10 s when the glasses say the preview is on (5 s otherwise) with the receive
-     * sniffer on, then tries requests that might pull frames ([PULL_TRIES]) and, when [wifi] is
-     * allowed, looks for the glasses on Wi-Fi. Touches on the glasses are ignored meanwhile. The working
-     * command is saved for next time, or "none". [onLine] and [done] run on the main thread.
-     */
-    fun runLiveProbe(onLine: ((String) -> Unit)?, wifi: Boolean = false, keepOpen: Boolean = false, done: (LiveProbe) -> Unit) {
-        if (state != State.READY || recording || capturing || !busyFlag.compareAndSet(false, true)) {
-            val why = when {
-                state == State.IDLE || state == State.CONNECTING -> "Connect the glasses first."
-                recording -> "The glasses are recording video. Stop that first."
-                else -> "The glasses are busy. Try again in a moment."
-            }
-            main.post { done(LiveProbe(null, why, emptyList(), complete = false)) }
-            return
-        }
-        probing = true
-        setBusy("Testing live view…")
-        io.execute {
-            val lines = mutableListOf<String>()
-            fun say(s: String) {
-                synchronized(lines) { lines += s }
-                addLog("Live test: $s")
-                onLine?.let { cb -> main.post { cb(s) } }
-            }
-            var found: String? = null
-            var foundPull: String? = null
-            var complete = false
-            var anyMedia = false
-            var wifiTried = false
-            var kept = false
-            try {
-                if (preview != Preview.OFF) {
-                    closePreviewNow()
-                    // 3.5: the first test command goes out no sooner than 1.5 s after that close.
-                    Thread.sleep(LIVE_DEBOUNCE_MS)
-                }
-                startSniff("live view test")
-                say("Phone model ${Build.MANUFACTURER} ${Build.MODEL}; glasses ${model ?: "?"}, firmware ${firmware ?: "?"}")
-                say("1001 preview fields at sign-in: " +
-                    (previewInfo.takeIf { it.isNotEmpty() }?.entries?.joinToString(", ") { "${it.key}=${it.value}" } ?: "none"))
-                val info = request("1001", Xk.ACTION_READ, ByteArray(0), 1_500)
-                info?.let { applyInfo(it) }
-                say("1001 read again: " + if (info == null) "no answer (it usually answers once per session)" else
-                    describeReply(info).take(80) + if (previewInfo.isNotEmpty()) " → " + previewInfo.entries.joinToString(", ") { "${it.key}=${it.value}" } else "")
-                for (node in listOf("57A0", "2410", "2420")) {
-                    if (link == null) throw LinkException("Lost the connection to the glasses.")
-                    val r = request(node, Xk.ACTION_READ, ByteArray(0), 1_500)
-                    if (node == "57A0" && r != null && r.replyType == Xk.FMT_BIN && r.data.isNotEmpty()) previewState57A0 = r.data[0].toInt() and 0xFF
-                    say("$node read: ${describeReply(r)}")
-                }
-                for (path in PROBE_PATHS) {
-                    if (link == null) throw LinkException("Lost the connection to the glasses.")
-                    val node = probeNode(path)
-                    val action = probeAction(path)
-                    preview = Preview.OPENING
-                    changed()
-                    val q5710 = expectPush("5710")
-                    try {
-                        var w = RxWindow()
-                        var r = request(node, action, byteArrayOf(1), 3_000)
-                        say("$path open [01]: ${describeReply(r)}")
-                        val code = r?.errCode
-                        if (code != null && code != 0 && code != 2) {
-                            say("  refused, not listening")
-                            preview = Preview.OFF
-                            changed()
-                            continue
-                        }
-                        // What the glasses say about the preview: 01 on, 02 busy (the mic had them), 00 off.
-                        var st = awaitPush("5710", q5710, 2_500)?.data?.firstOrNull()?.toInt()
-                        say("  5710 after open: " + (st?.let { "%02X".format(it) } ?: "no push"))
-                        if (st == 2 || code == 2) {
-                            say("  busy: waiting up to 4 s for the glasses, then opening once more")
-                            val end = SystemClock.elapsedRealtime() + 4_000
-                            while (st == 2 && SystemClock.elapsedRealtime() < end) {
-                                st = awaitPush("5710", q5710, maxOf(1L, end - SystemClock.elapsedRealtime()))?.data?.firstOrNull()?.toInt() ?: st
-                            }
-                            r = request(node, action, byteArrayOf(1), 3_000)
-                            say("  $path open again [01]: ${describeReply(r)}")
-                            st = awaitPush("5710", q5710, 2_500)?.data?.firstOrNull()?.toInt() ?: st
-                            say("  5710 after the second open: " + (st?.let { "%02X".format(it) } ?: "no push"))
-                        }
-                        // Wi-Fi: the preview might go over the glasses' own access point or Wi-Fi Direct.
-                        val finder = if (wifi && !wifiTried) { wifiTried = true; WifiFinder(app).also { it.start(wifiTokens()) } } else null
-                        val listen = if (st == 1) PROBE_LISTEN_ON_MS else PROBE_LISTEN_MS
-                        val heardFrom = SystemClock.elapsedRealtime()
-                        val end = heardFrom + listen
-                        while (SystemClock.elapsedRealtime() < end && w.pictures < 3 && link != null) Thread.sleep(100)
-                        // 3.4: the real time listened (it stops at 3 pictures), so the rate in the log is true.
-                        say("  heard for %.1f s (of %d): %s".format(Locale.US, (SystemClock.elapsedRealtime() - heardFrom) / 1000.0, listen / 1000, w.text()))
-                        if (w.media > 0) anyMedia = true
-                        if (w.pictures >= 3) { found = path; break }
-                        // Maybe the preview is fetched like photos are: ask, then listen.
-                        if (w.media == 0L) {
-                            for (t in PULL_TRIES) {
-                                if (link == null) break
-                                w = RxWindow()
-                                val pr = request(t.first, t.second, t.third, 1_500)
-                                val listenEnd = SystemClock.elapsedRealtime() + 1_500
-                                while (SystemClock.elapsedRealtime() < listenEnd && w.pictures < 3 && link != null) Thread.sleep(100)
-                                say("  pull ${pullName(t)}: ${describeReply(pr)}; ${w.text()}")
-                                if (t.first == "7300") release("live view test asked for a photo part")
-                                if (w.media > 0) anyMedia = true
-                                if (w.pictures >= 2) { foundPull = pullName(t); break }
-                            }
-                            if (foundPull != null) { found = path; say("  frames came after ${foundPull}") }
-                        }
-                        if (finder != null) {
-                            val res = finder.finish(3_000)
-                            wifiFound = res.matches
-                            res.lines.forEach { say("  Wi-Fi: $it") }
-                        }
-                        if (link != null && !(keepOpen && found != null)) {
-                            val st57 = request("57A0", Xk.ACTION_READ, ByteArray(0), 1_000)
-                            if (st57 != null) say("  57A0 while open: ${describeReply(st57)}")
-                            val c = runCatching { request(node, action, byteArrayOf(0), 2_000) }.getOrNull()
-                            say("  close [00]: ${describeReply(c)}")
-                        }
-                    } finally {
-                        pushWaiters.remove("5710", q5710)
-                    }
-                    if (keepOpen && found != null) break
-                    preview = Preview.OFF
-                    changed()
-                    Thread.sleep(400)
-                    if (found != null) break
-                }
-                complete = true
-            } catch (e: Exception) {
-                say("Stopped early: ${e.message}")
-            } finally {
-                val f = found
-                // 3.5: from the Live view screen, video that works stays open: no close and reopen.
-                if (keepOpen && f != null && link != null) {
-                    kept = true
-                    preview = Preview.ON
-                    keepPreview = true
-                    openedWith = if (f.startsWith("5720/")) null else f
-                    if (openedWith == null) openUsed = VideoQuality.STANDARD // the live test opens with [01]
-                    addLog("Live test: video found with $f; kept open for the Live view screen")
-                } else {
-                    preview = Preview.OFF
-                    openedWith = null
-                    stopSniff()
-                }
-                probing = false
-                busyFlag.set(false)
-                setReady()
-            }
-            val wifiNote = wifiFound.takeIf { it.isNotEmpty() }?.let { " On Wi-Fi the glasses show up as ${it.joinToString(", ")}; the app doesn't connect to that yet." } ?: ""
-            val summary = when {
-                found != null -> "Live video works with command $found" + (foundPull?.let { " (frames follow $it)" } ?: "") + ". The app will use it from now on."
-                !complete -> "The test didn't finish, so nothing was changed. Try again with the glasses connected."
-                anyMedia -> "The glasses sent some media data but no video the phone could show. Snapshot view will be used." + wifiNote
-                else -> "The glasses sent no video over Bluetooth. Snapshot view will be used instead." + wifiNote
-            }
-            say(summary)
-            if (complete) {
-                found?.takeIf { it.startsWith("5720/") }?.let { prefs.previewAction = probeAction(it) }
-                prefs.livePath = found ?: LIVE_NONE
-                prefs.livePull = foundPull
-                prefs.liveProbeSummary = summary
-                prefs.liveProbeAt = System.currentTimeMillis()
-                prefs.liveProbeVersion = PROBE_VERSION
-            }
-            val result = LiveProbe(found, summary, synchronized(lines) { lines.toList() }, complete, kept)
-            main.post { done(result) }
-        }
-    }
-
-    /** Names the glasses might use on Wi-Fi: their Bluetooth name, model, last 4 hex of the address, brand words. */
-    private fun wifiTokens(): List<String> = WifiFinder.tokens(deviceName ?: prefs.glassesName, model, prefs.glassesAddress)
 
     private fun onPreviewState(v: Int) {
         when (v) {
-            // 4.1.1: the open is stepping down the detail ladder and closed one setting itself.
-            0 -> if (ladderClosing) {
-                addLog("Live view: 5710 = 00 while trying settings (the app's own close)")
-            } else if (preview == Preview.ON && mayReopen()) {
+            0 -> if (preview == Preview.ON && mayReopen()) {
                 // 3.4: the glasses closed the preview by themselves while Live view is on screen.
                 reopenedAt = SystemClock.elapsedRealtime()
                 preview = Preview.OPENING
-                ackPicker.restart()
                 link?.live?.reset()
                 addLog("Live view: the glasses closed it (5710 = 00) while it's on screen; opening once more")
                 io.execute { reopenAfterClose() }
@@ -2771,7 +1867,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
 
     /** Once per closing: again only after video flowed for [REOPEN_AGAIN_MS] since the last reopen. */
     private fun mayReopen(): Boolean {
-        if (!keepPreview || probing || capturing || link == null) return false
+        if (!keepPreview || capturing || link == null) return false
         val at = reopenedAt
         val now = SystemClock.elapsedRealtime()
         return at == 0L || (now - at > REOPEN_AGAIN_MS && lastLiveAt > at + REOPEN_AGAIN_MS / 2)
@@ -2780,15 +1876,11 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     /** Sends the open again (5720 with the saved action, data [01], or the learned command). */
     private fun reopenAfterClose() {
         if (!keepPreview || link == null || preview != Preview.OPENING) return
-        val via = openedWith
-        val r = runCatching {
-            if (via != null) request(probeNode(via), probeAction(via), byteArrayOf(1), 4_000)
-            else request("5720", prefs.previewAction, openData(), 4_000)
-        }.getOrNull()
+        val r = runCatching { request("5720", prefs.previewAction, openData(), 4_000) }.getOrNull()
         val code = r?.errCode
         if ((code == null || code == 0) && keepPreview) {
             if (preview == Preview.OPENING) preview = Preview.ON
-            addLog("Live view: reopened (${via ?: "5720/${prefs.previewAction}"})")
+            addLog("Live view: reopened (5720/${prefs.previewAction})")
         } else {
             addLog("Live view: the glasses didn't reopen it (${code?.let { Xk.errorText(it) } ?: "closed meanwhile"})")
             if (preview != Preview.OFF) {
@@ -2800,7 +1892,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     }
 
     private fun setPreviewOff() {
-        if (!probing && !micStreaming) stopSniff()
+        if (!micStreaming) stopSniff()
         if (preview == Preview.OFF) return
         preview = Preview.OFF
         main.post { previewStateSink?.invoke(false) }
@@ -2875,9 +1967,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     /** 4.2.1: when the app's mic stream started (elapsedRealtime), for the 5760 and C107 lines. */
     @Volatile private var micStartAt = 0L
     private var lastUnsolicitedAt = 0L
-    private val unsolicitedFramer = OpusFramer()
-    /** The last unasked-for packets (about 2 s), so voice chat adopting the stream keeps its start. */
-    private val unsolicitedRing = java.util.ArrayDeque<ByteArray>()
 
     private fun unsolicitedMic(payload: ByteArray) {
         unsolicitedMicFrames++
@@ -2886,40 +1975,13 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         if (now - micStoppedAt < APP_STOP_QUIET_MS) return
         val fresh = now - lastUnsolicitedAt > 3_000
         lastUnsolicitedAt = now
-        val packets = unsolicitedFramer.feedRecords(payload)
-        synchronized(unsolicitedRing) { packets.forEach { unsolicitedRing.addLast(it) }; while (unsolicitedRing.size > 100) unsolicitedRing.removeFirst() }
+        // 4.3.0: logged only (the app no longer adopts a stream the glasses start; the 5760 voice button replaces it).
         if (fresh) {
-            addLog("Glasses mic: the glasses are streaming their mic by themselves (head-1F audio, ${payload.size} B frames); offered to voice chat")
+            addLog("Glasses mic: the glasses are streaming their mic by themselves (head-1F audio, ${payload.size} B frames); not used")
             recordHw("1F mic audio started by the glasses")
-            onGlassesMic?.let { cb -> main.post { cb() } }
         }
     }
 
-    /**
-     * 4.1: takes over a mic stream the glasses started by themselves: the same packet path as
-     * [startMicStream] without sending 5750 (it's already on). The packets of the last 2 s come first.
-     * [stopMicStream] still sends `5750 [00]`. False when there's no such stream or the mic is in use.
-     */
-    fun adoptMicStream(onPacket: (ByteArray) -> Unit): Boolean {
-        if (micStreaming || state != State.READY || SystemClock.elapsedRealtime() - lastUnsolicitedAt > 3_000) return false
-        micSink = onPacket
-        micFramers.clear()
-        micSource = MIC_1F_SOURCE
-        micPackets = 0
-        micStreaming = true
-        micStartAt = SystemClock.elapsedRealtime()
-        val early = synchronized(unsolicitedRing) { unsolicitedRing.toList().also { unsolicitedRing.clear() } }
-        micPackets += early.size
-        early.forEach { runCatching { onPacket(it) } }
-        addLog("Glasses mic stream: adopted the stream the glasses started (${early.size} packets kept from before)")
-        return true
-    }
-
-    /** True for a couple of seconds after unasked-for mic audio arrived. */
-    val glassesMicUnasked: Boolean get() = !micStreaming && SystemClock.elapsedRealtime() - lastUnsolicitedAt < 3_000
-
-    /** Hardware test T13: read 7100 and log the whole 1001 JSON and 2B frames at the next sign-in. */
-    @Volatile var rawSetupLog = false
 
     private fun redactMac(j: Map<*, *>): String = j.entries.joinToString(", ", "{", "}") { (k, v) ->
         "$k=" + if ((k as? String)?.contains("mac", ignoreCase = true) == true) "(hidden)" else v.toString()
@@ -2955,41 +2017,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         }
     }
 
-    /** 4.1: the glasses' own prompt language (2410 list, 2420 current), read only. */
-    fun readPromptLanguage(done: (List<String>?, String?) -> Unit) {
-        if (state != State.READY) { main.post { done(null, null) }; return }
-        io.execute {
-            val list = runCatching { request("2410", Xk.ACTION_READ, ByteArray(0), 1_500) }.getOrNull()?.let { f -> f.errCode?.let { null } ?: PromptLanguage.tags(f.data) }
-            val cur = runCatching { request("2420", Xk.ACTION_READ, ByteArray(0), 1_500) }.getOrNull()?.let { f -> f.errCode?.let { null } ?: PromptLanguage.tags(f.data).firstOrNull() }
-            addLog("Prompt language: the glasses offer ${list?.joinToString(", ") ?: "?"}; set to ${cur ?: "?"}")
-            main.post { done(list, cur) }
-        }
-    }
-
-    /**
-     * 4.1: sets the glasses' own prompts to English with `2420` action 2 (a 6-byte NUL-padded tag,
-     * HARDWARE-MAP §2.7), only when the glasses list "en" in `2410` and aren't English already.
-     * [done] gets what happened.
-     */
-    fun setPromptLanguageEnglish(done: (String) -> Unit) {
-        readPromptLanguage { list, cur ->
-            when {
-                list == null -> done("The glasses didn't answer the language list (2410), so nothing was changed.")
-                !PromptLanguage.mayWrite(list, cur, "en") -> done(if (cur == "en") "The glasses' prompts are already English." else "The glasses don't list English (${list.joinToString()}), so nothing was changed.")
-                else -> io.execute {
-                    val r = runCatching { request("2420", Xk.ACTION_WRITE, PromptLanguage.payload("en"), 1_500) }.getOrNull()
-                    val msg = when {
-                        r == null -> "The glasses didn't answer the language change."
-                        r.errCode != null && r.errCode != 0 -> "The glasses refused the language change (${Xk.errorText(r.errCode!!)})."
-                        else -> "The glasses' prompts are set to English."
-                    }
-                    addLog("Prompt language: $msg")
-                    main.post { done(msg) }
-                }
-            }
-        }
-    }
-
     /** Stops the glasses' mic stream (5750 [00]). Safe to call when it isn't on. */
     fun stopMicStream() {
         if (!micStreaming) return
@@ -3003,7 +2030,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         micStoppedAt = SystemClock.elapsedRealtime()
         micSink = null
         link?.parser?.onSkipRun = null
-        if (!probing && preview == Preview.OFF) stopSniff()
+        if (preview == Preview.OFF) stopSniff()
         if (sendStop && link != null) {
             voiceButton.appCommand(SystemClock.elapsedRealtime())
             runCatching { request("5750", Xk.ACTION_EXECUTE, byteArrayOf(0), 2_000) }
@@ -3059,11 +2086,19 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     @Synchronized
     fun addLog(line: String) {
         log.addLast(logTime.format(Date()) + "  " + line)
+        logCount++
         while (log.size > 400) log.removeFirst()
     }
 
+    /** 4.3.0: how many lines were ever logged (the Device check reads what came after a mark). */
+    @Volatile var logCount = 0L; private set
+
     @Synchronized
     fun logLines(max: Int): List<String> = log.toList().takeLast(max)
+
+    /** 4.3.0: the lines logged since [count] was [logCount] (at most the 400 kept). */
+    @Synchronized
+    fun logSince(count: Long): List<String> = log.toList().takeLast((logCount - count).coerceIn(0, log.size.toLong()).toInt())
 
     @Synchronized
     fun logText(): String = buildString {
@@ -3089,16 +2124,11 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         private const val ELEMENT_IDLE_MS = 4_000L
         private const val ELEMENT_CAP_MS = 15_000L
 
-        /** Live view open commands tried by the probe, in order: node/action, data [01] to open, [00] to close. */
-        /**
-         * 3.3 dropped 102A (it starts the glasses' own mic: a touch, then the live view closes) and 102C
-         * (rejected the data). 5720/3 is the one the owner's E13C-5 accepts.
-         */
-        val PROBE_PATHS = listOf("5720/3", "5720/2", "5710/3", "5710/2")
-        /** Bumped when the probe learns new tricks, so an old "none" result is tested again. */
-        const val PROBE_VERSION = 3
-        /** Saved when the probe found that no command makes the glasses send video. */
-        const val LIVE_NONE = "none"
+        /** 4.3.0: the one live view open (Smooth) and its close. */
+        val OPEN_SMOOTH: ByteArray = byteArrayOf(1)
+        val CLOSE_DATA: ByteArray = byteArrayOf(0)
+        /** 4.3.0: an accepted open with no picture this long is closed and opened once more. */
+        const val NO_PICTURE_MS = 4_000L
         /** Least time between sending 102E and the first setup read (validated harness: 150 ms spacing). */
         private const val BIND_SETTLE_MS = 300L
         /** A timed-out request id only marks a reply as late for this long. */
@@ -3115,25 +2145,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         private val PUSH_NODES = setOf("5710", "5711", "57A0", "5750", "5790")
         /** 4.2: pushes the research lists as never seen here (music control, find phone): logged as hardware events. */
         private val LISTEN_ONLY = setOf("5410", "5210", "5220")
-        private const val PROBE_LISTEN_MS = 5_000L
-        /** 3.8 full-size probe: reply timeout, extra listening, stray-media cap (time and bytes). */
-        private const val PROBE_REPLY_MS = 3_000L
-        private const val PROBE_LISTEN_MORE_MS = 3_000L
-        private const val PROBE_STRAY_MS = 20_000L
-        private const val PROBE_MAX_BYTES = 2 * 1024 * 1024
-        /** Listening time after the glasses pushed 5710 = 01 (preview on). */
-        private const val PROBE_LISTEN_ON_MS = 10_000L
-        /** Requests that might pull preview frames, tried after an accepted open: node, action, data. */
-        val PULL_TRIES: List<Triple<String, Int, ByteArray>> = listOf(
-            Triple("5711", Xk.ACTION_EXECUTE, byteArrayOf(0)),
-            Triple("5711", Xk.ACTION_EXECUTE, byteArrayOf(1)),
-            Triple("5711", Xk.ACTION_READ, ByteArray(0)),
-            Triple("5750", Xk.ACTION_READ, ByteArray(0)),
-            Triple("7300", Xk.ACTION_WRITE, byteArrayOf(1)),
-        )
-
-        fun pullName(t: Triple<String, Int, ByteArray>) = "${t.first}/${t.second}" + if (t.third.isNotEmpty()) " " + hex(t.third) else ""
-
         /** The glasses' call audio may start only this long after the link became ready. */
         const val AUDIO_SETTLE_MS = 3_000L
 
@@ -3164,8 +2175,6 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             else -> 0L
         }
 
-        fun probeNode(path: String) = path.substringBefore('/')
-        fun probeAction(path: String) = path.substringAfter('/').toIntOrNull() ?: Xk.ACTION_EXECUTE
 
         @Volatile private var instance: XkGlasses? = null
 

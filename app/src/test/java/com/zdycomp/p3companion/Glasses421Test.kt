@@ -91,18 +91,6 @@ class Glasses421Test {
         assertEquals(FullTest.Status.NONE, FullTest.mediaKeyVerdict(emptyList()).status)
     }
 
-    @Test fun storageFrom5712() {
-        val j = mapOf("total_memory" to 665338288L, "remain_memory" to 665338288L)
-        val s = GlassesStorage.parse(j)!!
-        assertEquals(635, s.totalMb)
-        assertEquals("Glasses storage: 635 MB free of 635 MB", s.line)
-        assertEquals("Glasses storage: 317 MB free of 635 MB", GlassesStorage.parse(mapOf("total_memory" to "665338288", "remain_memory" to 332669144))!!.line)
-        assertNull(GlassesStorage.parse(mapOf("total_memory" to 10, "remain_memory" to 20)))
-        assertNull(GlassesStorage.parse(mapOf("remain_memory" to 20)))
-        assertNull(GlassesStorage.parse(null))
-        assertEquals(635, GlassesStorage.parseText("{\"total_memory\":665338288,\"remain_memory\":\"665338288\"}")!!.freeMb)
-    }
-
     @Test fun findIsUnsupportedOnTheE13C5() {
         assertEquals(setOf("5110", "5120"), ModelQuirks.unsupported("E13C-5"))
         assertEquals(setOf("5110", "5120"), ModelQuirks.unsupported(null))
@@ -114,12 +102,6 @@ class Glasses421Test {
     }
 
     @Test fun signInAndMemoLines() {
-        assertEquals("Sign-in read 2600 (raw, not understood yet): 00 08 00 12 00 3C 00 0C 00 0D 00",
-            SignInReads.line("2600", "00 08 00 12 00 3C 00 0C 00 0D 00", null))
-        assertEquals("Sign-in read 1017: no answer", SignInReads.line("1017", null, null))
-        assertEquals("Sign-in read 1007: INVALID_URN", SignInReads.line("1007", "", "INVALID_URN"))
-        assertEquals(listOf("1017", "2600"), SignInReads.NODES)
-        assertTrue(SignInReads.NODES.all { SafeNodes.allowed(it, SafeNodes.READ) })
         val l = MemoState.line(1, 0L, 3_800)
         assertTrue(l.startsWith("5760 voice memo state 1 at "))
         assertTrue(l.endsWith(", 3.8 s after the mic stream started"))
@@ -139,7 +121,8 @@ class Glasses421Test {
         val steps = KeyNudge.stepsText()
         listOf("Google AI Studio", "Google account", "Get API key", "Create", "Copy", "paste", "Test key").forEach { assertTrue(it, steps.contains(it)) }
         assertTrue(steps.startsWith("1. "))
-        listOf("photos", "live view", "flashlight", "burst sharpening", "parking", "reminders").forEach { assertTrue(it, KeyNudge.WORKS_WITHOUT.contains(it)) }
+        // 4.3.0: reminders were cut; the flashlight, bursts and parking became experiments (off until turned on).
+        listOf("photos", "live view", "take a picture", "set a timer").forEach { assertTrue(it, KeyNudge.WORKS_WITHOUT.contains(it)) }
         assertTrue(KeyNudge.testLine("12 models", null).startsWith("Your Gemini key works"))
         assertEquals("The key didn't work: HTTP 400. Check that you copied the whole key.", KeyNudge.testLine(null, "Couldn't read the model list: HTTP 400"))
         // No key is built into the app.

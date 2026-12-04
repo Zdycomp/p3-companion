@@ -224,16 +224,17 @@ class Glasses425Test {
         assertFalse(TtsBilling.isBilling(0, "No internet connection."))
     }
 
-    @Test fun billingKeepsThePhoneVoiceForTwelveHours() {
-        val now = 1_000_000L
-        val until = TtsBilling.until(now)
-        assertEquals(now + 12 * 3_600_000L, until)
-        assertTrue(TtsBilling.blocked(false, until, now + 11 * 3_600_000L))
-        assertFalse(TtsBilling.blocked(false, until, until))
-        // The rest of the run, whatever the time.
-        assertTrue(TtsBilling.blocked(true, 0, now))
-        assertFalse(TtsBilling.blocked(false, 0, now))
-        assertTrue(TtsBilling.setupLine(until, now).endsWith("(tries again in about 12 h)."))
+    @Test fun billingKeepsThePhoneVoiceUntilTheKeyChanges() {
+        // 4.3.0: a billing refusal blocks Gemini's voice for that key, with no expiry; another key tries again.
+        val tag = TtsBilling.keyTag("AIza-first-key")
+        assertEquals(12, tag.length)
+        assertFalse(tag.contains("AIza"))
+        assertTrue(TtsBilling.blocked(false, tag, "AIza-first-key"))
+        assertFalse(TtsBilling.blocked(false, tag, "AIza-second-key"))
+        assertFalse(TtsBilling.blocked(false, null, "AIza-first-key"))
+        assertFalse(TtsBilling.blocked(false, tag, null))
+        // The rest of the run, whatever the key.
+        assertTrue(TtsBilling.blocked(true, null, "AIza-second-key"))
         assertEquals("Gemini's voice needs billing on your Google account; using the phone voice", TtsBilling.LINE)
     }
 

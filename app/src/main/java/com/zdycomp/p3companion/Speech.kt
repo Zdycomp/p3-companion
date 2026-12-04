@@ -115,7 +115,7 @@ class Speech(context: Context, private val prefs: Prefs) {
         val defaultOk = runCatching { SpeechRecognizer.isRecognitionAvailable(app) }.getOrDefault(false)
         val keys = VoiceChoice.recognizerOrder(
             found.map { VoiceChoice.Rec(it.second.flattenToString(), it.second.packageName) }, onDevice, defaultOk,
-            prefs.recognizerService, prefs.recognizerNoMatch, prefs.recognizerNoPipe, piped, networkFirst,
+            prefs.recognizerService, prefs.recognizerNoMatch, emptySet(), piped, networkFirst,
         )
         return keys.mapNotNull { k ->
             when (k) {
@@ -138,7 +138,6 @@ class Speech(context: Context, private val prefs: Prefs) {
         add("speech dialog fallback: " + if (dialogAvailable()) "available" else "not available")
         add("service that worked last: " + (prefs.recognizerService?.let { k -> if (k == ON_DEVICE) "on-phone recognizer" else k } ?: "none yet"))
         prefs.recognizerNoMatch.takeIf { it.isNotEmpty() }?.let { add("tried last (said \"no match\" while another understood): ${it.joinToString(", ")}") }
-        prefs.recognizerNoPipe.takeIf { it.isNotEmpty() }?.let { add("don't take the app's own audio: ${it.joinToString(", ")}") }
         add("try order: " + candidates().joinToString(" → ") { it.label })
     }
 
@@ -326,7 +325,6 @@ class Speech(context: Context, private val prefs: Prefs) {
                         val fed = feed?.report()
                         endFeed()
                         destroyRecognizer()
-                        prefs.recognizerNoPipe = prefs.recognizerNoPipe + svc.key
                         lastPipeRejected = true
                         note("${svc.label}: ${errorName(error)} ($error) with the app's own audio" + (fed?.let { " [$it]" } ?: "") +
                             "; marked as not taking it")
@@ -626,13 +624,13 @@ class Speech(context: Context, private val prefs: Prefs) {
                         geminiFailedAt = SystemClock.elapsedRealtime()
                         s.gem = null
                         if (s.started) s.leadInMs = 0
-                        // 4.2.5: refused for billing (or no voice quota): the phone's voice for this run and 12 h, said once.
+                        // 4.3.0: refused for billing (or no voice quota): the phone's voice until the key changes, said once.
                         val e = gemRef?.failure as? AiException
                         val billing = e != null && TtsBilling.isBilling(e.httpCode, e.message, e.detail)
                         if (billing) {
                             TtsBilling.blockedThisRun = true
-                            prefs.geminiVoiceBillingUntil = TtsBilling.until(System.currentTimeMillis())
-                            log?.invoke("Voice: Gemini's voice refused for billing (${e!!.httpCode}${e.detail?.let { ", $it" } ?: ""}); the phone's voice speaks for this run and 12 h")
+                            prefs.geminiVoiceRefusedKey = TtsBilling.keyTag(key)
+                            log?.invoke("Voice: Gemini's voice refused for billing (${e!!.httpCode}${e.detail?.let { ", $it" } ?: ""}); the phone's voice speaks until the key changes")
                         }
                         s.waiting.addAll(0, rest)
                         if (billing && !TtsBilling.announced) { TtsBilling.announced = true; s.waiting.add(0, TtsBilling.LINE + ".") }
@@ -651,11 +649,11 @@ class Speech(context: Context, private val prefs: Prefs) {
         startAndroid(s)
     }
 
-    /** 4.2.5: AI setup's "Try Gemini voice again": the billing block ends now. */
+    /** Advanced › Voice › "Try Gemini's voice again": the billing block ends now. */
     fun retryGeminiVoice() {
         TtsBilling.blockedThisRun = false
         TtsBilling.announced = false
-        prefs.geminiVoiceBillingUntil = 0L
+        prefs.geminiVoiceRefusedKey = null
         geminiFailedAt = Long.MIN_VALUE / 2
     }
 
@@ -672,12 +670,12 @@ class Speech(context: Context, private val prefs: Prefs) {
             onFirstAudio = {},
             onDone = { if (session === s) finish(s, null) },
             onFail = { why, _ ->
-                // 4.2.5: still refused for billing: the phone's voice stays (12 h more).
+                // Still refused for billing: the phone's voice stays until the key changes.
                 val e = gemRef?.failure as? AiException
                 if (e != null && TtsBilling.isBilling(e.httpCode, e.message, e.detail)) {
                     TtsBilling.blockedThisRun = true
                     TtsBilling.announced = true
-                    prefs.geminiVoiceBillingUntil = TtsBilling.until(System.currentTimeMillis())
+                    prefs.geminiVoiceRefusedKey = TtsBilling.keyTag(key)
                 }
                 if (session === s) finish(s, "Gemini's voice didn't work: $why")
             },
@@ -695,8 +693,8 @@ class Speech(context: Context, private val prefs: Prefs) {
         if (!prefs.geminiVoiceOn) return null
         val key = prefs.aiKey(AiProvider.GEMINI) ?: return null
         if (SystemClock.elapsedRealtime() - geminiFailedAt < GEMINI_RETRY_MS) return null
-        // 4.2.5: refused for billing: not asked again every reply (AI setup › "Try Gemini voice again").
-        if (TtsBilling.blocked(TtsBilling.blockedThisRun, prefs.geminiVoiceBillingUntil, System.currentTimeMillis())) return null
+        // 4.3.0: refused for billing: never asked again with this key (Advanced › "Try Gemini's voice again").
+        if (TtsBilling.blocked(TtsBilling.blockedThisRun, prefs.geminiVoiceRefusedKey, key)) return null
         if (!Net.online(app)) return null
         return key
     }

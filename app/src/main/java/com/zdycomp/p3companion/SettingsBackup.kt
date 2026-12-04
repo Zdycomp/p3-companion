@@ -15,15 +15,11 @@ object SettingsBackup {
     /** Every key that may be saved and restored, with its type. */
     val WHITELIST: Map<String, Kind> = linkedMapOf(
         // Look
-        "theme" to Kind.STRING, "accent" to Kind.STRING, "last_preset" to Kind.STRING, "accent_hue" to Kind.INT, "amoled" to Kind.BOOL,
-        "contrast" to Kind.STRING, "text_scale" to Kind.FLOAT, "reduce_motion" to Kind.STRING, "haptics" to Kind.BOOL,
-        "start_tab" to Kind.INT,
-        // Import
-        "auto_import" to Kind.BOOL, "delete_after" to Kind.BOOL, "imp_photos" to Kind.BOOL, "imp_videos" to Kind.BOOL,
-        "imp_audio" to Kind.BOOL, "naming" to Kind.STRING, "album" to Kind.STRING, "keep_screen_on" to Kind.BOOL,
+        "theme" to Kind.STRING, "amoled" to Kind.BOOL, "dynamic_color" to Kind.BOOL,
+        "album" to Kind.STRING,
         // Glasses
         "auto_reconnect" to Kind.BOOL, "connect_on_launch" to Kind.BOOL, "keep_bg" to Kind.BOOL,
-        "note_minimal" to Kind.BOOL, "photo_note" to Kind.STRING, "low_battery" to Kind.INT,
+        "low_battery" to Kind.INT,
         "save_button_photos" to Kind.BOOL, "show_log" to Kind.BOOL,
         // Capture
         "shutter_sound" to Kind.BOOL, "vibrate_photo" to Kind.BOOL, "open_after" to Kind.BOOL, "self_timer" to Kind.INT,
@@ -36,25 +32,20 @@ object SettingsBackup {
         "speak_photo" to Kind.BOOL, "speak_chat" to Kind.BOOL, "tr_from" to Kind.STRING, "tr_to" to Kind.STRING,
         "tts_rate" to Kind.FLOAT, "tts_pitch" to Kind.FLOAT, "history_limit" to Kind.INT, "photo_presets" to Kind.STRING,
         "speak_through" to Kind.STRING, "voice_commands" to Kind.BOOL, "keep_snapshots" to Kind.BOOL,
-        "convo_two_way" to Kind.BOOL, "convo_auto" to Kind.BOOL, "convo_speak" to Kind.BOOL, "convo_original" to Kind.BOOL,
-        "convo_background" to Kind.BOOL,
         // 4.0
         "gemini_voice_on" to Kind.BOOL, "gemini_voice" to Kind.STRING, "gemini_stt" to Kind.BOOL, "hold_to_talk" to Kind.BOOL,
         "gemini_tts_model" to Kind.STRING, "enhance_photos" to Kind.BOOL, "enhance_strength" to Kind.FLOAT, "enhance_scale" to Kind.INT,
-        "live_sharpen_live" to Kind.BOOL, "torch_auto_off" to Kind.INT,
+        "live_sharpen_live" to Kind.BOOL,
         // 4.1 (the learned touch codes and Gemini's format answer stay with these glasses and this key)
-        "gesture_map" to Kind.STRING, "barge_in" to Kind.BOOL, "reply_volume_auto" to Kind.BOOL, "reply_volume_cap" to Kind.INT,
+        "gesture_map" to Kind.STRING, "barge_in" to Kind.BOOL,
         "voice_chain" to Kind.BOOL, "pause_live_listen" to Kind.BOOL, "burst_count" to Kind.INT, "live_burst" to Kind.BOOL,
-        "media_keys_always" to Kind.BOOL, "adopt_glasses_mic" to Kind.BOOL, "keys_audio_link" to Kind.BOOL,
+        "media_keys_always" to Kind.BOOL, "keys_audio_link" to Kind.BOOL,
         // 4.2 (names, numbers and the apps chosen for reading stay on the phone)
-        "taps_control" to Kind.STRING, "web_answers" to Kind.BOOL, "detailed_desc" to Kind.BOOL, "blur_faces" to Kind.BOOL,
-        "announce_rec" to Kind.BOOL, "notif_reader" to Kind.BOOL, "notif_quiet_start" to Kind.INT, "notif_quiet_end" to Kind.INT,
-        "brief_weather" to Kind.BOOL, "brief_calendar" to Kind.BOOL, "brief_battery" to Kind.BOOL, "brief_vip" to Kind.BOOL,
-        "brief_reminders" to Kind.BOOL, "parking_photo" to Kind.BOOL, "reading_burst" to Kind.BOOL, "imperial_units" to Kind.BOOL, "clip_ring" to Kind.BOOL,
-        // 4.1.2 (the remembered open data stays with these glasses)
-        "live_detail_first" to Kind.BOOL,
-        // SupRevolt (never the token or the server address)
-        "sr_scans" to Kind.STRING,
+        "taps_control" to Kind.STRING, "web_answers" to Kind.BOOL, "blur_faces" to Kind.BOOL,
+        "parking_photo" to Kind.BOOL, "imperial_units" to Kind.BOOL, "clip_ring" to Kind.BOOL,
+        // 4.3.0: the microphone choice, the audio in the chat request and the experiments (Settings › Advanced)
+        "mic_choice" to Kind.STRING, "audio_in_request" to Kind.BOOL,
+        *Experiment.values().map { it.key to Kind.BOOL }.filter { it.first != "clip_ring" && it.first != "live_burst" && it.first != "blur_faces" && it.first != "live_sharpen_live" }.toTypedArray(),
         // Privacy
         "app_lock" to Kind.BOOL, "lock_after" to Kind.INT, "secure_window" to Kind.BOOL, "hide_keys" to Kind.BOOL,
     )

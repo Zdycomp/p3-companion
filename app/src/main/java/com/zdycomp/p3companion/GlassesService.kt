@@ -92,8 +92,7 @@ class GlassesService : Service(), XkGlasses.Listener {
     }
 
     private fun statusText(): String = when (g.state) {
-        XkGlasses.State.READY -> if (prefs.minimalNotification) "Glasses connected"
-        else "Connected" + (g.battery?.let { " · battery $it%" } ?: "") + (if (g.charging == true) ", charging" else "")
+        XkGlasses.State.READY -> "Connected" + (g.battery?.let { " · battery $it%" } ?: "") + (if (g.charging == true) ", charging" else "")
         XkGlasses.State.BUSY -> g.busyText ?: "Working…"
         XkGlasses.State.CONNECTING -> "Connecting…"
         XkGlasses.State.IDLE -> if (g.wantsLink) "Waiting for the glasses" else "Not connected"

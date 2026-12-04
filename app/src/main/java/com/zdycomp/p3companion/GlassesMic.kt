@@ -279,31 +279,11 @@ class GlassesMicStream(private val glasses: XkGlasses, private val firstAudioMs:
     private val packetListeners = CopyOnWriteArrayList<(ByteArray) -> Unit>()
     fun addPacketListener(l: (ByteArray) -> Unit) { packetListeners += l }
     fun removePacketListener(l: (ByteArray) -> Unit) { packetListeners -= l }
-    @Volatile var adopted = false; private set
 
     private fun onPacket(packet: ByteArray) {
         if (stopped) return
         decoder.offer(packet)
         packetListeners.forEach { runCatching { it(packet) } }
-    }
-
-    /**
-     * 4.1: listens to a mic stream the glasses started by themselves (no 5750 sent; [XkGlasses.adoptMicStream]).
-     * [done] like [start].
-     */
-    fun adopt(done: (String?) -> Unit) {
-        startedAt = android.os.SystemClock.elapsedRealtime()
-        checkFirst = {
-            if (!reported) {
-                reported = true
-                glasses.addLog("Glasses mic stream (adopted): sound after ${android.os.SystemClock.elapsedRealtime() - startedAt} ms (${decoder.outFormat} decoded)")
-                done(null)
-            }
-        }
-        if (!decoder.start()) { finish(done, "this phone has no Opus decoder"); return }
-        if (!glasses.adoptMicStream { packet -> onPacket(packet) }) { finish(done, "the glasses' own mic stream had already stopped"); return }
-        adopted = true
-        main.postDelayed({ if (!reported) finish(done, "no mic sound arrived within ${firstAudioMs / 1000.0} s (" + glasses.micStreamReport() + ")") }, firstAudioMs)
     }
 
     /**

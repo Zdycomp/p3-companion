@@ -20,9 +20,11 @@ import java.util.Locale
 /**
  * Carries out an offline voice command (docs/VOICE-COMMANDS.md §2) on the phone and says what to
  * speak. Quick: anything slow (the glasses, the gallery, the AI) runs after the spoken reply, in
- * [Reply.after] or on its own. Lives with the activity; call everything on the main thread.
+ * [Reply.after] or on its own. Lives with the screen ([AppHost]); call everything on the main thread. 4.3.0: the
+ * commands for cut features are gone (video on the glasses, counts, Import, SupRevolt, Conversation translate,
+ * text size and contrast); the Advanced › Experiments ones answer only when that experiment is on.
  */
-class CommandRunner(private val a: MainActivity) {
+class CommandRunner(private val a: AppHost) {
 
     /** What to say now (null = silence), in which voice, and what to do once it's said. */
     data class Reply(val say: String?, val after: (() -> Unit)? = null, val languageTag: String? = null)
@@ -33,11 +35,14 @@ class CommandRunner(private val a: MainActivity) {
     private val assistant get() = a.assistant
     private var timerPhoto: Runnable? = null
 
-    fun state() = a.features.state(CommandState(
+    fun state() = CommandState(
         memoRecording = a.recorder.recording,
-        videoRecording = glasses.recording,
-        liveViewOpen = a.currentScreen == MainActivity.SCREEN_LIVE,
-    ))
+        liveViewOpen = a.liveOpen,
+    )
+
+    /** "Turn it on in Settings › Advanced" when [e] is off, else null. */
+    private fun off(e: Experiment): Reply? =
+        if (prefs.experiment(e)) null else Reply("${e.label} is an experiment. Turn it on in Settings, Advanced, first.")
 
     /** Stop also cancels a photo waiting on a voice timer. */
     fun cancelPending() {
@@ -46,7 +51,7 @@ class CommandRunner(private val a: MainActivity) {
         a.features.cancelPending()
     }
 
-    /** The activity left the screen: a photo timer is dropped, but an SOS countdown and the find tone go on (4.2.2). */
+    /** The app left the screen: a photo timer is dropped, but the find tone goes on (4.2.2). */
     fun release() {
         timerPhoto?.let { main.removeCallbacks(it) }
         timerPhoto = null
@@ -59,8 +64,7 @@ class CommandRunner(private val a: MainActivity) {
         // 4.2
         "mem.forget_all" -> "Forget all your memories? This can't be undone. Say yes or no."
         // 4.2.2: "forget that" names what it would delete (never the glasses' last-seen place) and waits for the yes.
-        "mem.forget_last" -> MemoryRules.forgetQuestion(MemoryRules.lastForgettable(FeatureStores.memory(a).all()))
-        "meet.start" -> "Recording a meeting: everyone here should know and agree. Do they? Say yes or no."
+        "mem.forget_last" -> MemoryRules.forgetQuestion(MemoryRules.lastForgettable(FeatureStores.memory(a.context).all()))
         else -> "Are you sure? Say yes or no."
     }
 
@@ -80,24 +84,13 @@ class CommandRunner(private val a: MainActivity) {
             else Reply("Voice chat on. Just talk.", after = { a.withMic { assistant.startVoiceChat() } })
         "ai.voice_chat_stop" -> if (!assistant.voiceChatOn) Reply("Voice chat isn't on.")
             else Reply(null, after = { assistant.endVoiceChat("you said stop voice chat") })
-        "glasses.burst_photo" -> Reply("Burst photo: hold still for about ${prefs.burstCount * 6} seconds.", after = { a.whenConnected("take a burst photo") { a.burstPhoto() } })
-        "glasses.sharp_snapshot" -> {
-            val lv = a.liveView()
-            if (a.currentScreen != MainActivity.SCREEN_LIVE || lv == null) Reply("Open live view first; a sharp snapshot uses its last pictures.")
-            else Reply("Sharp snapshot.", after = { lv.sharpSnapshot() })
-        }
-        "glasses.video_start" -> if (glasses.recording) Reply("The glasses are already recording.")
-            else Reply(if (prefs.announceRecording) "Recording started: video on the glasses." else "Recording video on the glasses.", after = { a.whenConnected("record video") { glasses.setRecording(true) } })
-        "glasses.video_stop" -> if (!glasses.recording) Reply("The glasses aren't recording video.")
-            else Reply(if (prefs.announceRecording) "Recording stopped." else "Video stopped.", after = { glasses.setRecording(false) })
-        "glasses.live_open" -> Reply("Opening live view.", after = { a.whenConnected("open live view") { a.showLiveView() } })
-        "glasses.live_close" -> if (a.currentScreen == MainActivity.SCREEN_LIVE) Reply("Live view closed.", after = { a.goBack() })
+        "glasses.burst_photo" -> off(Experiment.BURST_PHOTO) ?: Reply("Burst photo: hold still for about ${prefs.burstCount * 6} seconds.", after = { a.whenConnected("take a burst photo") { a.burstPhoto() } })
+        "glasses.sharp_snapshot" -> off(Experiment.KEEP_LIVE_PICTURES) ?: if (!a.liveOpen) Reply("Open live view first; a sharp snapshot uses its last pictures.")
+            else Reply("Sharp snapshot.", after = { a.liveSharpSnapshot() })
+        "glasses.live_open" -> Reply("Opening live view.", after = { a.whenConnected("open live view") { a.show(Route.LIVE) } })
+        "glasses.live_close" -> if (a.liveOpen) Reply("Live view closed.", after = { a.goBack() })
             else Reply("Live view isn't open.")
-        "glasses.live_snapshot" -> {
-            val lv = a.liveView()
-            if (a.currentScreen != MainActivity.SCREEN_LIVE || lv == null) Reply("Open live view first.")
-            else { lv.snapshot(); Reply("Snapshot saved.") }
-        }
+        "glasses.live_snapshot" -> if (a.liveSnapshot()) Reply("Snapshot saved.") else Reply("Open live view first.")
         "glasses.battery" -> glassesBattery()
         "glasses.status" -> Reply(when (glasses.state) {
             XkGlasses.State.READY, XkGlasses.State.BUSY -> "Connected to ${glasses.deviceName ?: prefs.glassesName ?: "your glasses"}."
@@ -106,29 +99,23 @@ class CommandRunner(private val a: MainActivity) {
         })
         "glasses.connect" -> when {
             connected() -> Reply("The glasses are already connected.")
-            prefs.glassesAddress == null || prefs.userKey == null -> Reply("Pair the glasses on the Glasses tab first.", after = { a.show(MainActivity.TAB_GLASSES) })
+            prefs.glassesAddress == null || prefs.userKey == null -> Reply("Set up the glasses first.", after = { a.show(Route.SETUP) })
             else -> Reply("Connecting to your glasses.", after = { a.withBluetooth { glasses.connect(prefs.glassesAddress!!, prefs.glassesName) } })
-        }
-        "glasses.counts" -> if (!connected()) Reply("The glasses aren't connected.") else {
-            glasses.refresh()
-            main.postDelayed({ assistant.say(countsText()) }, 1_500)
-            Reply("Checking the glasses.")
         }
 
         // ---- recording ----
-        "rec.memo_start" -> when {
+        "rec.memo_start" -> off(Experiment.VOICE_MEMO) ?: when {
             a.recorder.recording -> Reply("A memo is already recording.")
-            else -> Reply(if (prefs.announceRecording) "Recording started. Tap the glasses to stop." else "Recording. Tap the glasses to stop.", after = { a.withMic(forRecording = true) { a.recorder.start() } })
+            else -> Reply("Recording. Tap the glasses to stop.", after = { a.withMic(forRecording = true) { a.recorder.start() } })
         }
         "rec.memo_stop" -> if (!a.recorder.recording) Reply("Nothing is recording.")
-            else { a.recorder.stop(); Reply(if (prefs.announceRecording) "Recording stopped. Memo saved." else "Memo saved.") }
+            else { a.recorder.stop(); Reply("Memo saved.") }
         "rec.status" -> Reply(when {
             a.recorder.recording -> "Memo running for ${spokenDuration(a.recorder.elapsedMs() / 1000)}."
-            glasses.recording -> "Video recording on the glasses."
             else -> "Nothing is recording."
         })
 
-        // ---- gallery and import ----
+        // ---- gallery ----
         "gallery.last_photo" -> lastPhoto()?.let { uri -> Reply("Opening your last photo.", after = { a.openMedia(uri, "image/jpeg") }) }
             ?: Reply("No photos yet.")
         "gallery.describe_last" -> lastPhoto()?.let { uri ->
@@ -140,18 +127,10 @@ class CommandRunner(private val a: MainActivity) {
         "gallery.delete_last" -> lastPhoto()?.let { uri ->
             Reply("Confirm on your phone.", after = { a.requestDelete(listOf(uri)) { a.toast("Deleted.") } })
         } ?: Reply("No photos yet.")
-        "import.start" -> {
-            val imp = a.importer
-            when {
-                imp.running -> Reply("An import is already running.", after = { a.show(MainActivity.TAB_IMPORT) })
-                !imp.driveAvailable() -> Reply("Pick the glasses' drive on the Import tab first.", after = { a.show(MainActivity.TAB_IMPORT) })
-                else -> Reply("Importing.", after = { a.show(MainActivity.TAB_IMPORT); imp.start { a.refresh() } })
-            }
-        }
 
         // ---- assistant ----
-        // 4.2: "Detailed descriptions" swaps in the layout-and-hazards description (FEATURE-RESEARCH #23).
-        "ai.look" -> photoQuestion("Looking.", if (prefs.detailedDescriptions) FeatureWire.detailed(prefs.replyLanguage) else AiWire.photoPreset(0, prefs.replyLanguage))
+        // 4.3.0: "what am I looking at" answers the cut seeing tools too (find, label, money, colour, people ahead).
+        "ai.look" -> photoQuestion("Looking.", AiWire.photoPreset(0, prefs.replyLanguage))
         "ai.read_text" -> photoQuestion("Reading.", AiWire.photoPreset(3, prefs.replyLanguage))
         // 4.0: a photo and the person's own question about it ("is this mushroom safe to eat").
         FnCalls.ASK_VIEW -> m.slots["question"]?.let { photoQuestion("Looking.", it) } ?: Reply("What would you like to know about it?")
@@ -160,34 +139,14 @@ class CommandRunner(private val a: MainActivity) {
             val lang = m.slots["lang"] ?: prefs.replyLanguage
             photoQuestion("Translating.", "Read all the text in this photo and translate it into $lang. Answer in $lang.")
         }
-        "suprevolt.scan" -> when {
-            !prefs.srReady -> Reply("Server not set up.", after = { a.showSupRevolt() })
-            SupRevolt.get(prefs).busy -> Reply("A scan is already running.")
-            else -> Reply("Scanning.", after = {
-                a.whenConnected("scan") {
-                    SupRevolt.get(prefs).scanNewGlassesPhoto(a) { job, err ->
-                        assistant.say(job?.takeIf { it.done }?.let { SupRevoltWire.spoken(it) } ?: err ?: "The scan didn't finish.")
-                    }
-                }
-            })
-        }
         "ai.repeat" -> assistant.lastAiLine()?.let { Reply(it) } ?: Reply("Nothing to repeat yet.")
         "ai.clear" -> { assistant.clearChat(); Reply("Cleared.") }
 
         // ---- translation ----
         "tr.start" -> Reply("Go ahead, I'm listening in ${prefs.translateFrom}.", after = {
-            a.openAssistant(AssistantScreen.SECTION_TRANSLATE)
+            a.show(Route.ASSISTANT)
             main.post { if (assistant.phase == Assistant.Phase.IDLE) assistant.translate() }
         })
-        // 3.6: Conversation translate keeps listening and logs every phrase until "stop".
-        "tr.conversation" -> if (assistant.convoOn) Reply("Already translating the conversation.", after = { a.showConversation() })
-            else Reply(
-                (if (prefs.convoTwoWay) "Translating both ways, ${prefs.translateFrom} and ${prefs.translateTo}." else "Translating ${if (prefs.convoAutoDetect) "any language" else prefs.translateFrom} into ${prefs.translateTo}.") +
-                    " Say stop to end.",
-                after = { a.showConversation(); main.post { a.withMic { assistant.startConversation() } } },
-            )
-        "tr.conversation_stop" -> if (!assistant.convoOn) Reply("Conversation translate isn't running.")
-            else { assistant.stopConversation(); Reply("Stopped translating. The log is saved.") }
         "tr.set_pair" -> {
             m.slots["from"]?.let { prefs.translateFrom = it }
             m.slots["to"]?.let { prefs.translateTo = it }
@@ -214,10 +173,10 @@ class CommandRunner(private val a: MainActivity) {
         }
 
         // ---- phone ----
-        "util.time" -> Reply("It's ${android.text.format.DateFormat.getTimeFormat(a).format(Date())}.")
+        "util.time" -> Reply("It's ${android.text.format.DateFormat.getTimeFormat(a.context).format(Date())}.")
         "util.date" -> Reply("Today is ${SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(Date())}.")
         "util.phone_battery" -> {
-            val bm = a.getSystemService(BatteryManager::class.java)
+            val bm = a.context.getSystemService(BatteryManager::class.java)
             val level = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
             val charging = bm?.isCharging == true
             val phone = if (level in 0..100) "phone at $level percent" + (if (charging) ", charging" else "") else null
@@ -232,21 +191,14 @@ class CommandRunner(private val a: MainActivity) {
         "util.timer" -> setTimer((n(m, "dur") ?: 60).coerceIn(1, 24 * 3600))
         "util.alarm" -> setAlarm(n(m, "h") ?: 7, n(m, "m") ?: 0, m.slots["ampm"] == "1")
         // 4.0: only the phone's torch, kept on until turned off; never the glasses' camera.
-        "util.torch" -> Reply(TorchController.get(a).set(m.slots["onoff"]))
+        "util.torch" -> off(Experiment.FLASHLIGHT) ?: Reply(TorchController.get(a.context).set(m.slots["onoff"]))
         "util.volume" -> volume(m.slots["dir"] == "up")
 
         // ---- navigation ----
         "nav.tab" -> {
-            val (tab, name) = when (m.slots["tab"]) {
-                "IMPORT" -> MainActivity.TAB_IMPORT to "Import"
-                "GALLERY" -> MainActivity.TAB_GALLERY to "Gallery"
-                "GLASSES" -> MainActivity.TAB_GLASSES to "Glasses"
-                "ASSISTANT" -> MainActivity.TAB_ASSISTANT to "Assistant"
-                else -> MainActivity.TAB_SETTINGS to "Settings"
-            }
-            Reply("$name.", after = { a.show(tab) })
+            val r = Route.byName(m.slots["tab"]) ?: Route.SETTINGS
+            Reply("${r.label}.", after = { a.show(r) })
         }
-        "nav.diagnostics" -> Reply("Diagnostics.", after = { a.showDiagnostics() })
 
         // ---- settings ----
         "set.speak_answers" -> {
@@ -274,39 +226,11 @@ class CommandRunner(private val a: MainActivity) {
             Reply(if (v == 0) "Self-timer off." else "Self-timer $v seconds.")
         }
 
-        // ---- accessibility ----
-        "acc.text_size" -> {
-            val sizes = Prefs.TEXT_SCALES
-            val i = sizes.indexOf(prefs.textScale).coerceAtLeast(0)
-            val j = when (m.slots["dir"]) { "up" -> i + 1; "down" -> i - 1; else -> sizes.indexOf(1f) }
-            when {
-                j >= sizes.size -> Reply("That's the largest size.")
-                j < 0 -> Reply("That's the smallest size.")
-                else -> {
-                    prefs.textScale = sizes[j]
-                    Reply("Text ${when { j > i -> "larger"; j < i -> "smaller"; else -> "normal" }}.", after = { a.recreate() })
-                }
-            }
-        }
-        "acc.high_contrast" -> {
-            val on = when (m.slots["onoff"]) { "true" -> true; "false" -> false; else -> !prefs.highContrast }
-            prefs.highContrast = on
-            Reply("High contrast ${if (on) "on" else "off"}.", after = { a.recreate() })
-        }
+        // ---- where am I ----
         "acc.where_am_i" -> {
-            val where = when (a.currentScreen) {
-                MainActivity.TAB_IMPORT -> "Import tab"
-                MainActivity.TAB_GALLERY -> "Gallery tab"
-                MainActivity.TAB_GLASSES -> "Glasses tab"
-                MainActivity.TAB_ASSISTANT -> "Assistant tab"
-                MainActivity.TAB_SETTINGS -> "Settings tab"
-                MainActivity.SCREEN_DIAGNOSTICS -> "Diagnostics"
-                MainActivity.SCREEN_LIVE -> "Live view"
-                else -> "About"
-            }
-            val screen = "$where. Glasses ${if (connected()) "connected" else "not connected"}."
-            // 4.2: with location allowed, "where am I" also says the street (FEATURE-RESEARCH #21).
-            if (PhonePlace.allowed(a)) Reply(null, after = { a.features.whereAmI(screen) }) else Reply(screen)
+            val screen = "${a.route.label}. Glasses ${if (connected()) "connected" else "not connected"}."
+            // 4.2: with Parking and where am I on and location allowed, "where am I" also says the street.
+            if (prefs.experiment(Experiment.PLACES) && PhonePlace.allowed(a.context)) Reply(null, after = { a.features.whereAmI(screen) }) else Reply(screen)
         }
 
         // ---- help ----
@@ -348,15 +272,6 @@ class CommandRunner(private val a: MainActivity) {
 
     private fun batteryText() = "Glasses at ${glasses.battery} percent" + if (glasses.charging == true) ", charging." else "."
 
-    private fun countsText(): String {
-        val p = glasses.photoCount
-        val v = glasses.videoCount
-        val r = glasses.audioCount
-        if (p == null && v == null && r == null) return "The glasses didn't say what's on them."
-        fun part(n: Int?, one: String, many: String) = "${n ?: 0} ${if (n == 1) one else many}"
-        return "${part(p, "photo", "photos")}, ${part(v, "video", "videos")} and ${part(r, "recording", "recordings")} on the glasses."
-    }
-
     private fun spokenDuration(totalSec: Long): String {
         val h = totalSec / 3600
         val m = (totalSec % 3600) / 60
@@ -380,7 +295,7 @@ class CommandRunner(private val a: MainActivity) {
             putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, 1)
         }
         return runCatching {
-            a.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { c ->
+            a.context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { c ->
                 if (c.moveToFirst()) ContentUris.withAppendedId(collection, c.getLong(0)) else null
             }
         }.getOrNull()
@@ -391,7 +306,7 @@ class CommandRunner(private val a: MainActivity) {
             putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns.RELATIVE_PATH} = ?")
             putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf("$dir/${prefs.albumName}/"))
         }
-        a.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { it.count } ?: 0
+        a.context.contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), args, null)?.use { it.count } ?: 0
     }.getOrDefault(0)
 
     private fun galleryCount(): String {
@@ -406,7 +321,7 @@ class CommandRunner(private val a: MainActivity) {
             .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             .putExtra(AlarmClock.EXTRA_MESSAGE, "P3 Companion")
         return try {
-            a.startActivity(i)
+            a.launch(i)
             Reply("Timer set for ${spokenDuration(secs.toLong())}.")
         } catch (e: ActivityNotFoundException) {
             Reply("No clock app can take timers.")
@@ -418,7 +333,7 @@ class CommandRunner(private val a: MainActivity) {
     private fun setAlarm(hourIn: Int, minute: Int, saidAmPm: Boolean): Reply {
         var hour = hourIn
         // No am or pm with a 12-hour clock: the next time it comes round.
-        if (!saidAmPm && !android.text.format.DateFormat.is24HourFormat(a) && hour in 1..12) {
+        if (!saidAmPm && !android.text.format.DateFormat.is24HourFormat(a.context) && hour in 1..12) {
             val now = Calendar.getInstance()
             val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
             val am = (hour % 12) * 60 + minute
@@ -430,9 +345,9 @@ class CommandRunner(private val a: MainActivity) {
             .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             .putExtra(AlarmClock.EXTRA_MESSAGE, "P3 Companion")
         val cal = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, hour); set(Calendar.MINUTE, minute) }
-        val spoken = android.text.format.DateFormat.getTimeFormat(a).format(cal.time)
+        val spoken = android.text.format.DateFormat.getTimeFormat(a.context).format(cal.time)
         return try {
-            a.startActivity(i)
+            a.launch(i)
             Reply("Alarm set for $spoken.")
         } catch (e: ActivityNotFoundException) {
             Reply("No clock app can take alarms.")
@@ -442,7 +357,7 @@ class CommandRunner(private val a: MainActivity) {
     }
 
     private fun volume(up: Boolean): Reply {
-        val am = a.getSystemService(AudioManager::class.java) ?: return Reply(null)
+        val am = a.context.getSystemService(AudioManager::class.java) ?: return Reply(null)
         val stream = if (prefs.speakThrough == Prefs.SpeakThrough.CALL && assistant.route.active) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
         repeat(2) { runCatching { am.adjustStreamVolume(stream, if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, 0) } }
         return Reply(if (up) "Louder." else "Quieter.")
