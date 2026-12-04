@@ -128,7 +128,9 @@ class GlassesScreen(private val a: MainActivity) : Screen {
             if (connected) add(BarAction(R.drawable.ic_refresh, "Refresh battery") { g.refresh(); a.toast("Refreshing…") })
             add(BarAction(R.drawable.ic_settings, "Settings") { a.show(MainActivity.TAB_SETTINGS) })
         }
-        return ui.screen("Glasses", col, actions = actions)
+        // 5.0.0: in the Compose app this screen is Setup, opened from Home or Settings, with a back arrow.
+        return if (a.currentScreen == MainActivity.SCREEN_SETUP) ui.screen("Set up your glasses", col, back = { a.goBack() }, actions = actions)
+        else ui.screen("Glasses", col, actions = actions)
     }
 
     // ---------------- hero ----------------
