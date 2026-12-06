@@ -1,5 +1,84 @@
 # Changelog
 
+## 4.4.0 (versionCode 25)
+
+Rick's order: "the voice chat and the voice assistant [with] the two keys that I put in their API keys for Gemini and
+for Claude are not working correctly at all fix or trash". Evidence: his 4.3.0 glasses log (Dec 6, 03:25-03:38).
+
+**Found (from the log and the code)**
+- The 15 s stall: `408` was the app's own time limit (`GeminiStt.TIMEOUT_CODE`, `AiClient.tooSlow`), not an HTTP status
+  from Google. A 1.3 s (42 KB) and a 2.0 s (64 KB) WAV both sat the full 15 s, far too long for Gemini to be the cause.
+  Suspected (now logged per request): 4.3.0's keep-alive reused a pooled connection the mobile network had dropped
+  while idle; a POST written into it never gets an answer. Also confirmed in the request: no answer cap and
+  temperature 0 sent to a Gemini 3 model (which can loop below its default temperature), on the full Flash model.
+- The Claude key was never called: one hidden "AI provider" (default Gemini) decided everything; Claude also had no
+  app functions (`tools = … provider == GEMINI`).
+- The glasses' mic over call audio (SCO) was silent on every try (RMS -120/-94 dBFS) although SCO connected in
+  81-851 ms; voice chat had its own mic order that put call audio first and sent WAV.
+- The glasses' data-link mic worked (212 packets, 4.1 s, peak -25 dBFS): 5750 accepted at once, first Opus packets
+  3.5-4.5 s later.
+- `MicPick` mapped Settings › Microphone › Glasses to call audio. A tap with live view open closed live view
+  ("Closing live view: the mic is starting").
+- Gemini's voice: previews played in 0.7-0.9 s; one 429 was read as billing (the app's own 429 wording contains
+  "quota") and locked Gemini's voice for 12 h.
+
+**Answers use both keys** (`AiRoute`, `Prefs.aiProvider` now derived)
+- Automatic: Claude answers when its key is saved (text, photos and the 12 app functions), else Gemini; Gemini writes
+  down the glasses' mic. One key does everything it can. Settings › Advanced › AI › "Answers from: Automatic / Claude /
+  Gemini" replaces "AI provider". Questions about today go to Gemini with Google Search when its key is saved.
+- Claude tool use: the same 12 (plus opt-in) declarations as Messages API `tools` (`AiWire.claudeTools`), streamed;
+  `ClaudeStream` assembles `tool_use` blocks from `input_json_delta` and they run through the existing `FnCalls.plan`
+  and command runner (an input that doesn't parse is asked back). `output_config.effort: low` for voice turns on models
+  that take it (`ClaudeEffort`), retried without it if refused. Default Claude model `claude-haiku-5-5`; a saved model
+  wins. One log line per answer: "AI: Anthropic Claude (model) answered|chose …|failed … in N ms".
+
+**Mic** (`VoicePlan.micOrder`): the glasses' data-link mic (head `0x1F`), then the phone's recognizer, for single
+questions and voice chat alike. Call audio is never used. The stream starts at the tap; the screen says "Starting the
+glasses' mic…" until sound arrives (`Assistant.micStarting`, up to 6 s, `VoicePlan.FIRST_SOUND_MS`), then "Listening".
+Live view open: the phone's mic, and live view stays open (mic and video together on the E13C-5 is unproven, T6).
+Voice chat on the phone listens with its recognizer turn after turn; three misses in a row end it.
+
+**Transcription** (`SttPlan`): the glasses' own Opus packets as Ogg Opus (no WAV re-encode), to the newest Flash-Lite
+from discovery (`GeminiVoice.pickLite`, `Prefs.geminiSttAuto`; built-in `gemini-2.5-flash-lite`), thinking off, an
+answer cap (`maxOutputTokens` 64-400 by length), no temperature 0 on Gemini 3, on its own executor, within 6 s (a busy
+answer asked once more inside it). No words in time, or none: the phone's recognizer listens on the phone's mic for
+that turn, with the reason in the log ("the app's own time limit, not an error from Google", "HTTP 503 from Google…").
+Each request logs its stages: upload done, headers, body, the app's time limit if it fired, HTTP status, finish reason
+and token counts.
+
+**Connections** (`AiClient.Pool`, `KeepAlive.stale`/`headerGuardMs`): a pooled connection idle over 10 s is never
+reused (a new socket factory, so a fresh connection); the warm-up when the mic opens (Gemini, and Anthropic when Claude
+answers) runs on its own threads (4.3.0 ran it on the watchdog thread) and its connection is the one reused; a
+transcription with no response headers after 3.5 s is closed and sent once more on a fresh connection.
+`setFixedLengthStreamingMode` sets Content-Length and the body stream is closed before reading.
+
+**Speech out**: phone TTS by default (unchanged). Gemini's voice: a 429 is "busy" (phone voice for that answer, no
+lock) unless Google's own message says billing or a quota of 0; the log shows the HTTP status and Google's reason.
+
+**Key check**: AI setup shows both keys and models, "Answers from" and "Test both keys" (`KeyTestRun`): Claude text,
+Claude app functions ("Open the gallery" must come back as `open_screen(name=gallery)`), Gemini text, and a 2 s tone
+clip on the transcription path, each PASS/FAIL with ms and the exact error. Settings: a "Claude key" row (28 rows) and
+Advanced › AI › "Test both keys". Device check: new first steps K1 Test both keys, V1 Voice chat, V2 Voice assistant
+(the words skip the offline commands so the AI's function is tested), V3 Claude link (both Claude checks, and no voice
+turn of the pass answered by Gemini except web answers), each its own line with the reason; P2 no longer tries call
+audio; P17 is Gemini's voice only.
+
+**Cut** (code, settings rows, strings and tests)
+- Call audio in the voice path: the SCO branches of single questions and voice chat, `NoKey.offlineRoutes` (call audio
+  first without a key), `MicPick`, the SCO try in Test voice and the Device check, `Prefs.SpeakThrough` and the
+  "Speak through" row, the call-volume sync in voice chat.
+- The app's own WAV recording for Gemini (`VoiceClipRecorder`, `listenGeminiMic`, `PhoneFirst.useRecognizer` and
+  `fallBackToGemini`): the phone's mic is the recognizer's only; this was the path that stalled 15 s.
+- Audio inside the chat request (`AudioInChat`, `askWithAudio`, `Prefs.audioInRequest`) and its parallel transcript.
+- "Gemini writes down what you say" (automatic with a Gemini key), "Pause live view to listen", the "AI provider" row.
+- Tests removed with them: `AudioInChat`, `MicPick`, `useRecognizer`/`fallBackToGemini`, `offlineRoutes`, speak-through.
+
+**Tests**: 460 JVM tests (new `Voice440Test`, 19: provider routing with both keys, one key and the override; voice
+chat, voice assistant and Claude link routing each with its Device check line; Claude tool-use request and streamed and
+whole responses; effort; Ogg passthrough framing and request; transcription request shape and model pick; the 6 s
+fallback; no call audio in any route; stale connections; Test both keys; 429 is not billing; Settings). Server tests
+unchanged (65).
+
 ## 4.3.0 (versionCode 24)
 
 Follows `docs/NEXT-ITERATION-PLAN.md`: fix what doesn't work first, cut what can't work on the E13C-5, take the

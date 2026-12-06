@@ -57,15 +57,6 @@ object NoKey {
         else "That's not a command I know$on. Try: take a picture."
     }
 
-    /**
-     * 4.2.4: without a key, the glasses' call-audio mic is tried for an offline command when the glasses are the phone's
-     * headset and Test voice never tried it ([scoScore] 0), before the phone's mic; the probe for sound and the usual
-     * scoring then decide (two misses and it's left out, as after Test voice). With a key, or once scored, [routes] stays.
-     */
-    fun offlineRoutes(routes: List<MicRoute>, hasKey: Boolean, useGlasses: Boolean, headset: Boolean, scoScore: Int): List<MicRoute> =
-        if (hasKey || !useGlasses || !headset || scoScore != 0 || MicRoute.GLASSES_SCO in routes) routes
-        else listOf(MicRoute.GLASSES_SCO) + routes
-
     /** 4.2.4: the line shown when a tap starts an offline listen: which mic listens for the command. */
     fun listeningLine(mic: String): String = "Listening for a voice command on the $mic"
 

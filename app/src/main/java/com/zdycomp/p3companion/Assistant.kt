@@ -48,11 +48,12 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     var partial: String? = null; private set
     /** Whether the current turn's mic is the glasses'. */
     var throughGlasses = false; private set
+    /** 4.4.0: the glasses' data-link mic was asked to start and hasn't sent sound yet (the screen says "starting", not "listening"). */
+    var micStarting = false; private set
     val chat = mutableListOf<Line>()
     val translations = mutableListOf<Line>()
     private val history = mutableListOf<AiTurn>()
     private var turn = 0
-    private var holdingRoute = false
 
     /** The last listening problem in full (service and error code), for the screen. */
     var lastVoiceError: String? = null; private set
@@ -70,8 +71,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     var photoAnswer: String? = null; private set
     var photoError: String? = null; private set
     private var photoTurn = 0
-
-    private val lingerRelease = Runnable { if (phase == Phase.IDLE) releaseRouteNow() }
 
     init {
         // 3.5: every change of the glasses' call audio goes to the connection log.
@@ -125,11 +124,17 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     private var sttBackoffUntil = 0L
 
     /** 4.0: Gemini writes down what's said: a Gemini key, the setting on, online, and no recent network failure. */
-    fun geminiSttWanted(): Boolean = prefs.geminiStt && prefs.aiKey(AiProvider.GEMINI) != null &&
+    fun geminiSttWanted(): Boolean = prefs.aiKey(AiProvider.GEMINI) != null &&
         SystemClock.elapsedRealtime() >= sttBackoffUntil && Net.online(app)
 
-    /** 4.0: the model that writes down speech: the newest Flash model found, else the built-in one. */
-    private fun sttModel(): String = prefs.geminiTextAuto ?: AiWire.TRANSCRIBE_MODEL
+    /** 4.4.0: the model that writes down speech: the newest Flash-Lite found, else the chat Flash, else the built-in one. */
+    private fun sttModel(): String = SttPlan.model(prefs.geminiSttAuto, prefs.geminiTextAuto)
+
+    /** 4.4.0: who answers this turn ([AiRoute]): Claude when its key is saved, else Gemini (Settings › Advanced › Answers from). */
+    fun answerProvider(): AiProvider = prefs.aiProvider
+
+    /** 4.4.0: the Device check's assistant step: the next turn's words skip the offline commands and go to the AI. */
+    @Volatile var skipOfflineOnce = false
 
     /** One spoken sentence, translated and spoken in the other language. */
     fun translate(hold: Boolean = false) = startTurn(Mode.TRANSLATE, hold)
@@ -158,13 +163,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     /** The assistant's last answer, for "say that again". */
     fun lastAiLine(): String? = chat.lastOrNull { it.who == Who.AI }?.text
 
-    private fun callAudio() = prefs.speakThrough == Prefs.SpeakThrough.CALL
-
-    /**
-     * 3.3: while this voice session's call link (SCO) is up, the answer is spoken on it right away: no
-     * switch to media audio (that switch cost about 1.5 s). Media audio only when the link isn't up.
-     */
-    private fun throughCallNow() = holdingRoute && route.active
+    /** 4.4.0: call audio (SCO) is out of the voice path (silent on every try in the 4.3.0 log): answers play on media audio. */
+    private fun throughCallNow() = false
 
     /** Which mic the current turn listens with, for the log and the timing line. */
     private var micNote: String? = null
@@ -206,33 +206,32 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         micNote = null
         throughGlasses = false
         startStamps()
-        // 4.3.0: a pooled connection to Gemini opens while the person talks.
-        if (prefs.aiKey(AiProvider.GEMINI) != null) AiClient.warmUp()
-        // 3.5: the mic Test voice (or the last questions) found working first, then the others.
-        routes = VoiceChoice.routeOrder(
-            prefs.micRouteScores, route.headsetConnected(),
-            linked = sppLinked(), useGlasses = prefs.useGlassesAudio,
-        )
-        // 4.2.4: without a key, an offline command tries the glasses' call audio first even before Test voice proved it.
-        if (m == Mode.CHAT) routes = NoKey.offlineRoutes(routes, hasKey(), prefs.useGlassesAudio, route.headsetConnected(),
-            prefs.micRouteScores[MicRoute.GLASSES_SCO] ?: 0)
-        // 3.7: the data-link mic proven by Test voice but nothing here can turn its audio into words.
-        if (prefs.useGlassesAudio && glasses.state == XkGlasses.State.READY && (prefs.micRouteScores[MicRoute.GLASSES_SPP] ?: 0) > 0 &&
-            sppMode() == VoiceChoice.SppMode.NONE) glasses.addLog("Voice mic: ${SPP_NEEDS_GEMINI}; using another mic")
-        // 4.1: the dynamic policy: live view, a photo coming over, a fresh link or a low battery keep the glasses' mics free.
-        run {
-            val d = routeDecision(session = false)
-            if (d.order == listOf(MicRoute.PHONE) && routes.firstOrNull() != MicRoute.PHONE && glasses.state == XkGlasses.State.READY) {
-                glasses.addLog("Voice mic: the phone's mic this time (${d.why})")
-                routes = listOf(MicRoute.PHONE)
-            }
-        }
-        // 4.3.0: Settings › Microphone (Automatic, Phone, Glasses) and the Device check's forced route.
-        routes = MicPick.apply(routes, forcedRoute ?: MicPick.forChoice(prefs.micChoice))
+        // 4.4.0: pooled connections open while the person talks: Gemini (it writes down the glasses' mic) and, when Claude
+        // answers, Anthropic too. Connections idle over 10 s are never reused (a dropped one never answered in 4.3.0).
+        val gem = prefs.aiKey(AiProvider.GEMINI) != null
+        if (gem || answerProvider() == AiProvider.CLAUDE) AiClient.warmUp(gemini = gem, claude = hasKey() && answerProvider() == AiProvider.CLAUDE)
+        routes = micPlan(session = false, forced = forcedRoute)
         forcedRoute = null
-        if (routes.size > 1) glasses.addLog("Voice: mics to try: " + routes.joinToString(" → ") { it.label })
+        glasses.addLog("Voice: mics to try: " + routes.joinToString(" → ") { it.label } + "; " +
+            AiRoute.line(prefs.answersFrom, gem, prefs.aiKey(AiProvider.CLAUDE) != null))
         changed()
         tryRoute(my, m, 0, null)
+    }
+
+    /**
+     * 4.4.0: the mics for a question or voice chat ([VoicePlan.micOrder]): the glasses' data-link mic, then the phone.
+     * Call audio is never used; live view stays open (the phone's mic listens then).
+     */
+    private fun micPlan(session: Boolean, forced: MicRoute? = null): List<MicRoute> {
+        val ready = glasses.state == XkGlasses.State.READY
+        val live = glasses.preview != XkGlasses.Preview.OFF
+        val gem = prefs.aiKey(AiProvider.GEMINI) != null
+        val d = if (ready) routeDecision(session) else null
+        val policyPhone = d?.order == listOf(MicRoute.PHONE) && !live
+        val order = VoicePlan.micOrder(ready, prefs.useGlassesAudio, gem, prefs.micChoice, policyPhone, forced, live)
+        if (order.first() == MicRoute.PHONE && ready) glasses.addLog("Voice mic: the phone's mic (" +
+            VoicePlan.phoneWhy(ready, prefs.useGlassesAudio, gem, prefs.micChoice, live, d?.why) + ")")
+        return order
     }
 
     // ---------------- 4.3.0: stage stamps, the Device check's route, a quiet cancel ----------------
@@ -273,7 +272,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         speech.cancelListening()
         phase = Phase.IDLE
         partial = null
-        releaseRouteNow()
         level(-120.0)
         glasses.addLog("Voice: the tap was the rear button's; the turn it started was dropped")
         changed()
@@ -364,8 +362,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
     private fun stopSpp() {
         clipEnd = null
-        stopRecorder?.invoke()
-        stopRecorder = null
+        micStarting = false
         spp?.stop()
         spp = null
     }
@@ -383,7 +380,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val r = routes.getOrNull(i)
         if (r == null) {
             stopSpp()
-            releaseRouteNow()
             add(log(m), Who.ERROR, "No mic worked" + (lastWhy?.let { ": $it" } ?: ".") + " Run Test voice in Settings › Advanced to see which one does.")
             lastVoiceError = "no mic worked" + (lastWhy?.let { ": $it" } ?: "")
             // 4.2.4: without a key (offline commands) this is spoken too.
@@ -393,63 +389,30 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         routeNow = r
         routeIndex = i
         when (r) {
-            MicRoute.PHONE -> {
+            // 4.4.0: call audio (SCO) was silent on every try (RMS -120/-94 dBFS): never used; the phone listens instead.
+            MicRoute.PHONE, MicRoute.GLASSES_SCO -> {
                 stopSpp()
-                releaseRouteNow()
                 throughGlasses = false
-                // 4.3.0: the phone's recognizer first (with partials; it worked on the owner's phone), Gemini only when
-                // it hears nothing or isn't there. Saves 1-3.5 s a turn against recording and transcribing.
-                if (PhoneFirst.useRecognizer(speech.recognitionAvailable(), holding)) {
-                    useMic(r, "phone (the speech service records it, partial results on)")
-                    listenNow(my, m, null, geminiAfter = geminiSttWanted())
-                } else if (geminiSttWanted()) {
-                    useMic(r, "phone (recorded by the app, written down by Gemini)")
-                    listenGeminiMic(my, m, r, callAudio = false, device = null)
-                } else {
-                    useMic(r, "phone (the speech service records it)")
-                    listenNow(my, m, null)
-                }
-            }
-            MicRoute.GLASSES_SCO -> {
-                stopSpp()
-                holdRoute { up ->
-                    if (my != turn) return@holdRoute
-                    if (!up) { releaseRouteNow(); routeFailed(my, m, i, r, route.lastReport ?: "the call audio didn't open"); return@holdRoute }
-                    // 3.5: a link that came up must also carry sound (3.4 recorded -83 dBFS digital silence).
-                    MicCapture.record(app, route.glassesInput(), MicCapture.PROBE_MS, callAudio = true) { take ->
-                        if (my != turn) return@record
-                        if (take.db < Level.SILENT_DB) {
-                            releaseRouteNow()
-                            routeFailed(my, m, i, r, "silent, RMS %.0f dBFS".format(Locale.US, take.db))
-                            return@record
-                        }
-                        route.rememberWorking()
-                        throughGlasses = true
-                        if (PhoneFirst.useRecognizer(speech.recognitionAvailable(), holding)) {
-                            useMic(r, "glasses through call audio, RMS %.0f dBFS (the phone's speech service records it, partial results on)".format(Locale.US, take.db))
-                            listenNow(my, m, null, geminiAfter = geminiSttWanted())
-                        } else if (geminiSttWanted()) {
-                            useMic(r, "glasses through call audio, RMS %.0f dBFS (recorded by the app, written down by Gemini)".format(Locale.US, take.db))
-                            listenGeminiMic(my, m, r, callAudio = true, device = route.glassesInput())
-                        } else {
-                            useMic(r, "glasses through call audio, RMS %.0f dBFS (the speech service records it)".format(Locale.US, take.db))
-                            listenNow(my, m, null)
-                        }
-                    }
-                }
+                // The phone's recognizer (partials on): it worked in every log.
+                useMic(MicRoute.PHONE, "phone (the phone's speech recognizer, partial results on)")
+                listenNow(my, m, null)
             }
             MicRoute.GLASSES_SPP -> {
-                releaseRouteNow()
                 stopSpp()
-                val mode = sppMode()
-                if (mode == VoiceChoice.SppMode.NONE) { routeFailed(my, m, i, r, SPP_NEEDS_GEMINI); return }
-                val s = GlassesMicStream(glasses)
+                if (sppMode() == VoiceChoice.SppMode.NONE) { routeFailed(my, m, i, r, SPP_NEEDS_GEMINI); return }
+                // 4.4.0: the stream starts at the tap; the glasses send their first sound 3.5-4.5 s later (4.3.0 log), so
+                // the screen says "starting" until it arrives and only then "listening".
+                partial = "(starting the glasses' mic…)"
+                micStarting = true
+                changed()
+                val s = GlassesMicStream(glasses, VoicePlan.FIRST_SOUND_MS)
                 spp = s
                 s.start { err ->
+                    micStarting = false
                     if (my != turn || spp !== s) { s.stop(); return@start }
                     if (err != null) { stopSpp(); routeFailed(my, m, i, r, err); return@start }
                     throughGlasses = true
-                    useMic(r, "glasses over the data link (Opus, decoded; Gemini hears it)")
+                    useMic(r, "glasses over the data link (Opus; Gemini writes it down)")
                     listenGemini(my, m, s)
                 }
             }
@@ -497,163 +460,89 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         }
     }
 
-    /**
-     * 4.0: the phone's mic or the glasses' call audio recorded by the app ([VoiceClipRecorder]: noise
-     * suppression, auto gain and echo cancelling where the phone has them, our own 900 ms end of speech,
-     * at most 20 s), written down by Gemini. If the mic won't open, the phone's speech recognizer listens.
-     */
-    private fun listenGeminiMic(my: Int, m: Mode, r: MicRoute, callAudio: Boolean, device: android.media.AudioDeviceInfo?) {
-        val langName = when (m) {
-            Mode.CHAT -> prefs.replyLanguage
-            else -> prefs.translateFrom
-        }
-        partial = if (holding) "(recording while you hold; Gemini writes it down when you let go)" else "(listening; Gemini writes it down when you stop)"
-        changed()
-        // 4.1: the voice chain on this route too; the phone already suppresses noise here, so only high-pass, AGC, limiter and detector.
-        val dsp = if (prefs.voiceChain) MicDsp(VoiceChain.Params.platformCleaned(), if (holding) VadPlus.hold() else VadPlus.gemini()) else null
-        val rec = VoiceClipRecorder(app, callAudio, device, if (holding) Vad.hold() else Vad.gemini(), onLevel = { db -> if (my == turn) level(db) }, dsp = dsp) { res ->
-            clipEnd = null
-            if (my != turn) return@VoiceClipRecorder
-            level(-120.0)
-            glasses.addLog("Voice mic: ${res.report}")
-            if (callAudio) VoiceClips.save(app, VoiceClips.SCO, res.samples)
-            if (res.state == Vad.State.ENDED_NO_SPEECH) { geminiHeard(my, m, r, null, null); return@VoiceClipRecorder }
-            transcribeClip(my, m, r, Vad.trim(res.samples, MicCapture.RATE, res.speechStartMs, res.speechEndMs), langName)
-        }
-        val err = rec.start()
-        if (err != null) {
-            glasses.addLog("Voice mic: our own recording didn't start ($err); the phone's speech recognizer listens instead")
-            listenNow(my, m, null)
-            return
-        }
-        clipEnd = { rec.finish() }
-        stopRecorder = { rec.cancel() }
-    }
-
-    /** 4.0: cancels our own recording when the turn is stopped. */
-    private var stopRecorder: (() -> Unit)? = null
 
     /**
-     * 4.0: sends a recorded clip to Gemini to be written down (16 kHz mono WAV), and logs how long it took.
-     * 4.1: with the glasses' own Opus [packets], as Ogg Opus first (about 15× smaller, the exact bits the
-     * glasses' mic made); refused (or heard as nothing), the WAV goes at once and the answer is remembered.
+     * 4.4.0: the glasses' own Opus packets go to Gemini as Ogg Opus, as they are (no WAV re-encode), to the fastest
+     * transcription model ([SttPlan.model]) with thinking off and the answer capped, within [SttPlan.BUDGET_MS] (a busy
+     * answer is asked once more inside it). No words in time: the phone's recognizer listens on the phone's mic for this
+     * turn ([phoneFallback]), said in the log with the reason. Every request logs its stages (upload, headers, body).
      */
-    private fun transcribeClip(my: Int, m: Mode, r: MicRoute, clip: ShortArray, langName: String, packets: List<ByteArray>? = null,
-                               allowAudio: Boolean = true) {
+    private fun transcribeClip(my: Int, m: Mode, r: MicRoute, clip: ShortArray, langName: String, packets: List<ByteArray>?) {
         stamp(VoiceStamps.Stage.END)
-        val key = prefs.aiKey(AiProvider.GEMINI) ?: run { geminiHeard(my, m, r, null, SPP_NEEDS_GEMINI); return }
-        // 4.3.0: one request instead of two: the clip rides inside the chat request (with the tools) and the transcript
-        // is asked for in parallel, only for the screen and the history.
-        if (allowAudio && AudioInChat.allowed(m == Mode.CHAT, prefs.aiProvider == AiProvider.GEMINI, prefs.audioInRequest, commands != null,
-                probe != null, pendingConfirm != null, frameSource != null)) {
-            askWithAudio(my, r, clip, packets, langName, key) {
-                // Refused with the audio inside (nothing answered yet): the two-step way for this turn.
-                glasses.addLog("Voice: the chat request with audio inside didn't work; transcribing first this time")
-                if (my == turn) { phase = Phase.THINKING; transcribeClip(my, m, r, clip, langName, packets, allowAudio = false) }
-            }
-            return
-        }
+        val key = prefs.aiKey(AiProvider.GEMINI) ?: run { phoneFallback(my, m, "no Gemini key to write down the glasses' audio"); return }
+        if (packets.isNullOrEmpty()) { phoneFallback(my, m, "no Opus packets from the glasses to send"); return }
         partial = "(Gemini is writing down what you said…)"
         changed()
         val lang = Languages.byName(langName).name
+        val audio = OggOpus.build(packets)
+        val audioMs = packets.size * 20L
         val t0 = SystemClock.elapsedRealtime()
-        val state = prefs.geminiOggState
-        val ogg = AudioUpload.useOgg(state, !packets.isNullOrEmpty())
-        io.execute {
+        sttIo.execute {
             var model = sttModel()
-            var bytes = 0
-            // 4.2.5: a busy answer (503, 429) is tried again once after 1 s, then as WAV once; all within 15 s ([GeminiStt]).
+            val stages = java.util.Collections.synchronizedList(ArrayList<String>())
             fun send(f: GeminiStt.Format, timeoutMs: Long): Result<String?> {
-                val audio = if (f == GeminiStt.Format.OGG) OggOpus.build(packets!!) else Wav.pcm16(clip, MicCapture.RATE)
-                val mime = if (f == GeminiStt.Format.OGG) OggOpus.MIME else "audio/wav"
-                bytes = audio.size
                 val t = SystemClock.elapsedRealtime()
-                var res = runCatching { AiClient.transcribe(key, audio, lang, model, mime, timeoutMs) }
+                var res = runCatching { AiClient.transcribe(key, audio, lang, model, OggOpus.MIME, timeoutMs, audioMs) { stages += it } }
                 res.exceptionOrNull()?.let { e ->
                     val left = timeoutMs - (SystemClock.elapsedRealtime() - t)
-                    if (left >= GeminiStt.MIN_TRY_MS && AiClient.modelGone(e, prefs)) { model = sttModel(); res = runCatching { AiClient.transcribe(key, audio, lang, model, mime, left) } }
+                    if (left >= GeminiStt.MIN_TRY_MS && AiClient.modelGone(e, prefs)) {
+                        model = sttModel()
+                        res = runCatching { AiClient.transcribe(key, audio, lang, model, OggOpus.MIME, left, audioMs) { stages += it } }
+                    }
                 }
                 return res
             }
-            val run = GeminiStt.run(ogg, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) }) { f, ms -> send(f, ms) }
-            main.post { if (my == turn && run.text != null) { stamp(VoiceStamps.Stage.TRANSCRIPT); stamps.path = "Gemini transcript (${run.format?.label ?: "?"})" } }
-            // What the Ogg tries say about Ogg on this key (4.1's memory: refused, or heard nothing where WAV heard words).
-            if (ogg) {
-                val oggWords = run.had(GeminiStt.Format.OGG, GeminiStt.Outcome.WORDS)
-                val refused = run.had(GeminiStt.Format.OGG, GeminiStt.Outcome.REFUSED)
-                val empty = run.had(GeminiStt.Format.OGG, GeminiStt.Outcome.NOTHING)
-                if (oggWords) prefs.geminiOggState = AudioUpload.after(state, ok = true, refused = false)
-                else if (refused || empty) prefs.geminiOggState = AudioUpload.after(state, ok = false,
-                    refused = refused || (empty && run.text != null && state != AudioUpload.OGG_WORKS))
-            }
+            val run = GeminiStt.run(true, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) }, totalMs = SttPlan.BUDGET_MS, allowWav = false) { f, ms -> send(f, ms) }
             val ms = SystemClock.elapsedRealtime() - t0
-            // 4.2.5: busy or out of time: the phone's recognizer's words if it caught any (none on this path), else say so.
-            val busyEnd = run.text == null && run.gaveUpBusy
-            val phone = if (busyEnd) GeminiStt.fallback(null) else null
             main.post {
                 if (my != turn) return@post
-                glasses.addLog("Voice: Gemini ($model) wrote down %.1f s of audio sent as %s (%d KB) in %d ms: %s".format(
-                    Locale.US, clip.size / MicCapture.RATE.toDouble(), run.format?.label ?: "nothing", (bytes + 1023) / 1024, ms, run.log) +
-                    if (busyEnd) "; gave up after ${GeminiStt.TOTAL_MS / 1000} s at most (${if (phone != null) "the phone's recognizer's words used" else "said: ${GeminiStt.BUSY_LINE}"})" else "")
+                glasses.addLog("Voice: Gemini wrote down %.1f s of the glasses' audio, sent as Ogg Opus (%d KB), in %d ms: %s".format(
+                    Locale.US, audioMs / 1000.0, (audio.size + 1023) / 1024, ms, run.log) + stages.joinToString("") { "; stages: $it" })
                 val err = run.error
-                if (run.text == null && err is AiException && err.message?.startsWith("No internet") == true) {
-                    sttBackoffUntil = SystemClock.elapsedRealtime() + 60_000
-                }
-                when {
-                    phone != null -> geminiHeard(my, m, r, phone, null)
-                    busyEnd -> geminiBusy(my, m)
-                    else -> geminiHeard(my, m, r, run.text, if (run.text == null) err?.let { it.message ?: it.javaClass.simpleName } else null)
+                if (run.text == null && err is AiException && err.message?.startsWith("No internet") == true) sttBackoffUntil = SystemClock.elapsedRealtime() + 60_000
+                when (SttPlan.after(run.text)) {
+                    SttPlan.Next.USE_WORDS -> { stamp(VoiceStamps.Stage.TRANSCRIPT); stamps.path = "Gemini transcript (Ogg Opus)"; geminiHeard(my, m, r, run.text, null) }
+                    SttPlan.Next.PHONE_RECOGNIZER -> phoneFallback(my, m, SttPlan.why(run))
                 }
             }
         }
     }
 
-    /** 4.2.5: Gemini stayed busy (or slow) for the whole 15 s: said once, and the turn ends (voice chat listens again). */
-    private fun geminiBusy(my: Int, m: Mode) {
+    /** 4.4.0: Gemini gave no words (or none in time): the phone's recognizer listens on the phone's mic for this turn. */
+    private fun phoneFallback(my: Int, m: Mode, why: String) {
         if (my != turn) return
-        partial = null
-        speech.markResult()
-        if (log(m) !== chat) add(log(m), Who.NOTE, GeminiStt.BUSY_LINE)
-        endTurn()
-        // Spoken (and written in the chat) once; voice chat listens again after it.
-        say(GeminiStt.BUSY_LINE)
+        stopSpp()
+        throughGlasses = false
+        routeNow = MicRoute.PHONE
+        glasses.addLog("Voice: $why; the phone's speech recognizer listens on the phone's mic for this turn")
+        useMic(MicRoute.PHONE, "phone (fallback this turn: $why)")
+        phase = Phase.LISTENING
+        partial = "(didn't get that from the glasses; say it again to the phone)"
+        changed()
+        listenNow(my, m, null)
     }
 
     private fun geminiHeard(my: Int, m: Mode, r: MicRoute, text: String?, error: String?) {
         if (my != turn) return
         partial = null
         speech.markResult()
-        // 4.1: in voice chat a turn with nothing in it (or a failed transcription) just listens again.
-        if (session != null && m == Mode.CHAT) {
-            if (text != null) { glasses.addLog("Voice chat: Gemini heard \"$text\" from the ${r.label}"); scoreRoute(r, true); heard(my, m, text) }
-            else { if (error != null) add(chat, Who.NOTE, "Didn't get that ($error)."); endTurn() }
+        if (text != null) {
+            glasses.addLog((if (session != null) "Voice chat" else "Voice") + ": Gemini heard \"$text\" from the ${r.label}")
+            scoreRoute(r, true)
+            heard(my, m, text)
             return
         }
-        when {
-            text != null -> {
-                glasses.addLog("Voice: Gemini heard \"$text\" from the ${r.label}")
-                scoreRoute(r, true)
-                heard(my, m, text)
-            }
-            error != null && r == MicRoute.GLASSES_SPP -> { throughGlasses = false; routeFailed(my, m, routeIndex, MicRoute.GLASSES_SPP, "Gemini: $error") }
-            error != null -> {
-                // 4.0: the offline fallback: the phone's speech recognizer listens on the same mic.
-                glasses.addLog("Voice: Gemini couldn't write it down ($error); the phone's speech recognizer listens instead")
-                partial = "(Gemini couldn't write that down; say it again)"
-                changed()
-                listenNow(my, m, null)
-            }
-            else -> {
-                add(log(m), Who.ERROR, Speech.errorText(SpeechRecognizer.ERROR_NO_MATCH) + "\n[Gemini heard no speech from the glasses' data-link mic]")
-                endTurn()
-            }
-        }
+        if (error != null) { phoneFallback(my, m, error); return }
+        // Our own detector heard no speech: voice chat listens again; a single question says so.
+        if (session != null && m == Mode.CHAT) { endTurn(); return }
+        add(log(m), Who.ERROR, Speech.errorText(SpeechRecognizer.ERROR_NO_MATCH) + "\n[no speech heard on the ${r.label}]")
+        endTurn()
     }
 
     /** 4.3.0: a partial that matched an offline command; the listen ends once it stays the same for [PhoneFirst.STABLE_MS]. */
     private var partialMatch: Runnable? = null
 
-    private fun listenNow(my: Int, m: Mode, feed: (() -> AudioFeed?)?, geminiAfter: Boolean = false) {
+    private fun listenNow(my: Int, m: Mode, feed: (() -> AudioFeed?)?) {
         val lines = log(m)
         val tag = Languages.byName(when (m) {
             Mode.CHAT -> prefs.replyLanguage
@@ -684,6 +573,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 partialMatch?.let { main.removeCallbacks(it) }; partialMatch = null
                 stamp(VoiceStamps.Stage.END); stamp(VoiceStamps.Stage.TRANSCRIPT)
                 stamps.path = "phone recognizer"
+                session?.misses = 0
                 stopSpp()
                 routeNow?.let { scoreRoute(it, true) }
                 heard(my, m, text)
@@ -691,31 +581,17 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             onError = { msg, code ->
                 if (my != turn) return@listen
                 partialMatch?.let { main.removeCallbacks(it) }; partialMatch = null
-                val r = routeNow
-                // 4.3.0: the phone's recognizer heard nothing (or failed) and Gemini can write it down: listen once more,
-                // recorded by the app on the same mic, and Gemini transcribes it.
-                if (geminiAfter && r != null && PhoneFirst.fallBackToGemini(code)) {
-                    glasses.addLog("Voice: the phone's recognizer gave ${Speech.errorName(code)} ($code); listening again, Gemini writes it down")
-                    partial = "(didn't catch that; say it again)"
-                    changed()
-                    val sco = r == MicRoute.GLASSES_SCO
-                    listenGeminiMic(my, m, r, callAudio = sco, device = if (sco) route.glassesInput() else null)
-                    return@listen
-                }
-                // A glasses mic that gave nothing, or a speech service that won't take its audio: the next mic.
-                if (r != null && r != MicRoute.PHONE && (speech.lastPipeRejected || shouldRetryWithPhone(code, glassesOrFed = true, alreadyRetried = false))) {
-                    stopSpp()
-                    if (r == MicRoute.GLASSES_SCO) releaseRouteNow()
-                    throughGlasses = false
-                    val why = if (speech.lastPipeRejected) "the speech service doesn't take the glasses' own audio"
-                    else "${Speech.errorName(code)} ($code)" + (speech.lastErrorDetail?.let { ", $it" } ?: "")
-                    routeFailed(my, m, routeIndex, r, why)
-                    return@listen
-                }
                 stopSpp()
                 lastVoiceError = speech.lastErrorDetail?.let { "$msg ($it)" } ?: msg
                 micNote?.let { glasses.addLog("Voice: that try used the $it mic") }
                 speech.lastErrorDetail?.let { glasses.addLog("Voice: $it") }
+                // 4.4.0: voice chat on the phone's recognizer listens again; three misses in a row end it.
+                val ss = session
+                if (ss != null && m == Mode.CHAT && pendingConfirm == null) {
+                    ss.misses++
+                    if (ss.misses >= VoicePlan.CHAT_MISSES_TO_END) { endVoiceChat("nothing heard ${ss.misses} times in a row"); return@listen }
+                    endTurn(); return@listen
+                }
                 if (pendingConfirm != null) {
                     pendingConfirm = null
                     add(lines, Who.NOTE, "Cancelled.")
@@ -725,8 +601,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 else endTurn()
             },
             audio = feed,
-            // 3.7: the glasses' call audio and piped audio: Google's network recognizer first.
-            networkFirst = routeNow == MicRoute.GLASSES_SCO,
+            networkFirst = false,
         )
     }
 
@@ -734,9 +609,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val lines = log(m)
         partial = null
         add(lines, Who.YOU, text)
-        // 3.3: a call link that is up stays up and carries the answer at once (released after speaking);
-        // one that never came up is let go so the answer plays on media audio.
-        if (holdingRoute && !route.active) releaseRouteNow()
+        session?.misses = 0
         if (m == Mode.TRANSLATE) {
             if (prefs.voiceCommands && VoiceCommands.isStop(text)) { stop(); return }
             askAi(my, m, text)
@@ -757,8 +630,11 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val pend = pendingConfirm?.takeIf { SystemClock.elapsedRealtime() < it.expiresAt }
         pendingConfirm = null
         val runner = commands
+        // 4.4.0: the Device check's assistant step sends the words to the AI (with its functions), not the offline matcher.
+        val skipOffline = skipOfflineOnce && hasKey()
+        skipOfflineOnce = false
         // 4.2.4: without a key the offline commands are always on (nothing else can use what was said).
-        if (runner != null && NoKey.commandsOn(prefs.voiceCommands, hasKey())) {
+        if (runner != null && VoicePlan.offlineFirst(NoKey.commandsOn(prefs.voiceCommands, hasKey()), skipOffline)) {
             val match = runCatching { VoiceCommands.match(text, runner.state().copy(pendingConfirm = pend?.match?.id)) }.getOrNull()
             if (pend != null) {
                 if (match?.id == "sys.yes") runCommand(my, pend.match, confirmed = true)
@@ -789,7 +665,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
      */
     private inner class ChatSession(val route: MicRoute, val why: String) {
         var stream: GlassesMicStream? = null
-        val dsp = MicDsp(if (route == MicRoute.GLASSES_SPP) VoiceChain.Params.opus() else VoiceChain.Params.platformCleaned(), VadPlus.chat())
+        val dsp = MicDsp(VoiceChain.Params.opus(), VadPlus.chat())
         val gate = EchoGate(prefs.echoDelayMs)
         @Volatile var barge = BargeIn(withReference = false)
         val lock = Object()
@@ -804,10 +680,12 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         @Volatile var wasSpeaking = false
         @Volatile var bargePosted = false
         var turnsDone = 0
+        /** 4.4.0: turns in a row on the phone's recognizer with nothing heard. */
+        var misses = 0
         var lastHeardAt = SystemClock.elapsedRealtime()
-        var recorder: VoiceClipRecorder? = null
         var lastLevelAt = 0L
         var noiseDb: Double? = null
+        val mode: VoicePlan.ChatMode get() = VoicePlan.chatMode(route)
     }
 
     private var session: ChatSession? = null
@@ -818,11 +696,10 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
     /** 4.1: the active voice-chat route in plain words, for the Assistant screen. */
     val voiceChatStatus: String? get() = session?.let { ss ->
-        "Voice chat on · " + when (ss.route) {
-            MicRoute.GLASSES_SPP -> "glasses mic stream (Opus, kept warm)"
-            MicRoute.GLASSES_SCO -> "glasses call audio"
-            MicRoute.PHONE -> "phone mic"
-        } + " · " + ss.why + " · sent as " + (if (ss.route == MicRoute.GLASSES_SPP) AudioUpload.label(prefs.geminiOggState) else "WAV")
+        "Voice chat on · " + when (ss.mode) {
+            VoicePlan.ChatMode.GLASSES_STREAM -> "glasses mic stream (Opus, kept warm; Gemini writes it down as Ogg Opus)"
+            VoicePlan.ChatMode.PHONE_RECOGNIZER -> "phone mic (the phone's speech recognizer)"
+        } + " · " + ss.why + " · answers: " + answerProvider().label
     }
 
     /** 4.1: told when voice chat starts or ends (media keys, the screen). */
@@ -851,7 +728,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         sppUsable = sppMode() != VoiceChoice.SppMode.NONE,
         session = session,
         streamWarm = warm,
-        pauseLiveViewToListen = prefs.pauseLiveToListen,
+        pauseLiveViewToListen = false,
     ))
 
     /** Starts or ends hands-free voice chat. */
@@ -864,52 +741,52 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     fun startVoiceChat() {
         if (session != null) return
         if (phase != Phase.IDLE) stop()
-        if (!geminiSttWanted()) {
-            if (prefs.aiKey(AiProvider.GEMINI) == null) needKey(voice = true)
-            add(chat, Who.ERROR, "Hands-free voice chat needs Gemini to write down what you say: a Gemini key (AI setup), \"Gemini writes down what you say\" on, and a connection. A single question still works: tap the mic.")
+        if (!speech.recognitionAvailable() && prefs.aiKey(AiProvider.GEMINI) == null) {
+            add(chat, Who.ERROR, "This phone has no speech recognition and no Gemini key is saved, so voice chat can't hear you.")
             changed(); return
         }
-        val d = routeDecision(session = true)
-        glasses.addLog("Voice chat: mics in order: $d")
-        tryStartSession(d.order, 0, d.why)
+        // 4.4.0: the same mics as a single question (the glasses' data-link mic as Ogg Opus, then the phone); 4.3.0
+        // had its own order that put the silent call audio first and sent WAV.
+        val gem = prefs.aiKey(AiProvider.GEMINI) != null
+        AiClient.warmUp(gemini = gem, claude = hasKey() && answerProvider() == AiProvider.CLAUDE)
+        val order = micPlan(session = true)
+        glasses.addLog("Voice chat: mics in order: " + order.joinToString(" → ") { it.label } + "; " +
+            AiRoute.line(prefs.answersFrom, gem, prefs.aiKey(AiProvider.CLAUDE) != null))
+        tryStartSession(order, 0, if (order.first() == MicRoute.GLASSES_SPP) "the glasses' mic" else "the phone's mic")
     }
 
     private fun tryStartSession(order: List<MicRoute>, i: Int, why: String) {
         val r = order.getOrNull(i) ?: run {
-            add(chat, Who.ERROR, "No mic worked for voice chat. Run Test voice in Settings › Advanced to see which one does.")
+            add(chat, Who.ERROR, "No mic worked for voice chat.")
             changed(); return
         }
         val next = { reason: String ->
             glasses.addLog("Voice chat: the ${r.label} didn't start ($reason)")
             scoreRoute(r, false)
             session = null
-            tryStartSession(order, i + 1, why)
+            partial = null
+            tryStartSession(order, i + 1, "the phone's mic (the glasses' mic didn't start: $reason)")
         }
         when (r) {
             MicRoute.GLASSES_SPP -> {
-                releaseRouteNow()
                 val ss = ChatSession(r, why)
                 session = ss
-                val s = GlassesMicStream(glasses)
+                val s = GlassesMicStream(glasses, VoicePlan.FIRST_SOUND_MS)
                 ss.stream = s
                 s.addListener { pcm -> sessionPcm(ss, pcm) }
                 s.addPacketListener { p -> sessionPacket(ss, p) }
                 partial = "(starting the glasses' mic stream…)"
+                micStarting = true
                 changed()
                 val cb: (String?) -> Unit = { err ->
+                    micStarting = false
                     if (session !== ss) s.stop()
                     else if (err != null) { s.stop(); next(err) }
                     else sessionReady(ss)
                 }
                 s.start(cb)
             }
-            MicRoute.GLASSES_SCO -> holdRoute { up ->
-                if (session != null) return@holdRoute
-                if (!up) { releaseRouteNow(); next(route.lastReport ?: "the call audio didn't open"); return@holdRoute }
-                route.rememberWorking()
-                sessionReady(ChatSession(r, why).also { session = it })
-            }
-            MicRoute.PHONE -> sessionReady(ChatSession(r, why).also { session = it })
+            else -> sessionReady(ChatSession(MicRoute.PHONE, why).also { session = it })
         }
     }
 
@@ -917,9 +794,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         if (session !== ss) return
         scoreRoute(ss.route, true)
         ss.dsp.onFrame = { o -> sessionFrame(ss, o) }
-        // On call audio the reply plays on the call stream: keep it as loud as media.
-        HardwareKeys.syncCallVolume = ss.route == MicRoute.GLASSES_SCO
-        if (ss.route == MicRoute.GLASSES_SCO) HardwareKeys.syncNow(app)
         throughGlasses = ss.route != MicRoute.PHONE
         micInUse = ss.route.label
         micNote = "voice chat: ${ss.route.label}"
@@ -934,15 +808,13 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     fun endVoiceChat(why: String) {
         val ss = session ?: return
         session = null
-        HardwareKeys.syncCallVolume = false
+        micStarting = false
         // A turn still on its way (being written down, thought about or spoken) is cancelled with the chat.
         if (phase != Phase.IDLE) { turn++; speech.stopSpeaking(); phase = Phase.IDLE; partial = null }
         main.removeCallbacks(sessionNext)
         synchronized(ss.lock) { ss.capturing = false }
         ss.stream?.stop()
-        ss.recorder?.cancel()
-        if (ss.route == MicRoute.GLASSES_SCO) releaseRouteNow()
-        if (phase == Phase.LISTENING) { phase = Phase.IDLE; partial = null }
+        if (phase == Phase.LISTENING) { turn++; speech.cancelListening(); phase = Phase.IDLE; partial = null }
         level(-120.0)
         glasses.addLog("Voice chat ended ($why) after ${ss.turnsDone} turn(s)")
         add(chat, Who.NOTE, "Voice chat ended ($why).")
@@ -959,11 +831,13 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         if (ss.stream?.isStopped == true) { endVoiceChat("the glasses' mic stream stopped"); return }
         // The policy again: live view opened or the battery ran low mid-chat moves it off the glasses' mic.
         if (ss.route != MicRoute.PHONE) {
-            val d = routeDecision(session = true, warm = ss.route == MicRoute.GLASSES_SPP)
-            if (d.order == listOf(MicRoute.PHONE)) {
-                glasses.addLog("Voice chat: moving to the phone's mic (${d.why})")
+            val d = routeDecision(session = true, warm = true)
+            val live = glasses.preview != XkGlasses.Preview.OFF
+            if (d.order == listOf(MicRoute.PHONE) || live) {
+                val why = if (live) "live view opened" else d.why
+                glasses.addLog("Voice chat: moving to the phone's mic ($why)")
                 endVoiceChatQuietly()
-                sessionReady(ChatSession(MicRoute.PHONE, d.why).also { session = it })
+                sessionReady(ChatSession(MicRoute.PHONE, why).also { session = it })
                 return
             }
         }
@@ -986,16 +860,11 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 ss.capturing = true
                 ss.bargePosted = false
             }
-            else -> {
-                val dsp = MicDsp(VoiceChain.Params.platformCleaned(), VadPlus.chat())
-                val rec = VoiceClipRecorder(app, ss.route == MicRoute.GLASSES_SCO, if (ss.route == MicRoute.GLASSES_SCO) route.glassesInput() else null,
-                    Vad.gemini(), onLevel = { db -> if (my == turn) level(db) }, dsp = dsp) { res ->
-                    ss.recorder = null
-                    sessionCaptured(ss, my, res.state, res.samples, emptyList(), res.speechStartMs, res.speechEndMs, 0.0, dsp.detector.floorDb)
-                }
-                val err = rec.start()
-                if (err != null) { endVoiceChat("the mic didn't open: $err"); return }
-                ss.recorder = rec
+            MicRoute.PHONE, MicRoute.GLASSES_SCO -> {
+                // 4.4.0: voice chat on the phone: its recognizer, turn after turn (no recording sent as WAV).
+                routeNow = MicRoute.PHONE
+                micInUse = MicRoute.PHONE.label
+                listenNow(my, Mode.CHAT, null)
             }
         }
     }
@@ -1005,8 +874,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val ss = session ?: return
         session = null
         synchronized(ss.lock) { ss.capturing = false }
-        ss.stream?.stop(); ss.recorder?.cancel()
-        if (ss.route == MicRoute.GLASSES_SCO) releaseRouteNow()
+        ss.stream?.stop()
     }
 
     /** The warm stream's packets (reader thread): the last 300 ms always, and the turn's while it records. */
@@ -1093,8 +961,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val ss = session ?: return
         when (phase) {
             Phase.LISTENING -> {
-                // Send now: what was heard so far is the turn.
-                ss.recorder?.let { it.finish(); return }
+                // Send now: what was heard so far is the turn (the phone's recognizer: end the listen now).
+                if (ss.route != MicRoute.GLASSES_SPP || listeningLive) { speech.finishListening(); return }
                 var done: (() -> Unit)? = null
                 synchronized(ss.lock) {
                     if (ss.capturing) {
@@ -1161,7 +1029,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         }
         if (my != turn) return
         // 3.3: a command that keeps the Bluetooth link busy (a photo coming over) gets the call link let go first.
-        if (holdingRoute && (glasses.state == XkGlasses.State.BUSY || glasses.audioBlocker() != null)) releaseRouteNow()
         val after = reply.after
         commandSay(my, match.id, reply.say, reply.languageTag, if (next == null) after else ({ after?.invoke(); next() }))
     }
@@ -1226,14 +1093,10 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     /** Bystander privacy: turns a photo's JPEG into the one sent to the AI (faces blurred), given the question. */
     @Volatile var photoFilter: ((ByteArray, String) -> ByteArray)? = null
 
-    private fun askAi(my: Int, m: Mode, text: String, audio: Pair<ByteArray, String>? = null, fallback: (() -> Unit)? = null,
-                      onHistory: ((AiTurn) -> Unit)? = null) {
+    private fun askAi(my: Int, m: Mode, text: String, onHistory: ((AiTurn) -> Unit)? = null) {
         val lines = log(m)
         phase = Phase.THINKING
         changed()
-        val provider = prefs.aiProvider
-        val key = prefs.aiKey(provider) ?: ""
-        val model = prefs.aiModel(provider)
         val system: String
         val turns: List<AiTurn>
         val speakTag: String
@@ -1241,15 +1104,21 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         // 4.2 look with me: the newest live picture rides on the question.
         val frame = if (m == Mode.CHAT) runCatching { frameSource?.invoke() }.getOrNull()?.let { j -> photoFilter?.let { f -> runCatching { f(j, text) }.getOrDefault(j) } ?: j } else null
         // 4.2 live web answers: a question about current facts gets Google Search instead of the app's functions.
-        val search = m == Mode.CHAT && provider == AiProvider.GEMINI && frame == null && prefs.webAnswers && WebAnswers.looksCurrent(text)
-        // 4.0 simple commands: a Gemini voice-chat turn carries the app's functions, so free speech can work the app.
-        val tools = m == Mode.CHAT && provider == AiProvider.GEMINI && commands != null && !search
+        // 4.4.0: that goes to Gemini whenever its key is saved, even when Claude answers everything else.
+        val gemKey = prefs.aiKey(AiProvider.GEMINI) != null
+        val search = m == Mode.CHAT && AiRoute.webSearch(gemKey, prefs.webAnswers, WebAnswers.looksCurrent(text), frame != null)
+        // 4.4.0: who answers ([AiRoute]): Claude when its key is saved (Settings › Advanced › Answers from), else Gemini.
+        val provider = if (search) AiProvider.GEMINI else answerProvider()
+        val key = prefs.aiKey(provider) ?: ""
+        val model = prefs.aiModel(provider)
+        // 4.0 simple commands: a voice-chat turn carries the app's functions, so free speech can work the app.
+        // 4.4.0: Claude gets the same 12 functions as tools (Messages API tool use), run by the same command runner.
+        val tools = m == Mode.CHAT && commands != null && !search
         // 4.3.0: 12 core functions, plus each Advanced › Experiments one only while it's on (33 before).
         val on = Experiment.values().filter { prefs.experiment(it) }.toSet()
         val functions = FnCalls.declarations(on)
         if (m == Mode.CHAT) {
             system = (if (tools) FnCalls.toolsPrompt(prefs.replyLanguage, on) else AiWire.systemPrompt(prefs.replyLanguage, spoken = true)) +
-                (if (audio != null) "\n" + AudioInChat.RULE else "") +
                 (if (frame != null) "\n" + FeatureWire.LOOK_RULE else "")
             turns = history.takeLast(prefs.historyLimit) + AiTurn(true, text)
             speakTag = replyTag()
@@ -1311,7 +1180,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             // 4.3.0: voice turns ask for no thinking ([Thinking]): 0.5-2 s sooner to the first word.
             fun once(useModel: String): AiClient.Answer =
                 if (tools) AiClient.askWithTools(key, useModel, system, turns, onCall = { main.post { onCall() } }, image = frame,
-                    functions = functions, audio = audio, fast = true) { piece -> main.post { onPiece(piece) } }
+                    functions = functions, fast = true, provider = provider) { piece -> main.post { onPiece(piece) } }
                 else AiClient.Answer(AiClient.askStreaming(provider, key, useModel, system, turns, image = frame, search = search,
                     onSources = { sites -> main.post { WebAnswers.sourcesLine(sites)?.let { if (my == turn) add(lines, Who.NOTE, it) } } },
                     fast = true,
@@ -1325,10 +1194,17 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                     result = runCatching { once(prefs.aiModel(provider)) }
                 }
             }
+            val askMs = SystemClock.elapsedRealtime() - t0
             main.post {
                 if (my != turn) return@post
                 val calls = result.getOrNull()?.calls.orEmpty()
-                if (calls.isNotEmpty()) { onCall(); handleCalls(my, text, calls, shown, onHistory); return@post }
+                // 4.4.0: one line per answer saying who answered and how (the Device check reads it).
+                glasses.addLog("AI: ${provider.label} ($model) " + when {
+                    result.isFailure -> "failed: ${result.exceptionOrNull()?.message}"
+                    calls.isNotEmpty() -> "chose ${calls.joinToString { it.name }}"
+                    else -> "answered"
+                } + " in $askMs ms" + (if (tools) ", with the app's ${functions.size} functions" else if (search) ", with Google Search" else ""))
+                if (calls.isNotEmpty()) { onCall(); handleCalls(my, text, calls, shown, onHistory, provider); return@post }
                 result.map { it.text }.onSuccess { reply ->
                     show(reply)
                     if (m == Mode.CHAT) {
@@ -1347,11 +1223,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                     }
                 }.onFailure { e ->
                     val msg = e.message ?: "Something went wrong. Try again."
-                    if (buf.isEmpty() && fallback != null && AudioInChat.fallBack(e)) {
-                        if (speaking) speech.stopSpeaking()
-                        fallback()
-                        return@onFailure
-                    }
                     if (buf.isEmpty()) {
                         add(lines, Who.ERROR, msg)
                         if (speaking) speech.stopSpeaking()
@@ -1365,57 +1236,19 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         }
     }
 
-    /** 4.3.0: a second executor, so the parallel transcript doesn't wait behind the chat request. */
+    /** 4.3.0: a second executor (4.4.0: the transcription's), so it never waits behind a chat request. */
     private val sttIo = Executors.newSingleThreadExecutor()
-
-    /**
-     * 4.3.0, one request instead of two: the clip (the glasses' own Opus as Ogg when there is one, else WAV) goes inside
-     * the chat request with the tools, and the transcript is asked for at the same time, only for the screen and the
-     * history. Saves the whole speech-to-text round trip (1.5-4 s) before the answer starts.
-     */
-    private fun askWithAudio(my: Int, r: MicRoute, clip: ShortArray, packets: List<ByteArray>?, langName: String, key: String, fallback: () -> Unit) {
-        val ogg = !packets.isNullOrEmpty() && prefs.geminiOggState != AudioUpload.OGG_REFUSED
-        val bytes = if (ogg) OggOpus.build(packets!!) else Wav.pcm16(clip, MicCapture.RATE)
-        val mime = if (ogg) OggOpus.MIME else "audio/wav"
-        stamps.path = "audio in the request (${if (ogg) "Ogg Opus" else "WAV"}, ${(bytes.size + 1023) / 1024} KB)"
-        glasses.addLog("Voice: %.1f s from the %s sent inside the chat request as %s (%d KB); transcript asked for in parallel".format(
-            Locale.US, clip.size / MicCapture.RATE.toDouble(), r.label, if (ogg) "Ogg Opus" else "WAV", (bytes.size + 1023) / 1024))
-        scoreRoute(r, true)
-        partial = null
-        val you = add(chat, Who.YOU, AudioInChat.PLACEHOLDER)
-        var heardText: String? = null
-        var historyTurn: AiTurn? = null
-        val lang = Languages.byName(langName).name
-        sttIo.execute {
-            val text = runCatching { AiClient.transcribe(key, bytes, lang, sttModel(), mime, GeminiStt.TOTAL_MS) }.getOrNull()
-            main.post {
-                stamp(VoiceStamps.Stage.TRANSCRIPT)
-                heardText = text
-                val i = chat.indexOfFirst { it === you }
-                if (i >= 0) chat[i] = Line(Who.YOU, text ?: AudioInChat.UNHEARD)
-                // The answer may already be in the history with the placeholder: put the words in its place.
-                historyTurn?.let { t -> val j = history.indexOfFirst { it === t }; if (j >= 0 && text != null) history[j] = AiTurn(true, text) }
-                changed()
-            }
-        }
-        askAi(my, Mode.CHAT, AudioInChat.ASK, audio = bytes to mime, fallback = {
-            chat.removeAll { it === you }
-            fallback()
-        }) { t ->
-            historyTurn = t
-            heardText?.let { words -> val j = history.indexOfFirst { it === t }; if (j >= 0) { history[j] = AiTurn(true, words); historyTurn = history[j] } }
-        }
-    }
 
     /**
      * 4.0: the model chose app functions (docs/SIMPLE-COMMANDS.md §2.4): each becomes the same command the
      * offline matcher makes and runs through [runCommand] (so deleting or clearing still asks for a spoken
      * yes), at most three, in order. A call that can't be done as asked gets one short question back.
      */
-    private fun handleCalls(my: Int, text: String, calls: List<FnCall>, shownLine: Line?, onHistory: ((AiTurn) -> Unit)? = null) {
+    private fun handleCalls(my: Int, text: String, calls: List<FnCall>, shownLine: Line?, onHistory: ((AiTurn) -> Unit)? = null,
+                            provider: AiProvider = answerProvider()) {
         shownLine?.let { s -> chat.removeAll { it === s } }
         calls.take(FnCalls.MAX_CALLS).forEach { add(chat, Who.NOTE, FnCalls.describe(it)) }
-        glasses.addLog("Voice: " + calls.joinToString("; ") { FnCalls.describe(it) })
+        glasses.addLog("Voice: ${provider.label} " + calls.joinToString("; ") { FnCalls.describe(it) })
         val plan = FnCalls.plan(calls)
         AiTurn(true, text).let { you -> history += you; onHistory?.invoke(you) }
         history += AiTurn(false, if (plan.askBack != null && plan.matches.isEmpty()) plan.askBack else "(done: " + calls.joinToString(", ") { it.name } + ")")
@@ -1499,8 +1332,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 }
             }
         }
-        // Glasses audio (fast) plays on media audio and needs no call link at all.
-        if (callAudio()) holdRoute(go) else main.post { go(false) }
+        // 4.4.0: always media audio (call audio was cut from the voice path).
+        main.post { go(false) }
     }
 
     private fun tune() {
@@ -1523,7 +1356,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         speech.stopSpeaking()
         phase = Phase.IDLE
         partial = null
-        releaseRouteNow()
         changed()
     }
 
@@ -1532,14 +1364,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         probeFailed(lastVoiceError ?: "nothing was heard")
         phase = Phase.IDLE
         partial = null
-        if (session?.route == MicRoute.GLASSES_SCO && holdingRoute) {
-            // 4.1: voice chat on call audio keeps the link up for the whole chat.
-            main.removeCallbacks(lingerRelease)
-        } else if (callAudio() && holdingRoute) {
-            // Call audio: keep the link up a little, so the next question in this session needn't wait for it.
-            main.removeCallbacks(lingerRelease)
-            main.postDelayed(lingerRelease, SESSION_LINGER_MS)
-        } else releaseRouteNow()
         // 4.1: hands-free voice chat listens again by itself.
         session?.let { ss ->
             main.removeCallbacks(sessionNext)
@@ -1548,27 +1372,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         changed()
     }
 
-    private fun holdRoute(then: (Boolean) -> Unit) {
-        main.removeCallbacks(lingerRelease)
-        if (holdingRoute) { val now = route.active; main.post { then(now) }; return }
-        if (route.willUseGlasses()) {
-            holdingRoute = true
-            route.acquire(then)
-        } else {
-            main.post { then(false) }
-        }
-    }
 
-    private fun releaseRouteNow() {
-        main.removeCallbacks(lingerRelease)
-        if (holdingRoute) {
-            holdingRoute = false
-            route.release()
-        }
-    }
-
-    /** Lets go of the glasses' call link at once (Live view needs it free). */
-    fun releaseAudio() { if (phase == Phase.IDLE) releaseRouteNow() }
+    /** Lets go of the glasses' call link at once (Live view needs it free). 4.4.0: the voice path holds none. */
+    fun releaseAudio() {}
 
     fun clearChat() {
         if (mode == Mode.CHAT && phase != Phase.IDLE) stop()
@@ -1715,8 +1521,6 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         /** 3.7: why the glasses' data-link mic can't be used with only a Claude key. */
         const val SPP_NEEDS_GEMINI = "the glasses' data-link mic needs a Gemini key (Claude doesn't take audio)"
 
-        /** Call audio keeps the glasses' link this long after a turn, for the next question. */
-        const val SESSION_LINGER_MS = 10_000L
 
         /** 4.1: voice chat ends after this long with no question. */
         const val SESSION_IDLE_MS = 60_000L

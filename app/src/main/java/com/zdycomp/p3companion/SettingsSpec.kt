@@ -4,7 +4,7 @@ import java.util.Locale
 
 /**
  * 4.3.0 (plan §4.1-4.2): the tightened Settings as data, so the View screen (4.3.0) and the Compose screen (5.0.0)
- * draw the same 8 groups and 27 rows, and Advanced, from one place. Every row is a plain description of what happens.
+ * draw the same 8 groups and 28 rows (4.4.0: the Claude key row), and Advanced, from one place. Every row is a plain description of what happens.
  * Changes go through [SettingsSpec.set], which says what the screen must do next ([Effect]). Pure Kotlin, JVM-tested.
  */
 data class SettingOption(val value: String, val label: String)
@@ -38,9 +38,9 @@ object SettingsSpec {
 
     /** What a Link row does; the screen carries it out. */
     enum class Action {
-        SETUP, GEMINI_KEY, BUTTON_SHEET, ADVANCED, ABOUT,
+        SETUP, GEMINI_KEY, CLAUDE_KEY, BUTTON_SHEET, ADVANCED, ABOUT,
         DEVICE_CHECK, TEST_VOICE, FULL_TEST, CONNECTION_LOG, SHARE_LOG, BT_FIXES,
-        GEMINI_VOICE_TEST, GEMINI_VOICE_RETRY, AI_MODEL, BACKUP, RESTORE, RESET,
+        GEMINI_VOICE_TEST, GEMINI_VOICE_RETRY, AI_MODEL, TEST_KEYS, BACKUP, RESTORE, RESET,
     }
 
     /** What the screen does after a change. */
@@ -68,6 +68,7 @@ object SettingsSpec {
     const val PHOTO_BUTTON = "photo_button"
     const val TAPS_CONTROL = "taps_control"
     const val GEMINI_KEY = "gemini_key"
+    const val CLAUDE_KEY = "claude_key"
     const val ANSWER_LANGUAGE = "answer_language"
     const val READ_ALOUD = "read_aloud"
     const val SPEED = "speed"
@@ -91,8 +92,8 @@ object SettingsSpec {
     const val GEMINI_VOICE_NAME = "gemini_voice_name"
     const val BARGE_IN = "barge_in"
     const val CLEAN_MIC = "clean_mic"
-    const val PAUSE_LIVE = "pause_live"
-    const val PROVIDER = "provider"
+    const val ANSWERS_FROM = "answers_from"
+    const val TEST_KEYS = "test_keys"
     const val MODEL = "model"
     const val HISTORY = "history"
     const val MEDIA_KEYS_ALWAYS = "media_keys_always"
@@ -102,7 +103,7 @@ object SettingsSpec {
     private fun pct(v: Int) = if (v == 0) "Off" else "$v%"
     private fun speed(v: Float) = String.format(Locale.US, "%.2gx", v).replace(".0x", "x")
 
-    // ---------------- the main screen (8 groups, 27 rows) ----------------
+    // ---------------- the main screen (8 groups, 28 rows) ----------------
 
     fun main(p: Prefs, env: Env): List<SettingGroup> {
         val map = p.gestureMap
@@ -124,11 +125,16 @@ object SettingsSpec {
                     p.tapsControl.name, segmented = true),
             )),
             SettingGroup("Voice and assistant", listOf(
-                SettingRow.Link(GEMINI_KEY, "Gemini key", env.geminiKeyMasked ?: "Not set: add a free key to talk and ask about photos", Action.GEMINI_KEY),
+                SettingRow.Link(GEMINI_KEY, "Gemini key", env.geminiKeyMasked?.let { "$it · writes down the glasses' mic" }
+                    ?: "Not set: add a free key to talk through the glasses and ask about photos", Action.GEMINI_KEY),
+                // 4.4.0: Claude answers (with the app's functions) whenever its key is saved.
+                SettingRow.Link(CLAUDE_KEY, "Claude key", env.claudeKeyMasked?.let { "$it · answers your questions and runs the app's functions" }
+                    ?: "Not set: Gemini answers too", Action.CLAUDE_KEY),
                 SettingRow.Choice(ANSWER_LANGUAGE, "Answer language", null, Languages.all.map { SettingOption(it.name, it.name) }, p.replyLanguage, segmented = false),
                 SettingRow.Toggle(READ_ALOUD, "Read answers aloud", null, p.speakChatAnswers),
                 SettingRow.Slider(SPEED, "Speaking speed", speed(p.ttsRate), p.ttsRate.coerceIn(0.5f, 2f), 0.5f, 2f, steps = 5),
-                SettingRow.Choice(MICROPHONE, "Microphone", if (p.aiProvider == AiProvider.CLAUDE) "Doing things by talking needs Gemini; with Claude the phone's recognizer listens" else null,
+                SettingRow.Choice(MICROPHONE, "Microphone", if (env.geminiKeyMasked == null) "The glasses' mic needs a Gemini key to write it down; until then the phone's mic listens"
+                    else "Glasses: the glasses' own mic over the data link (call audio is never used); the phone's mic when it can't",
                     Prefs.MicChoice.values().map { SettingOption(it.name, it.label) }, p.micChoice.name, segmented = true),
                 SettingRow.Toggle(WEB, "Answers from the web", "Questions about today (weather, news, scores) are answered with Google Search", p.webAnswers),
             )),
@@ -152,7 +158,7 @@ object SettingsSpec {
                 if (env.dynamicAvailable) SettingRow.Toggle(DYNAMIC, "Colors from your wallpaper", null, p.dynamicColor) else null,
                 SettingRow.Toggle(PURE_BLACK, "Pure black", "In the dark theme", p.amoled),
             )),
-            SettingGroup("Advanced", listOf(SettingRow.Link(ADVANCED, "Advanced", "Device check, logs, experiments, Gemini's voice, AI provider", Action.ADVANCED))),
+            SettingGroup("Advanced", listOf(SettingRow.Link(ADVANCED, "Advanced", "Device check, test both keys, logs, experiments, Gemini's voice, answers from", Action.ADVANCED))),
             SettingGroup("About", listOf(SettingRow.Link(ABOUT, "About", "Version ${env.version} · what's new · firmware updates through LensMoo · licences", Action.ABOUT))),
         )
     }
@@ -182,12 +188,12 @@ object SettingsSpec {
                 if (env.geminiVoiceBlocked) SettingRow.Link("gemini_voice_retry", "Try Gemini's voice again", "After billing is turned on", Action.GEMINI_VOICE_RETRY) else null,
                 SettingRow.Toggle(BARGE_IN, "Interrupt by talking", "Talking over an answer stops it", p.voiceBargeIn),
                 SettingRow.Toggle(CLEAN_MIC, "Clean up the mic", "Filters, level and end-of-speech detection on the app's own recordings", p.voiceChain),
-                SettingRow.Toggle(PAUSE_LIVE, "Pause live view to listen", "Live view stops while the glasses' mic listens", p.pauseLiveToListen),
             )),
             SettingGroup("AI", listOf(
-                SettingRow.Choice(PROVIDER, "AI provider", if (p.aiProvider == AiProvider.CLAUDE) "Claude takes no audio and no app functions: doing things by talking needs Gemini" else null,
-                    AiProvider.values().map { SettingOption(it.name, it.label) }, p.aiProvider.name, segmented = true),
+                SettingRow.Choice(ANSWERS_FROM, "Answers from", AiRoute.line(p.answersFrom, env.geminiKeyMasked != null, env.claudeKeyMasked != null),
+                    AnswersFrom.values().map { SettingOption(it.name, it.label) }, p.answersFrom.name, segmented = true),
                 SettingRow.Link(MODEL, "Model", env.modelLine ?: p.aiModel(p.aiProvider), Action.AI_MODEL),
+                SettingRow.Link(TEST_KEYS, "Test both keys", "A tiny request to each saved key, Claude's app functions and a 2 s clip to Gemini, with times", Action.TEST_KEYS),
                 SettingRow.Choice(HISTORY, "Earlier messages sent with a question", null, Prefs.HISTORY_STEPS.map { SettingOption(it.toString(), if (it == 0) "None" else "$it") },
                     p.historyLimit.toString(), segmented = true),
             )),
@@ -253,8 +259,7 @@ object SettingsSpec {
             GEMINI_VOICE_NAME -> p.geminiVoice = value
             BARGE_IN -> p.voiceBargeIn = bool(value)
             CLEAN_MIC -> p.voiceChain = bool(value)
-            PAUSE_LIVE -> p.pauseLiveToListen = bool(value)
-            PROVIDER -> p.aiProvider = AiProvider.values().firstOrNull { it.name == value } ?: return Effect.NONE
+            ANSWERS_FROM -> p.answersFrom = AnswersFrom.values().firstOrNull { it.name == value } ?: return Effect.NONE
             HISTORY -> p.historyLimit = value.toIntOrNull() ?: return Effect.NONE
             MEDIA_KEYS_ALWAYS -> { p.mediaKeysAlways = bool(value); return Effect.KEYS }
             KEEP_AUDIO_LINK -> { p.keepAudioLink = bool(value); return Effect.KEYS }
@@ -264,6 +269,6 @@ object SettingsSpec {
         return Effect.REFRESH
     }
 
-    /** Rows in a list of groups (for the 27-row count). */
+    /** Rows in a list of groups (for the 28-row count). */
     fun count(groups: List<SettingGroup>): Int = groups.sumOf { it.rows.size }
 }

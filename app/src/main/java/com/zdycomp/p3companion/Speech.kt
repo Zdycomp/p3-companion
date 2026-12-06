@@ -627,6 +627,10 @@ class Speech(context: Context, private val prefs: Prefs) {
                         // 4.3.0: refused for billing (or no voice quota): the phone's voice until the key changes, said once.
                         val e = gemRef?.failure as? AiException
                         val billing = e != null && TtsBilling.isBilling(e.httpCode, e.message, e.detail)
+                        // 4.4.0: the real status and Google's own reason, whatever it was; 429/503 is "busy" for this answer only.
+                        if (e != null) log?.invoke("Voice: Gemini's voice failed: HTTP ${e.httpCode}" + (e.detail?.let { ", $it" } ?: "") +
+                            if (billing) " (billing)" else if (TtsBilling.isBusy(e.httpCode, e.message, e.detail)) " (busy: the phone's voice for this answer only)" else "")
+                        if (e != null && TtsBilling.isBusy(e.httpCode, e.message, e.detail)) geminiFailedAt = Long.MIN_VALUE / 2
                         if (billing) {
                             TtsBilling.blockedThisRun = true
                             prefs.geminiVoiceRefusedKey = TtsBilling.keyTag(key)

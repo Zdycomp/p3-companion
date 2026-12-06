@@ -15,98 +15,42 @@ object AiSetup {
 
     private fun maskAi(a: MainActivity, key: String) = if (a.prefs.hideKeys) "Saved" else AiWire.maskKey(key)
 
+    /** 4.4.0: the last "Test both keys" result, shown in the card until the app closes. */
+    @Volatile private var lastKeyTest: String? = null
+    @Volatile private var keyTestRunning = false
+
+    /**
+     * 4.4.0: both keys on one card (4.3.0 showed one provider at a time and the Claude key was never used): the Gemini
+     * key (it writes down the glasses' mic, and answers when there's no Claude key), the Claude key (it answers and runs
+     * the app's functions), each model, "Answers from", and "Test both keys".
+     */
     fun card(a: MainActivity): LinearLayout {
         val ui = a.ui
         val p = a.prefs
-        val provider = p.aiProvider
         val card = ui.card()
         card.addView(ui.heading("AI setup", R.drawable.ic_auto_awesome))
         card.addView(ui.body(
-            "The assistant uses an AI service with your own key. Google Gemini has a free key from Google AI Studio. " +
-                "Your key stays on this phone; photos and questions go only to the service you pick.",
+            "Two keys, each used for what it does best. Your keys stay on this phone; questions, photos and the glasses' " +
+                "audio go only to the service doing that job.",
             muted = true, sizeSp = 13f,
         ))
+        val gem = p.aiKey(AiProvider.GEMINI) != null
+        val cla = p.aiKey(AiProvider.CLAUDE) != null
+        card.addView(ui.body(AiRoute.line(p.answersFrom, gem, cla), sizeSp = 14f).apply { setPadding(0, ui.dp(8), 0, ui.dp(4)) })
 
-        card.addView(ui.choiceRow("AI service", AiProvider.values().map { it.label }, provider.ordinal) {
-            p.aiProvider = AiProvider.values()[it]
+        for (provider in listOf(AiProvider.GEMINI, AiProvider.CLAUDE)) keySection(a, card, provider)
+
+        card.addView(ui.choiceRow("Answers from", AnswersFrom.values().map { it.label }, p.answersFrom.ordinal) {
+            p.answersFrom = AnswersFrom.values()[it]
             a.refresh()
         })
+        card.addView(ui.text("Automatic: Claude when its key is saved, else Gemini. With one key, that key does everything it can.",
+            Type.BODY_SMALL, ui.s.onSurfaceVariant).apply { setPadding(0, 0, 0, ui.dp(8)) })
 
-        // Key
-        val key = p.aiKey(provider)
-        card.addView(ui.text("${provider.label} key", Type.TITLE_SMALL).apply { setPadding(0, ui.dp(12), 0, ui.dp(6)) })
-        if (key != null) {
-            card.addView(ui.row().apply {
-                addView(ui.icon(R.drawable.ic_lock, ui.s.onSurfaceVariant, 18), LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { marginEnd = ui.dp(8) })
-                addView(ui.body("Saved: " + maskAi(a, key), muted = true, sizeSp = 14f))
-            })
-            // 4.2.1: the last step of getting a key: check it works.
-            if (provider == AiProvider.GEMINI) card.addView(ui.button("Test key", Btn.FILLED, R.drawable.ic_check, full = false) { testGeminiKey(a) })
-            card.addView(ui.buttonRow(
-                ui.button("Replace key", Btn.TONAL, R.drawable.ic_edit, full = false) { keyDialog(a, provider) },
-                ui.button("Remove key", Btn.DANGER, R.drawable.ic_delete, full = false) {
-                    a.confirm("Remove key?", "The assistant won't work with ${provider.label} until you add a key again.", "Remove") {
-                        p.setAiKey(provider, null)
-                        a.refresh()
-                    }
-                },
-            ))
-        } else {
-            // 4.2.1: how to get a free Gemini key, in plain words, and what works without one.
-            if (provider == AiProvider.GEMINI) {
-                card.addView(ui.body(KeyNudge.MESSAGE, sizeSp = 14f))
-                card.addView(ui.body(KeyNudge.stepsText(), sizeSp = 14f).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
-                card.addView(ui.button("Open Google AI Studio", Btn.TONAL, R.drawable.ic_open_in_new, full = false) { openKeyPage(a, provider) })
-                card.addView(ui.body(KeyNudge.WORKS_WITHOUT, muted = true, sizeSp = 13f).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
-            }
-            val field = ui.input("", "Paste your key here") { typed ->
-                if (typed.isNotBlank() && p.aiKey(provider) == null) {
-                    p.setAiKey(provider, typed)
-                    a.toast("Key saved.")
-                    keySaved(a, provider)
-                    a.refresh()
-                }
-            }
-            field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            card.addView(field)
-            card.addView(ui.button("Save key", Btn.FILLED, R.drawable.ic_save) {
-                val typed = field.text.toString()
-                if (typed.isBlank()) a.toast("Paste your key first.")
-                else { p.setAiKey(provider, typed); a.toast("Key saved."); keySaved(a, provider); a.refresh() }
-            })
-            if (provider != AiProvider.GEMINI) card.addView(ui.button("Get a Claude key", Btn.TEXT, R.drawable.ic_open_in_new, full = false) { openKeyPage(a, provider) })
-        }
-
-        // Model. 4.0: for Gemini the app picks the newest Flash model from Google's own list unless one is typed here.
-        card.addView(ui.text("Model", Type.TITLE_SMALL).apply { setPadding(0, ui.dp(16), 0, ui.dp(6)) })
-        val auto = if (provider == AiProvider.GEMINI) p.geminiTextAuto else null
-        val typed = p.aiModelTyped(provider)
-        card.addView(ui.input(typed ?: "", auto?.let { "Automatic: $it" } ?: provider.defaultModel) { t ->
-            if (t.isBlank()) p.clearAiModel(provider) else p.setAiModel(provider, t)
-            a.refresh()
+        if (gem || cla) card.addView(ui.button(if (keyTestRunning) "Testing…" else "Test both keys", Btn.FILLED, R.drawable.ic_check, full = false) {
+            testBothKeys(a)
         })
-        if (provider == AiProvider.GEMINI) {
-            card.addView(ui.body(
-                (if (typed != null) "Using $typed (typed here). Clear it to let the app pick." else "Using ${p.aiModel(provider)}: " +
-                    (if (auto != null) "the newest Flash model your key can use." else "the built-in default until the model list has been read.")) +
-                    "\nVoice: ${p.geminiTtsModel}" + (p.geminiModelsReport?.let { "\nLast check: $it" } ?: ""),
-                muted = true, sizeSp = 13f,
-            ))
-            if (key != null) card.addView(ui.button("Find the newest models", Btn.TEXT, R.drawable.ic_refresh, full = false) {
-                a.toast("Checking Google's model list…")
-                Thread {
-                    val line = runCatching { AiClient.refreshGeminiModels(p, force = true) }.getOrNull()
-                    a.runOnUiThread { a.toast(line ?: p.geminiModelsReport ?: "Couldn't read the model list."); a.refresh() }
-                }.start()
-            })
-        }
-        if (typed != null) {
-            card.addView(ui.button(if (provider == AiProvider.GEMINI) "Let the app pick the model" else "Use the default model (${provider.defaultModel})",
-                Btn.TEXT, R.drawable.ic_restart, full = false) {
-                p.clearAiModel(provider)
-                a.refresh()
-            })
-        }
+        lastKeyTest?.let { card.addView(ui.mono(it).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) }) }
 
         // Reply language
         card.addView(ui.listRow("Reply language", "${p.replyLanguage} · every answer is written and spoken in it", R.drawable.ic_translate,
@@ -114,6 +58,91 @@ object AiSetup {
             pickLanguage(a, "Reply language", p.replyLanguage) { p.replyLanguage = it; a.refresh() }
         }.apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
         return card
+    }
+
+    private fun keySection(a: MainActivity, card: LinearLayout, provider: AiProvider) {
+        val ui = a.ui
+        val p = a.prefs
+        val job = if (provider == AiProvider.GEMINI) "writes down the glasses' mic; answers when there's no Claude key"
+        else "answers questions and runs the app's functions"
+        card.addView(ui.text("${provider.label} key", Type.TITLE_SMALL).apply { setPadding(0, ui.dp(16), 0, ui.dp(2)) })
+        card.addView(ui.text(job, Type.BODY_SMALL, ui.s.onSurfaceVariant).apply { setPadding(0, 0, 0, ui.dp(6)) })
+        val key = p.aiKey(provider)
+        if (key != null) {
+            card.addView(ui.row().apply {
+                addView(ui.icon(R.drawable.ic_lock, ui.s.onSurfaceVariant, 18), LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { marginEnd = ui.dp(8) })
+                addView(ui.body("Saved: " + maskAi(a, key), muted = true, sizeSp = 14f))
+            })
+            card.addView(ui.buttonRow(
+                ui.button("Replace key", Btn.TONAL, R.drawable.ic_edit, full = false) { keyDialog(a, provider) },
+                ui.button("Remove key", Btn.DANGER, R.drawable.ic_delete, full = false) {
+                    a.confirm("Remove key?", "${provider.label} won't be used until you add a key again.", "Remove") {
+                        p.setAiKey(provider, null)
+                        a.refresh()
+                    }
+                },
+            ))
+        } else {
+            if (provider == AiProvider.GEMINI) {
+                card.addView(ui.body(KeyNudge.MESSAGE, sizeSp = 14f))
+                card.addView(ui.body(KeyNudge.stepsText(), sizeSp = 14f).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
+            }
+            val field = ui.input("", "Paste your ${provider.label} key here") { typed ->
+                if (typed.isNotBlank() && p.aiKey(provider) == null) {
+                    p.setAiKey(provider, typed); a.toast("Key saved."); keySaved(a, provider); a.refresh()
+                }
+            }
+            field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            card.addView(field)
+            card.addView(ui.buttonRow(
+                ui.button("Save key", Btn.FILLED, R.drawable.ic_save, full = false) {
+                    val typed = field.text.toString()
+                    if (typed.isBlank()) a.toast("Paste your key first.")
+                    else { p.setAiKey(provider, typed); a.toast("Key saved."); keySaved(a, provider); a.refresh() }
+                },
+                ui.button(if (provider == AiProvider.GEMINI) "Open Google AI Studio" else "Get a Claude key", Btn.TEXT, R.drawable.ic_open_in_new, full = false) {
+                    openKeyPage(a, provider)
+                },
+            ))
+        }
+        // Model: for Gemini the app picks the newest Flash (and Flash-Lite for writing down speech) unless one is typed.
+        val auto = if (provider == AiProvider.GEMINI) p.geminiTextAuto else null
+        val typed = p.aiModelTyped(provider)
+        card.addView(ui.input(typed ?: "", "Model · " + (auto?.let { "automatic: $it" } ?: "default: ${provider.defaultModel}")) { t ->
+            if (t.isBlank()) p.clearAiModel(provider) else p.setAiModel(provider, t)
+            a.refresh()
+        })
+        if (provider == AiProvider.GEMINI && key != null) {
+            card.addView(ui.body("Answers: ${p.aiModel(provider)} · writing down speech: ${SttPlan.model(p.geminiSttAuto, p.geminiTextAuto)}" +
+                (p.geminiModelsReport?.let { "\nLast check: $it" } ?: ""), muted = true, sizeSp = 13f))
+            card.addView(ui.button("Find the newest models", Btn.TEXT, R.drawable.ic_refresh, full = false) {
+                a.toast("Checking Google's model list…")
+                Thread {
+                    val line = runCatching { AiClient.refreshGeminiModels(p, force = true) }.getOrNull()
+                    a.runOnUiThread { a.toast(line ?: p.geminiModelsReport ?: "Couldn't read the model list."); a.refresh() }
+                }.start()
+            })
+        }
+        if (typed != null) card.addView(ui.button(if (provider == AiProvider.GEMINI) "Let the app pick the model" else "Use the default model (${provider.defaultModel})",
+            Btn.TEXT, R.drawable.ic_restart, full = false) { p.clearAiModel(provider); a.refresh() })
+    }
+
+    /** 4.4.0: "Test both keys": runs [KeyTestRun] and shows each check with its time and the exact error. */
+    fun testBothKeys(a: MainActivity) {
+        if (keyTestRunning) return
+        keyTestRunning = true
+        lastKeyTest = "Testing both keys…"
+        a.refresh()
+        Thread {
+            val checks = runCatching { KeyTestRun.run(a.prefs) { line -> a.runOnUiThread { a.glasses.addLog(line) } } }.getOrElse { emptyList() }
+            val text = KeyTest.summary(checks)
+            a.runOnUiThread {
+                keyTestRunning = false
+                lastKeyTest = text
+                a.ui.dialog("Test both keys", icon = R.drawable.ic_check, view = a.ui.mono(text), confirm = "OK") { true }
+                a.refresh()
+            }
+        }.start()
     }
 
     /** The assistant options shown in Settings. */
@@ -131,15 +160,6 @@ object AiSetup {
             "When the glasses are connected as your phone's Bluetooth headset",
             p.useGlassesAudio, R.drawable.ic_mic,
         ) { p.useGlassesAudio = it })
-        g.addView(padded(a, ui.choiceRow("Speak through", listOf("Glasses audio (fast)", "Call audio"),
-            if (p.speakThrough == Prefs.SpeakThrough.CALL) 1 else 0) {
-            p.speakThrough = if (it == 1) Prefs.SpeakThrough.CALL else Prefs.SpeakThrough.FAST
-        }))
-        g.addView(ui.text(
-            "Glasses audio: after a voice question the answer plays at once on the call link the mic already opened, which is then " +
-                "let go; other answers play on the glasses' media sound. Call audio keeps the call link open for the whole conversation.",
-            Type.BODY_SMALL, ui.s.onSurfaceVariant,
-        ).apply { setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(8)) })
         g.addView(ui.switchRow(
             "Voice commands",
             "\"Take a picture\", \"battery\", \"set a timer for 5 minutes\"… are done on the phone before asking the AI",
@@ -166,12 +186,6 @@ object AiSetup {
         }
         // 4.0: listening and talking with Gemini.
         val gem = p.aiKey(AiProvider.GEMINI) != null
-        g.addView(ui.switchRow(
-            "Gemini writes down what you say",
-            if (gem) "Much more accurate than the phone's recognizer. The app records the mic (noise suppression on), Gemini turns it into words; the phone's recognizer is the fallback offline"
-            else "Needs a Gemini key (AI setup). Until then the phone's speech recognizer listens",
-            p.geminiStt, R.drawable.ic_mic, enabled = gem,
-        ) { p.geminiStt = it })
         g.addView(ui.switchRow(
             "Hold to talk",
             "Hold the mic button while you speak and let go when you're done (otherwise a pause of about a second ends it)",
@@ -232,17 +246,6 @@ object AiSetup {
         }.onFailure { a.toast("No web browser found.") }
     }
 
-    /** 4.2.1: "Test key": reads Google's model list with the saved key and says plainly whether it works. */
-    private fun testGeminiKey(a: MainActivity) {
-        val p = a.prefs
-        a.toast("Testing your Gemini key…")
-        Thread {
-            val line = runCatching { AiClient.refreshGeminiModels(p, force = true) }.getOrNull()
-            val msg = KeyNudge.testLine(line, p.geminiModelsReport)
-            a.runOnUiThread { a.toast(msg); a.glasses.addLog("AI setup: $msg"); a.refresh() }
-        }.start()
-    }
-
     private fun keySaved(a: MainActivity, provider: AiProvider) {
         if (provider != AiProvider.GEMINI) return
         val p = a.prefs
@@ -265,7 +268,7 @@ object AiSetup {
         body.addView(ui.text("Simple commands", Type.TITLE_SMALL, ui.s.primary).apply { setPadding(0, ui.dp(4), 0, ui.dp(4)) })
         body.addView(ui.text(VoiceCommands.core.joinToString("\n") { "• $it" }, Type.BODY_MEDIUM, ui.s.onSurface))
         body.addView(ui.text(
-            "Or just ask in your own words: with a Gemini key the AI works the app for you (\"I need some light\", \"film this\", " +
+            "Or just ask in your own words: with a Claude or Gemini key the AI works the app for you (\"I need some light\", \"film this\", " +
                 "\"how much room is left on the glasses\"). The phrases below still work offline too.",
             Type.BODY_SMALL, ui.s.onSurfaceVariant,
         ).apply { setPadding(0, ui.dp(8), 0, ui.dp(4)) })

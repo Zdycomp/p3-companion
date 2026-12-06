@@ -142,7 +142,7 @@ object FnCalls {
      * The command(s) one call means, in order, or null when it can't be done as asked (unknown function,
      * a required value missing or out of range, an unknown language): the app asks back instead of guessing.
      */
-    fun toMatches(c: FnCall): List<Match>? = when (c.name) {
+    fun toMatches(c: FnCall): List<Match>? = if (ClaudeStream.BROKEN in c.args) null else when (c.name) {
         "take_photo" -> when (s(c, "then") ?: "none") {
             "none" -> {
                 val d = n(c, "delay_seconds") ?: 0

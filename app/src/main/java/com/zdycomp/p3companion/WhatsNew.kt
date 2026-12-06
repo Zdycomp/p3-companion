@@ -2,15 +2,26 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.3.0"
+    const val VERSION = "4.4.0"
 
     val headlines = listOf(
-        "Faster answers: a tap starts listening at once, the phone's recognizer listens first, the glasses' audio goes in the question itself, and Gemini doesn't stop to think for voice turns",
-        "Leaner app: Home, Assistant and Gallery, a Settings page of 8 groups and 27 rows, and everything else one level down in Advanced",
-        "One Device check (Settings › Advanced) proves each feature on your glasses and makes one report to share",
+        "Both your keys work now: Claude answers and runs the app for you, Gemini writes down what you say through the glasses",
+        "Voice chat and the voice assistant listen through the glasses' own mic; if Gemini doesn't get your words in 6 seconds, the phone listens instead",
+        "\"Test both keys\" in AI setup, and the Device check has its own pass or fail line for voice chat, the voice assistant and the Claude link",
     )
 
     val details = listOf(
+        "4.4.0" to listOf(
+            "Your Claude key is used now. With both keys saved, Claude answers every question and does things in the app when you ask (take a photo, open the gallery, set a timer…), and Gemini only writes down what you said. With one key, that key does everything it can. Settings › Advanced › AI › \"Answers from\" can pick Claude or Gemini instead of Automatic.",
+            "Claude's model is the one you saved; if none, the fast Claude Haiku 5.5. Questions about today (weather, news) still go to Gemini with Google Search when its key is saved.",
+            "The voice assistant and voice chat use the same mic: the glasses' own mic over Bluetooth, sent to Gemini as the glasses recorded it (Ogg Opus, no conversion). The glasses take 3 to 5 seconds to start sending sound, so the screen says \"Starting the glasses' mic\" until they do, then \"Listening\". Voice chat keeps that mic running between questions.",
+            "Gemini writes down your words with its fastest model (Flash-Lite), no thinking, and a short answer limit. If it hasn't given the words in 6 seconds, or gives none, the phone's recognizer listens on the phone's mic for that turn and the log says why.",
+            "Why 4.3.0 waited 15 s: the 15 s and \"408\" were the app's own time limit, not Google's. The likely cause was a connection kept open from an earlier request that the network had dropped: the request went out and no answer ever came. Connections idle over 10 s are no longer reused, and a request with no answer in 3.5 s is sent once more on a fresh connection. Every request now logs when the upload ended, when Google answered, and Google's finish reason.",
+            "Call audio (the glasses' mic as a phone call) is out of the voice path: it was silent every time. Answers play on media audio. A question asked while live view is open uses the phone's mic and live view stays open.",
+            "Gemini's voice: a \"busy\" (rate limit) answer now uses the phone's voice for that answer only; only a real billing refusal turns Gemini's voice off until the key changes. The log shows Google's status and reason.",
+            "AI setup shows both keys and their models, and \"Test both keys\": a tiny question to each key, Claude doing an app action, and a 2-second clip to Gemini, each with its time in milliseconds and the exact error. It's also the first step of the Device check, followed by Voice chat, Voice assistant and Claude link, each with its own pass or fail and the reason.",
+            "Removed because they didn't work: call audio as a mic (in questions, voice chat and Test voice), \"Speak through: call audio\", recording the phone's mic as WAV for Gemini after the phone's recognizer missed, sending your voice inside the question (\"audio in the request\"), \"Gemini writes down what you say\" (it's automatic with a Gemini key), and \"Pause live view to listen\".",
+        ),
         "4.3.0" to listOf(
             "Quicker voice: a tap that starts a question runs at once (it used to wait a third of a second to rule out the rear button; a rear-button press right after takes it back silently). With the phone or call-audio mic the phone's recognizer listens first and a short command like \"take a picture\" ends the listen as soon as it's heard; Gemini listens only if the recognizer heard nothing.",
             "With the glasses' own mic, your words go to Gemini inside the question (one round trip instead of two); the chat shows what you said a moment later. Voice turns ask Gemini not to think first, connections to Gemini stay open between questions, and each earlier answer sent along is kept short.",

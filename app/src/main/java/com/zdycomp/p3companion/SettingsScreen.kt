@@ -145,7 +145,8 @@ object SpecViews {
                 }
                 ui.sheet("Glasses", items)
             }
-            SettingsSpec.Action.GEMINI_KEY, SettingsSpec.Action.AI_MODEL -> a.showAiSetup()
+            SettingsSpec.Action.GEMINI_KEY, SettingsSpec.Action.CLAUDE_KEY, SettingsSpec.Action.AI_MODEL -> a.showAiSetup()
+            SettingsSpec.Action.TEST_KEYS -> AiSetup.testBothKeys(a)
             SettingsSpec.Action.BUTTON_SHEET -> ui.dialog("Photo button", icon = R.drawable.ic_photo_camera,
                 message = "The glasses take the photo themselves when you press it, and the app saves it over Bluetooth while connected. " +
                     "It can't be given another action.", confirm = "OK") { true }

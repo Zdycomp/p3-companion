@@ -170,7 +170,7 @@ object GeminiStt {
     }
 
     /** The next try after [done] (format and outcome, in order), [elapsedMs] into the turn; null: stop. */
-    fun next(hasOgg: Boolean, done: List<Pair<Format, Outcome>>, elapsedMs: Long, totalMs: Long = TOTAL_MS): Try? {
+    fun next(hasOgg: Boolean, done: List<Pair<Format, Outcome>>, elapsedMs: Long, totalMs: Long = TOTAL_MS, allowWav: Boolean = true): Try? {
         fun t(f: Format, delay: Long): Try? {
             val left = totalMs - elapsedMs - delay
             return if (left < MIN_TRY_MS) null else Try(f, delay, left)
@@ -179,6 +179,8 @@ object GeminiStt {
         val (fmt, out) = done.last()
         val oggTries = done.count { it.first == Format.OGG }
         val wavTries = done.count { it.first == Format.WAV }
+        // 4.4.0: the glasses' Ogg Opus is sent as it is (no WAV re-encode): only a busy answer is asked again.
+        if (!allowWav) return if (out == Outcome.BUSY && fmt == Format.OGG && oggTries < 2) t(Format.OGG, RETRY_DELAY_MS) else null
         return when (out) {
             Outcome.WORDS, Outcome.FAILED -> null
             Outcome.NOTHING, Outcome.REFUSED, Outcome.TIMEOUT -> if (fmt == Format.OGG && wavTries == 0) t(Format.WAV, 0) else null
@@ -204,7 +206,7 @@ object GeminiStt {
      * the wait (fakes in tests). A turn that ends busy or out of time gives [gaveUpBusy].
      */
     fun run(hasOgg: Boolean, clock: () -> Long, sleep: (Long) -> Unit, totalMs: Long = TOTAL_MS,
-            refusal: (Int, String?) -> Boolean = AudioUpload::isFormatRefusal,
+            refusal: (Int, String?) -> Boolean = AudioUpload::isFormatRefusal, allowWav: Boolean = true,
             send: (Format, Long) -> Result<String?>): Run {
         val t0 = clock()
         val done = ArrayList<Pair<Format, Outcome>>()
@@ -212,7 +214,7 @@ object GeminiStt {
         var last: Result<String?>? = null
         var lastFmt: Format? = null
         while (true) {
-            val next = next(hasOgg, done, clock() - t0, totalMs) ?: break
+            val next = next(hasOgg, done, clock() - t0, totalMs, allowWav) ?: break
             if (next.delayMs > 0) sleep(next.delayMs)
             val s = clock()
             val r = send(next.format, next.timeoutMs)
@@ -254,8 +256,21 @@ object TtsBilling {
         if (code == 402) return true
         val t = ((message ?: "") + " " + (detail ?: "")).lowercase(Locale.US)
         if (t.contains("api key not valid") || t.contains("api_key_invalid")) return false
+        // 4.4.0: a 429 is a rate limit ("busy": the phone's voice for this answer only) unless Google's own message
+        // says billing, or a quota of 0 (the model isn't in the free tier). 4.3.0 read the app's own 429 wording
+        // ("…check your plan's quota") as billing and locked Gemini's voice for 12 h, although Rick's previews played.
+        if (code == 429) {
+            val d = (detail ?: "").lowercase(Locale.US)
+            return HARD_WORDS.any { it in d } || Regex("limit:\\s*0\\b").containsMatchIn(d)
+        }
         return WORDS.any { it in t }
     }
+
+    private val HARD_WORDS = listOf("billing", "prepay", "payment", "credit")
+
+    /** 4.4.0: a Gemini voice error that only means busy now (429 rate limit, 503): the phone's voice this time, no lock. */
+    fun isBusy(code: Int, message: String?, detail: String? = null): Boolean =
+        (code == 429 && !isBilling(code, message, detail)) || code == 503
 
     /**
      * 4.3.0: a short fingerprint of the key that was refused (the first 12 hex digits of its SHA-256), kept instead of

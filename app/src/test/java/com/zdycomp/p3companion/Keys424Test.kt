@@ -145,17 +145,7 @@ class Keys424Test {
         assertEquals(QuickCheck.EXPECTED_COMMAND, VoiceCommands.match("take a picture")?.id)
     }
 
-    @Test fun offlineCommandsTryTheGlassesMicFirst() {
-        val phone = listOf(MicRoute.PHONE)
-        // No key, the glasses are the headset, call audio never tried: glasses first, the phone after.
-        assertEquals(listOf(MicRoute.GLASSES_SCO, MicRoute.PHONE), NoKey.offlineRoutes(phone, hasKey = false, useGlasses = true, headset = true, scoScore = 0))
-        // Already scored (proven, or failed twice), a key, no headset, or glasses audio off: unchanged.
-        assertEquals(phone, NoKey.offlineRoutes(phone, false, true, true, scoScore = -2))
-        assertEquals(phone, NoKey.offlineRoutes(phone, true, true, true, 0))
-        assertEquals(phone, NoKey.offlineRoutes(phone, false, true, headset = false, scoScore = 0))
-        assertEquals(phone, NoKey.offlineRoutes(phone, false, useGlasses = false, headset = true, scoScore = 0))
-        val both = listOf(MicRoute.GLASSES_SCO, MicRoute.PHONE)
-        assertEquals(both, NoKey.offlineRoutes(both, false, true, true, 1))
+    @Test fun aMissedMicIsTriedOnceMoreThenLeftOut() {
         // A miss scores -1 (tried once more), a second -2 (left out): at most two tries, as after Test voice.
         assertEquals(-1, VoiceChoice.scoreAfter(0, worked = false))
         assertEquals(VoiceChoice.SKIP_AT, VoiceChoice.scoreAfter(-1, worked = false))

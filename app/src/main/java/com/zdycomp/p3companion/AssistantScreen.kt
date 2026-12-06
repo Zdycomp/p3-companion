@@ -60,7 +60,9 @@ class AssistantScreen(private val a: MainActivity) : Screen {
         } else {
             val provider = p.aiProvider
             val summary = ui.row().apply { setPadding(ui.dp(4), 0, 0, ui.dp(4)) }
-            summary.addView(ui.statusChip("${provider.label} · ${p.aiModel(provider)}", Tone.INFO))
+            // 4.4.0: who answers, and (with a Gemini key) who writes down the glasses' mic.
+            summary.addView(ui.statusChip("${provider.label} · ${p.aiModel(provider)}" +
+                (if (provider == AiProvider.CLAUDE && p.aiKey(AiProvider.GEMINI) != null) " · Gemini hears the glasses" else ""), Tone.INFO))
             summary.addView(ui.text("Answers in ${p.replyLanguage}", Type.BODY_SMALL, ui.s.onSurfaceVariant).apply {
                 setPadding(ui.dp(12), 0, 0, 0)
             }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
@@ -232,7 +234,7 @@ class AssistantScreen(private val a: MainActivity) : Screen {
         // 4.0: while the mic button is held, the button must stay where the finger is: only the words change.
         if (holdActive) {
             holdStatus?.text = when (asst.phase) {
-                Assistant.Phase.LISTENING -> "Listening… let go when you're done"
+                Assistant.Phase.LISTENING -> if (asst.micStarting) "Starting the glasses' mic…" else "Listening… let go when you're done"
                 Assistant.Phase.IDLE -> "Hold to talk"
                 else -> "Let go"
             }
@@ -255,6 +257,8 @@ class AssistantScreen(private val a: MainActivity) : Screen {
         val idle = asst.phase == Assistant.Phase.IDLE || !mine
         val hold = a.prefs.holdToTalk
         val status = when {
+            // 4.4.0: "listening" only once the glasses' mic sends sound (3.5-4.5 s after the tap).
+            asst.phase == Assistant.Phase.LISTENING && asst.micStarting -> "Starting the glasses' mic…"
             asst.phase == Assistant.Phase.IDLE ->
                 if (mode == Assistant.Mode.CHAT) (if (hold) "Hold to talk" else "Tap to talk")
                 else (if (hold) "Hold and speak ${a.prefs.translateFrom}" else "Tap and speak ${a.prefs.translateFrom}")

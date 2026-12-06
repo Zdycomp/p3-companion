@@ -372,7 +372,7 @@ class GlassesMicTest {
     @Test fun geminiTranscribeRequest() {
         val wav = Wav.pcm16(ShortArray(160), 16_000)
         val req = AiWire.geminiTranscribe("AIzaTESTKEY", wav, "English")
-        assertEquals(AiWire.GEMINI_BASE + "gemini-2.5-flash:generateContent", req.url)
+        assertEquals(AiWire.GEMINI_BASE + "gemini-2.5-flash-lite:generateContent", req.url)
         assertTrue(req.headers.contains("x-goog-api-key" to "AIzaTESTKEY"))
         assertFalse(req.body.contains("AIzaTESTKEY"))
         val root = Json.parse(req.body) as Map<*, *>

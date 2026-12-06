@@ -216,7 +216,14 @@ class Glasses425Test {
     @Test fun billingErrorsAreToldApart() {
         assertTrue(TtsBilling.isBilling(400, "Your Google Gemini account needs credit or billing set up before it can answer."))
         assertTrue(TtsBilling.isBilling(402, "anything"))
-        assertTrue(TtsBilling.isBilling(429, "limit", "RESOURCE_EXHAUSTED: You exceeded your current quota"))
+        // 4.4.0: a 429 is a rate limit (busy, the phone's voice this once) unless Google says billing or a quota of 0.
+        assertFalse(TtsBilling.isBilling(429, "You've hit your Google Gemini limit for now. Wait a minute and try again, or check your plan's quota.",
+            "RESOURCE_EXHAUSTED: You exceeded your current quota"))
+        assertTrue(TtsBilling.isBusy(429, "limit", "RESOURCE_EXHAUSTED: You exceeded your current quota"))
+        assertTrue(TtsBilling.isBilling(429, "limit", "RESOURCE_EXHAUSTED: Quota exceeded for metric: generate_content_free_tier_requests, limit: 0, model: gemini-tts"))
+        assertTrue(TtsBilling.isBilling(429, "limit", "RESOURCE_EXHAUSTED: This model needs billing enabled"))
+        assertFalse(TtsBilling.isBusy(429, "limit", "limit: 0"))
+        assertTrue(TtsBilling.isBusy(503, "busy", null))
         assertTrue(TtsBilling.isBilling(403, "Your Google Gemini key isn't allowed to do this.", "PERMISSION_DENIED: This model requires billing to be enabled"))
         assertFalse(TtsBilling.isBilling(403, "Google Gemini didn't accept your key.", "API key not valid. Please pass a valid API key."))
         assertFalse(TtsBilling.isBilling(503, "busy", "billing"))
@@ -243,6 +250,8 @@ class Glasses425Test {
         assertEquals("RESOURCE_EXHAUSTED: You exceeded your current quota.", AiWire.errorDetail(body))
         assertNull(AiWire.errorDetail("not json"))
         val e = AiException("x", 429, AiWire.errorDetail(body))
-        assertTrue(TtsBilling.isBilling(e.httpCode, e.message, e.detail))
+        // 4.4.0: kept so the log shows it; a plain 429 quota message is a rate limit, not billing.
+        assertFalse(TtsBilling.isBilling(e.httpCode, e.message, e.detail))
+        assertTrue(TtsBilling.isBusy(e.httpCode, e.message, e.detail))
     }
 }

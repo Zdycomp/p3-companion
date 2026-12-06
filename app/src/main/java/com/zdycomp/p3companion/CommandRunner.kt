@@ -358,7 +358,8 @@ class CommandRunner(private val a: AppHost) {
 
     private fun volume(up: Boolean): Reply {
         val am = a.context.getSystemService(AudioManager::class.java) ?: return Reply(null)
-        val stream = if (prefs.speakThrough == Prefs.SpeakThrough.CALL && assistant.route.active) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
+        // 4.4.0: answers always play on media audio (call audio was cut from the voice path).
+        val stream = AudioManager.STREAM_MUSIC
         repeat(2) { runCatching { am.adjustStreamVolume(stream, if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, 0) } }
         return Reply(if (up) "Louder." else "Quieter.")
     }

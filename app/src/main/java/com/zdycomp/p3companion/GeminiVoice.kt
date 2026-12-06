@@ -255,6 +255,15 @@ object GeminiVoice {
         return (full.ifEmpty { ok }).sortedWith(bestFirst).firstOrNull()
     }
 
+    /**
+     * 4.4.0: the model that writes down speech: the newest stable Flash-Lite text model (transcription needs no
+     * reasoning, and Lite answers sooner). Null when the key has none (then the chat Flash model is used).
+     */
+    fun pickLite(models: List<Model>): String? = models.filter { m ->
+        val id = m.id.lowercase(Locale.ROOT)
+        id.startsWith("gemini-") && "flash-lite" in id && "generateContent" in m.methods && NOT_TEXT.none { it in id }
+    }.map { it.id }.sortedWith(bestFirst).firstOrNull()
+
     /** gemini-3.8-flash-tts, then gemini-3.8-flash-lite-tts, then any other "*-tts" model (stable, full, newest first). */
     fun pickTts(models: List<Model>): String? {
         val ids = models.filter { it.methods.isEmpty() || "generateContent" in it.methods }.map { it.id }

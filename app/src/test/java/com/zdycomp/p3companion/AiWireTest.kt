@@ -138,7 +138,8 @@ class AiWireTest {
 
     @Test fun modelNamesAreCleaned() {
         assertEquals("gemini-2.5-flash", AiWire.cleanModel(" models/gemini-2.5-flash ", AiProvider.GEMINI))
-        assertEquals("claude-sonnet-5-5", AiWire.cleanModel("", AiProvider.CLAUDE))
+        // 4.4.0: the fast current Haiku is Claude's default (voice turns); a saved model wins.
+        assertEquals("claude-haiku-5-5", AiWire.cleanModel("", AiProvider.CLAUDE))
         val odd = AiWire.cleanModel("gemini-2.5-pro/../evil?x=1#y", AiProvider.GEMINI)
         assertFalse(odd.any { it in "/?#=" })
         assertEquals("gemini-2.5-pro..evilx1y", odd)

@@ -11,7 +11,8 @@ import java.util.Locale
 
 enum class AiProvider(val label: String, val defaultModel: String) {
     GEMINI("Google Gemini", "gemini-2.5-flash"),
-    CLAUDE("Anthropic Claude", "claude-sonnet-5-5"),
+    // 4.4.0: Claude answers voice turns now, so the default is the fast current Haiku; a model saved in AI setup wins.
+    CLAUDE("Anthropic Claude", "claude-haiku-5-5"),
 }
 
 /** One message in a conversation. [fromUser] false means the AI said it. */
@@ -31,6 +32,8 @@ data class AiOptions(
     val functions: List<Map<String, Any?>>? = null,
     val thinking: Map<String, Any?>? = null,
     val audio: Pair<ByteArray, String>? = null,
+    /** 4.4.0: Claude's output_config.effort for voice turns ([ClaudeEffort]); null sends none. */
+    val effort: String? = null,
 )
 
 /**
@@ -73,6 +76,30 @@ object KeepAlive {
 
     /** The cheap GET that opens a connection to Gemini (no key sent; the answer is read and thrown away). */
     const val WARM_URL = "https://generativelanguage.googleapis.com/"
+
+    /**
+     * 4.4.0 (the 4.3.0 log: a 1.3 s and a 2.0 s WAV both sat until the 15 s limit): a pooled connection that has been
+     * idle this long may have been dropped silently by the mobile network; the request then goes out on it and no
+     * answer ever comes. Older than this, a fresh connection is made (one TLS handshake, about 0.2-0.4 s).
+     */
+    const val STALE_MS = 10_000L
+
+    fun stale(lastIoAt: Long, now: Long): Boolean = lastIoAt == 0L || now - lastIoAt > STALE_MS || now < lastIoAt
+
+    /**
+     * 4.4.0: a request with a time limit of at least [GUARD_NEEDS_MS] that has no response headers [GUARD_MS] in is
+     * closed and sent once more on a fresh connection with the time left. 0: no guard.
+     */
+    const val GUARD_MS = 3_500L
+    const val GUARD_NEEDS_MS = 5_000L
+
+    fun headerGuardMs(timeoutMs: Long): Long = if (timeoutMs >= GUARD_NEEDS_MS) GUARD_MS else 0L
+
+    /** The error code [AiClient] gives a request the header guard closed (the app's own, never an HTTP status). */
+    const val STALE_CODE = -2
+
+    /** 4.4.0: the same for Anthropic when Claude will answer the turn. */
+    const val CLAUDE_WARM_URL = "https://api.anthropic.com/"
 }
 
 /** A spoken or written language: name for people, BCP 47 tag for speech engines. */
@@ -274,15 +301,18 @@ object AiWire {
                     add("Content-Type" to "application/json")
                     if (claudeFallbackSupported(m)) add("anthropic-beta" to CLAUDE_FALLBACK_BETA)
                 },
-                claudeBody(m, system, turns, imageJpeg),
+                claudeBody(m, system, turns, imageJpeg, tools = if (tools) claudeTools(opts.functions ?: GEMINI_FUNCTIONS) else null, effort = opts.effort),
             )
         }
     }
 
     // ---------------- 3.7: transcribing the glasses' own audio ----------------
 
-    /** The model that transcribes the glasses' data-link audio (Claude doesn't take audio). */
-    const val TRANSCRIBE_MODEL = "gemini-2.5-flash"
+    /**
+     * The model that transcribes the glasses' data-link audio (Claude doesn't take audio) when discovery found none.
+     * 4.4.0: Flash-Lite (transcription needs no reasoning; it answers sooner) instead of Flash.
+     */
+    const val TRANSCRIBE_MODEL = "gemini-2.5-flash-lite"
     /** What Gemini says when the clip has no speech in it. */
     const val NO_SPEECH = "(no speech)"
 
@@ -292,10 +322,15 @@ object AiWire {
     /** 4.0: the function calls in a Gemini answer (docs/SIMPLE-COMMANDS.md §3). */
     fun parseGeminiCalls(body: String): List<FnCall> = FnCalls.parse(body)
 
-    /** A Gemini request with a WAV clip inline (audio/wav, base64) and the transcribe instruction. */
-    /** 4.3.0: [thinking] off by default for transcription ([Thinking.config]); null sends the model's default. */
+    /**
+     * A Gemini request with a clip inline ([mime]: the glasses' own Ogg Opus, or WAV) and the transcribe instruction.
+     * [thinking] off by default for transcription ([Thinking.config]); null sends the model's default.
+     * 4.4.0 (the 15 s stall in the 4.3.0 log): the answer is capped at [maxTokens] (a short command needs a few dozen
+     * tokens; with no cap a model that starts repeating itself writes until its default limit), and temperature 0 is
+     * sent only to 2.x models: Gemini 3 models are meant to run at their default temperature and can loop below it.
+     */
     fun geminiTranscribe(apiKey: String, wav: ByteArray, languageName: String, model: String = TRANSCRIBE_MODEL, mime: String = "audio/wav",
-                         thinking: Map<String, Any?>? = Thinking.config(model)): AiHttpRequest {
+                         thinking: Map<String, Any?>? = Thinking.config(model), maxTokens: Int = SttPlan.maxOutputTokens(0)): AiHttpRequest {
         val key = apiKey.trim()
         if (key.isEmpty()) throw AiException("Add your ${AiProvider.GEMINI.label} key first.")
         val body = Json.write(
@@ -309,7 +344,7 @@ object AiWire {
                         ),
                     )
                 ),
-                "generationConfig" to (if (thinking != null) mapOf("temperature" to 0, "thinkingConfig" to thinking) else mapOf("temperature" to 0)),
+                "generationConfig" to SttPlan.generationConfig(model, thinking, maxTokens),
             )
         )
         return AiHttpRequest(
@@ -318,6 +353,17 @@ object AiWire {
             body,
         )
     }
+
+    /** 4.4.0: the finish reason and token counts of a transcription answer, for the stage log ("STOP, 9 out, 0 thinking"). */
+    fun transcriptMeta(body: String): String? = runCatching {
+        val root = parseObject(body)
+        val finish = (((root["candidates"] as? List<*>)?.firstOrNull() as? Map<*, *>)?.get("finishReason") as? String) ?: "no finish reason"
+        val u = root["usageMetadata"] as? Map<*, *>
+        val out = (u?.get("candidatesTokenCount") as? Number)?.toLong()
+        val think = (u?.get("thoughtsTokenCount") as? Number)?.toLong() ?: 0L
+        val inTok = (u?.get("promptTokenCount") as? Number)?.toLong()
+        finish + (out?.let { ", $it out" } ?: "") + ", $think thinking" + (inTok?.let { ", $it in" } ?: "")
+    }.getOrNull()
 
     /** The words Gemini heard, or null when it heard none (an empty answer or [NO_SPEECH]). */
     fun parseTranscript(body: String): String? {
@@ -376,7 +422,12 @@ object AiWire {
         return Json.write(body)
     }
 
-    fun claudeBody(model: String, system: String, turns: List<AiTurn>, imageJpeg: ByteArray?, stream: Boolean = false): String {
+    /**
+     * 4.4.0: [tools] are the app's functions as Claude tools ([claudeTools]); Claude picks one (tool_choice auto) or
+     * answers in words, exactly like Gemini's function calling. [effort] is output_config.effort ([ClaudeEffort]).
+     */
+    fun claudeBody(model: String, system: String, turns: List<AiTurn>, imageJpeg: ByteArray?, stream: Boolean = false,
+                   tools: List<Map<String, Any?>>? = null, effort: String? = null): String {
         val conv = normalize(turns)
         val messages = conv.mapIndexed { i, t ->
             val content: Any = if (imageJpeg != null && i == conv.lastIndex) {
@@ -396,10 +447,40 @@ object AiWire {
             "system" to system,
             "messages" to messages,
         )
+        if (!tools.isNullOrEmpty()) body["tools"] = tools
+        if (effort != null) body["output_config"] = mapOf("effort" to effort)
         if (claudeFallbackSupported(model)) body["fallbacks"] = "default"
         if (stream) body["stream"] = true
         return Json.write(body)
     }
+
+    /** 4.4.0: the app's function declarations (Gemini's shape) as Claude tools: name, description, input_schema. */
+    fun claudeTools(functions: List<Map<String, Any?>>): List<Map<String, Any?>> = functions.map { f ->
+        linkedMapOf(
+            "name" to f["name"],
+            "description" to f["description"],
+            "input_schema" to (f["parameters"] ?: mapOf("type" to "object", "properties" to emptyMap<String, Any?>())),
+        )
+    }
+
+    /** 4.4.0: the tool calls in a whole (non-streamed) Claude answer, in order. */
+    fun parseClaudeCalls(body: String): List<FnCall> = runCatching {
+        (parseObject(body)["content"] as? List<*>).orEmpty().mapNotNull { b ->
+            val m = b as? Map<*, *> ?: return@mapNotNull null
+            if (m["type"] != "tool_use") return@mapNotNull null
+            val name = (m["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            @Suppress("UNCHECKED_CAST")
+            FnCall(name, (m["input"] as? Map<String, Any?>) ?: emptyMap())
+        }
+    }.getOrDefault(emptyList())
+
+    /** The words of a Claude answer that may hold only tool calls (then ""). */
+    fun parseClaudeText(body: String): String = runCatching {
+        (parseObject(body)["content"] as? List<*>).orEmpty().mapNotNull { b ->
+            val m = b as? Map<*, *> ?: return@mapNotNull null
+            if (m["type"] == "text") m["text"] as? String else null
+        }.joinToString("").trim()
+    }.getOrDefault("")
 
     // ---------------- streaming (3.1) ----------------
 
@@ -416,13 +497,14 @@ object AiWire {
         image: ByteArray? = null, search: Boolean = false, opts: AiOptions = AiOptions(),
     ): AiHttpRequest {
         val gemini = provider == AiProvider.GEMINI
-        val base = build(provider, apiKey, model, system, turns, image, tools && gemini && !search, opts)
+        val base = build(provider, apiKey, model, system, turns, image, tools && !search, opts)
         val m = cleanModel(model, provider)
         val headers = base.headers + ("Accept" to "text/event-stream")
         return when (provider) {
             AiProvider.GEMINI -> base.copy(url = GEMINI_BASE + m + ":streamGenerateContent?alt=sse", headers = headers,
                 body = if (search) FeatureWire.searchBody(system, turns, opts.thinking) else base.body)
-            AiProvider.CLAUDE -> base.copy(headers = headers, body = claudeBody(m, system, turns, image, stream = true))
+            AiProvider.CLAUDE -> base.copy(headers = headers, body = claudeBody(m, system, turns, image, stream = true,
+                tools = if (tools && !search) claudeTools(opts.functions ?: GEMINI_FUNCTIONS) else null, effort = opts.effort))
         }
     }
 
@@ -462,25 +544,7 @@ object AiWire {
                 FnCalls.callsIn(root).forEach { out += StreamEvent.Call(it) }
                 (first["finishReason"] as? String)?.let { out += StreamEvent.Stop(it) }
             }
-            AiProvider.CLAUDE -> when (root["type"]) {
-                "content_block_delta" -> {
-                    val delta = root["delta"] as? Map<*, *>
-                    if (delta?.get("type") == "text_delta") (delta["text"] as? String)?.takeIf { it.isNotEmpty() }?.let { out += StreamEvent.Text(it) }
-                }
-                "message_delta" -> {
-                    val reason = (root["delta"] as? Map<*, *>)?.get("stop_reason") as? String
-                    if (reason == "refusal") out += StreamEvent.Failed("Claude declined to answer that. Try asking another way.")
-                    else if (reason != null) out += StreamEvent.Stop(reason)
-                }
-                "error" -> {
-                    val e = root["error"] as? Map<*, *>
-                    val type = e?.get("type") as? String
-                    out += StreamEvent.Failed(
-                        if (type == "overloaded_error") "Anthropic Claude is busy right now. Try again in a moment."
-                        else "Claude stopped: " + ((e?.get("message") as? String)?.let { clip(it) } ?: "unknown error") + "."
-                    )
-                }
-            }
+            AiProvider.CLAUDE -> out += ClaudeStream().feed(d)
         }
         return out
     }

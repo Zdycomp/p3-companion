@@ -28,10 +28,10 @@ object SettingsBackup {
         // Gallery
         "gallery_sort" to Kind.STRING, "gallery_cols" to Kind.INT,
         // Assistant (never the keys)
-        "ai_provider" to Kind.STRING, "reply_lang" to Kind.STRING, "tap_to_talk" to Kind.BOOL, "glasses_audio" to Kind.BOOL,
+        "answers_from" to Kind.STRING, "reply_lang" to Kind.STRING, "tap_to_talk" to Kind.BOOL, "glasses_audio" to Kind.BOOL,
         "speak_photo" to Kind.BOOL, "speak_chat" to Kind.BOOL, "tr_from" to Kind.STRING, "tr_to" to Kind.STRING,
         "tts_rate" to Kind.FLOAT, "tts_pitch" to Kind.FLOAT, "history_limit" to Kind.INT, "photo_presets" to Kind.STRING,
-        "speak_through" to Kind.STRING, "voice_commands" to Kind.BOOL, "keep_snapshots" to Kind.BOOL,
+        "voice_commands" to Kind.BOOL, "keep_snapshots" to Kind.BOOL,
         // 4.0
         "gemini_voice_on" to Kind.BOOL, "gemini_voice" to Kind.STRING, "gemini_stt" to Kind.BOOL, "hold_to_talk" to Kind.BOOL,
         "gemini_tts_model" to Kind.STRING, "enhance_photos" to Kind.BOOL, "enhance_strength" to Kind.FLOAT, "enhance_scale" to Kind.INT,
@@ -43,8 +43,8 @@ object SettingsBackup {
         // 4.2 (names, numbers and the apps chosen for reading stay on the phone)
         "taps_control" to Kind.STRING, "web_answers" to Kind.BOOL, "blur_faces" to Kind.BOOL,
         "parking_photo" to Kind.BOOL, "imperial_units" to Kind.BOOL, "clip_ring" to Kind.BOOL,
-        // 4.3.0: the microphone choice, the audio in the chat request and the experiments (Settings › Advanced)
-        "mic_choice" to Kind.STRING, "audio_in_request" to Kind.BOOL,
+        // 4.3.0: the microphone choice and the experiments (Settings › Advanced); 4.4.0 cut the audio in the chat request
+        "mic_choice" to Kind.STRING,
         *Experiment.values().map { it.key to Kind.BOOL }.filter { it.first != "clip_ring" && it.first != "live_burst" && it.first != "blur_faces" && it.first != "live_sharpen_live" }.toTypedArray(),
         // Privacy
         "app_lock" to Kind.BOOL, "lock_after" to Kind.INT, "secure_window" to Kind.BOOL, "hide_keys" to Kind.BOOL,

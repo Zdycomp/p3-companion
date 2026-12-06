@@ -62,9 +62,6 @@ class Next430Test {
     // ---- §2.3 phone recognizer first, audio in the chat request ----
 
     @Test fun phoneRecognizerFirstAndEarlyPartials() {
-        assertTrue(PhoneFirst.useRecognizer(available = true, holdToTalk = false))
-        assertFalse(PhoneFirst.useRecognizer(available = true, holdToTalk = true))
-        assertFalse(PhoneFirst.useRecognizer(available = false, holdToTalk = false))
         assertTrue(PhoneFirst.partialCommand(Match("glasses.photo")))
         assertFalse("a question needs the whole sentence", PhoneFirst.partialCommand(Match(FnCalls.ASK_VIEW, mapOf("question" to "what"))))
         assertFalse(PhoneFirst.partialCommand(Match("tr.say_in", mapOf("phrase" to "hi", "lang" to "Spanish"))))
@@ -72,37 +69,10 @@ class Next430Test {
         assertFalse(PhoneFirst.partialCommand(Match("util.timer", mapOf("note" to "x"))))
         assertFalse(PhoneFirst.partialCommand(null))
         assertEquals(350L, PhoneFirst.STABLE_MS)
-        assertTrue(PhoneFirst.fallBackToGemini(android.speech.SpeechRecognizer.ERROR_NO_MATCH))
-        assertFalse(PhoneFirst.fallBackToGemini(android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS))
     }
 
-    @Test fun audioRidesInTheChatOnlyWhenNothingNeedsTheWordsFirst() {
-        assertTrue(AudioInChat.allowed(chat = true, gemini = true, setting = true, tools = true, probe = false, confirm = false, frame = false))
-        assertFalse(AudioInChat.allowed(chat = true, gemini = false, setting = true, tools = true, probe = false, confirm = false, frame = false))
-        assertFalse(AudioInChat.allowed(chat = true, gemini = true, setting = false, tools = true, probe = false, confirm = false, frame = false))
-        assertFalse(AudioInChat.allowed(chat = true, gemini = true, setting = true, tools = true, probe = true, confirm = false, frame = false))
-        assertFalse(AudioInChat.allowed(chat = true, gemini = true, setting = true, tools = true, probe = false, confirm = true, frame = false))
-        assertFalse(AudioInChat.allowed(chat = true, gemini = true, setting = true, tools = true, probe = false, confirm = false, frame = true))
-        assertFalse(AudioInChat.allowed(chat = false, gemini = true, setting = true, tools = true, probe = false, confirm = false, frame = false))
-        assertTrue(AudioInChat.fallBack(AiException("bad", 400)))
-        assertTrue(AudioInChat.fallBack(AiException("too big", 413)))
-        assertFalse("a busy service is retried the usual way", AudioInChat.fallBack(AiException("busy", 503)))
-        assertFalse(AudioInChat.fallBack(RuntimeException("x")))
-        // The audio goes in the same user turn as the question.
-        val body = Json.parse(AiWire.geminiBody("S", listOf(AiTurn(true, AudioInChat.ASK)), null, tools = true,
-            audio = byteArrayOf(1, 2, 3) to "audio/ogg")) as Map<*, *>
-        val text = Json.write(body)
-        assertTrue(text.contains("audio/ogg") && text.contains("inline_data") && text.contains(AudioInChat.ASK))
-    }
-
-    @Test fun microphoneChoice() {
-        val auto = listOf(MicRoute.GLASSES_SPP, MicRoute.GLASSES_SCO, MicRoute.PHONE)
-        assertEquals(auto, MicPick.apply(auto, MicPick.forChoice(Prefs.MicChoice.AUTO)))
-        assertEquals(listOf(MicRoute.PHONE), MicPick.apply(auto, MicPick.forChoice(Prefs.MicChoice.PHONE)))
-        assertEquals(listOf(MicRoute.GLASSES_SCO, MicRoute.GLASSES_SPP, MicRoute.PHONE), MicPick.apply(auto, MicPick.forChoice(Prefs.MicChoice.GLASSES)))
-        // A forced glasses mic the app didn't plan still goes first; the phone stays the last resort.
-        assertEquals(listOf(MicRoute.GLASSES_SPP, MicRoute.PHONE), MicPick.apply(listOf(MicRoute.PHONE), MicRoute.GLASSES_SPP))
-    }
+    // 4.4.0: audio in the chat request and MicPick (Glasses put the silent call audio first) were cut; the mic order
+    // is VoicePlan.micOrder, tested in Voice440Test.
 
     @Test fun historyAnswersAreCapped() {
         assertEquals("short", HistoryCap.answer("short"))
@@ -163,20 +133,22 @@ class Next430Test {
     // ---- §0.2 Device check ----
 
     @Test fun deviceCheckPlanSkipsAndReport() {
-        assertEquals((1..17).map { "P$it" }, DeviceCheck.STEPS.map { it.id })
-        assertEquals(17, DeviceCheck.plan(emptyMap()).size)
+        // 4.4.0: the keys and Rick's three items first.
+        assertEquals(listOf("K1", "V1", "V2", "V3") + (1..17).map { "P$it" }, DeviceCheck.STEPS.map { it.id })
+        assertEquals(21, DeviceCheck.plan(emptyMap()).size)
         val p17 = DeviceCheck.STEPS.last()
         val reason = DeviceCheck.skipReason(p17, connected = true, geminiVoiceReady = false, claudeKey = false)
         assertTrue(reason!!.startsWith("not set up"))
-        assertNull(DeviceCheck.skipReason(p17, connected = false, geminiVoiceReady = false, claudeKey = true))
-        assertEquals("the glasses aren't connected", DeviceCheck.skipReason(DeviceCheck.STEPS[0], connected = false, geminiVoiceReady = true, claudeKey = true))
+        assertNull(DeviceCheck.skipReason(p17, connected = false, geminiVoiceReady = true, claudeKey = false))
+        val p1 = DeviceCheck.STEPS.first { it.id == "P1" }
+        assertEquals("the glasses aren't connected", DeviceCheck.skipReason(p1, connected = false, geminiVoiceReady = true, claudeKey = true))
         // Two setup skips take P17 out of the pass; a missing connection never does.
         val skipped = DeviceCheck.Result("P17", DeviceCheck.Verdict.SKIPPED, reason)
         val noLink = DeviceCheck.Result("P2", DeviceCheck.Verdict.SKIPPED, "the glasses aren't connected")
         val once = DeviceCheck.afterRun(emptyMap(), listOf(skipped, noLink))
         assertEquals(mapOf("P17" to 1), once)
         val twice = DeviceCheck.afterRun(once, listOf(skipped))
-        assertEquals(16, DeviceCheck.plan(twice).size)
+        assertEquals(20, DeviceCheck.plan(twice).size)
         assertEquals(1, DeviceCheck.leftOut(twice).size)
         assertEquals(emptyMap<String, Int>(), DeviceCheck.afterRun(twice, listOf(DeviceCheck.Result("P17", DeviceCheck.Verdict.PASS, "ok"))))
         // Evidence from the log.
@@ -201,18 +173,18 @@ class Next430Test {
         assertEquals(listOf("P2 Tap to talk on each mic: 1 of 2 mics worked: phone: answered; call audio: silent (measured)"), DeviceCheck.fixFirst(results))
     }
 
-    // ---- §4.1 Settings: 8 groups, 27 rows; Advanced one level down ----
+    // ---- §4.1 Settings: 8 groups, 28 rows (4.4.0: the Claude key); Advanced one level down ----
 
     private fun env(dynamic: Boolean = true) = SettingsSpec.Env("NovaSight P3 · connected · 76%", dynamic, "AIza••••abcd", null, "4.3.0")
 
-    @Test fun settingsHasEightGroupsAndTwentySevenRows() {
+    @Test fun settingsHasEightGroupsAndTwentyEightRows() {
         val p = Prefs(FakeSharedPreferences())
         val groups = SettingsSpec.main(p, env())
         assertEquals(listOf("Glasses", "Glasses buttons", "Voice and assistant", "Photos and live view", "Privacy", "Appearance", "Advanced", "About"),
             groups.map { it.title })
-        assertEquals(27, SettingsSpec.count(groups))
+        assertEquals(28, SettingsSpec.count(groups))
         // Android 11: no wallpaper colors row.
-        assertEquals(26, SettingsSpec.count(SettingsSpec.main(p, env(dynamic = false))))
+        assertEquals(27, SettingsSpec.count(SettingsSpec.main(p, env(dynamic = false))))
         val ids = groups.flatMap { it.rows }.map { it.id }
         assertEquals(ids.size, ids.toSet().size)
         val theme = groups.flatMap { it.rows }.first { it.id == SettingsSpec.THEME } as SettingRow.Choice
@@ -257,7 +229,6 @@ class Next430Test {
     @Test fun geminiVoiceIsOffByDefault() {
         val p = Prefs(FakeSharedPreferences())
         assertFalse(p.geminiVoiceOn)
-        assertTrue(p.audioInRequest)
         assertEquals(Prefs.MicChoice.AUTO, p.micChoice)
         assertTrue(Experiment.values().none { p.experiment(it) })
     }

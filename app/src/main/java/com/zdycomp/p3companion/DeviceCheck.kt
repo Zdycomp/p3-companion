@@ -25,7 +25,9 @@ object DeviceCheck {
     }
 
     /** How the runner can tell the result itself. */
-    enum class Auto { NONE, RECONNECT, VOICE_ROUTES, VOICE_BUTTON, REAR_BUTTON, BARGE_IN, PHOTOS, CLIPS, LIVE_FPS, MEMO, TONE, SETUP_ONLY }
+    enum class Auto { NONE, RECONNECT, VOICE_ROUTES, VOICE_BUTTON, REAR_BUTTON, BARGE_IN, PHOTOS, CLIPS, LIVE_FPS, MEMO, TONE, SETUP_ONLY,
+        /** 4.4.0: "Test both keys", voice chat, the voice assistant and the Claude link, each measured. */
+        KEYS, VOICE_CHAT, VOICE_ASSISTANT, CLAUDE_LINK }
 
     data class Step(
         val id: String,
@@ -45,9 +47,19 @@ object DeviceCheck {
     )
 
     val STEPS: List<Step> = listOf(
+        // 4.4.0: Rick's three items first, each its own line, after the keys they need.
+        Step("K1", "Test both keys", "4.4.0", "Nothing to do: I send a tiny request to each saved key, Claude's app functions, and a short clip to Gemini.",
+            "Every saved key answers; times and the exact error are in the line", Auto.KEYS, glasses = false),
+        Step("V1", VoiceItem.VOICE_CHAT.label, "4.4.0", "I start voice chat. Ask: what time is it. When I answer, ask: and what day is it.",
+            "Two questions heard and answered in one voice chat", Auto.VOICE_CHAT, glasses = false),
+        // The question needs an app function (the AI can't know the battery) and leaves this screen open.
+        Step("V2", VoiceItem.VOICE_ASSISTANT.label, "4.4.0", "Tap the glasses once, or press the glasses' voice button, and ask: how much battery do my glasses have.",
+            "Your words are heard, the AI chooses the app function and the battery is spoken", Auto.VOICE_ASSISTANT, glasses = false),
+        Step("V3", VoiceItem.CLAUDE_LINK.label, "4.4.0", "Nothing to do: this checks that your Claude key answered, with the app's functions.",
+            "Claude answered text and chose open_screen; voice turns are answered by Claude", Auto.CLAUDE_LINK, setup = Setup.CLAUDE, glasses = false),
         Step("P1", "Background link, reconnect", "1.2", "Lock the phone for 30 seconds, fold and unfold the glasses, then unlock and come back here.",
             "Connected again within 10 s, no tap needed", Auto.RECONNECT),
-        Step("P2", "Tap to talk on each mic", "1.4", "Each time I say go, say: what time is it. I switch the mic between three tries.",
+        Step("P2", "Tap to talk on each mic", "1.4", "Each time I say go, say: what time is it. I switch the mic between the tries.",
             "Each mic: words heard and the answer spoken", Auto.VOICE_ROUTES),
         Step("P3", "Voice button and photo button double press", "1.4", "Press the glasses' voice button once. Then double-press the photo button.",
             "One voice turn starts (not two); the double press shows what it sends", Auto.VOICE_BUTTON),
@@ -78,8 +90,8 @@ object DeviceCheck {
             "The tone plays from the glasses and the volume comes back after", Auto.TONE, listOf(Experiment.FIND_TONE)),
         Step("P16", "Low battery alert, app lock, hide in Recents", "1.6", "Lock the app in Settings › Privacy, leave the app and open it again.",
             "The lock asks for your fingerprint; Recents shows a blank card", glasses = false),
-        Step("P17", "Gemini's voice and Claude", "—", "Only when billing is on for Gemini's voice, or a Claude key is set.",
-            "Gemini's voice speaks a test line; Claude answers a question", Auto.SETUP_ONLY, glasses = false),
+        Step("P17", "Gemini's voice", "—", "Only when Gemini's voice is on and not refused for billing.",
+            "Gemini's voice speaks a test line", Auto.SETUP_ONLY, setup = Setup.BILLING, glasses = false),
     )
 
     /** The pass: every step that wasn't skipped twice for lack of a setup. */
@@ -92,14 +104,17 @@ object DeviceCheck {
      * Why [s] is skipped before it starts, or null when it can run: the glasses aren't connected, or (P17) neither
      * Gemini's voice with billing nor a Claude key is set up.
      */
-    fun skipReason(s: Step, connected: Boolean, geminiVoiceReady: Boolean, claudeKey: Boolean): String? = when {
+    fun skipReason(s: Step, connected: Boolean, geminiVoiceReady: Boolean, claudeKey: Boolean, anyKey: Boolean = true): String? = when {
         s.glasses && !connected -> "the glasses aren't connected"
-        s.auto == Auto.SETUP_ONLY && !geminiVoiceReady && !claudeKey -> "not set up (no billing for Gemini's voice, no Claude key)"
+        s.auto == Auto.SETUP_ONLY && !geminiVoiceReady -> "not set up (Gemini's voice is off or refused for billing)"
+        s.auto == Auto.CLAUDE_LINK && !claudeKey -> "not set up (no Claude key)"
+        s.auto == Auto.KEYS && !anyKey -> "not set up (no AI key saved)"
         else -> null
     }
 
     /** Whether a skip of [s] counts toward leaving the pass (a missing setup only, never a missing connection). */
-    fun setupSkip(s: Step, reason: String?): Boolean = s.auto == Auto.SETUP_ONLY && reason != null && reason.startsWith("not set up")
+    fun setupSkip(s: Step, reason: String?): Boolean = (s.auto == Auto.SETUP_ONLY || s.setup != null || s.auto == Auto.KEYS) &&
+        reason != null && reason.startsWith("not set up")
 
     /** The skip counts after a pass: each setup skip adds one; a step that ran starts again from 0. */
     fun afterRun(skips: Map<String, Int>, results: List<Result>): Map<String, Int> {
@@ -137,6 +152,73 @@ object DeviceCheck {
         val dropped = lines.count { "dropped (the same press as the glasses' voice button" in it }
         if (presses == 0) return null
         return Result("P3", Verdict.PASS, "voice button seen $presses time(s)" + if (dropped > 0) ", the same press's media key dropped $dropped time(s)" else "", auto = true)
+    }
+
+    // ---- 4.4.0: the three items, from the log lines the app writes ----
+
+    private val AI_LINE = Regex("AI: (Anthropic Claude|Google Gemini) \\(([^)]*)\\) (answered|chose ([^ ]+(?:, [^ ]+)*)|failed: .*) in (\\d+) ms")
+
+    /** One "AI: …" line read back: who, which model, what (answered, chose …, failed …), in how many ms. */
+    data class AiAnswer(val provider: String, val model: String, val what: String, val ms: Long, val search: Boolean = false) {
+        val failed: Boolean get() = what.startsWith("failed")
+        val claude: Boolean get() = provider == AiProvider.CLAUDE.label
+    }
+
+    fun aiAnswers(lines: List<String>): List<AiAnswer> = lines.mapNotNull { l ->
+        AI_LINE.find(l)?.let { m -> AiAnswer(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[5].toLongOrNull() ?: 0, "with Google Search" in l) }
+    }
+
+    /** Which mic and transcription the turns used, in a few words, from the log. */
+    fun micNote(lines: List<String>): String {
+        val glasses = lines.any { "Voice: Gemini wrote down" in it }
+        val fellBack = lines.count { "listens on the phone's mic for this turn" in it }
+        val phone = lines.any { "Voice mic: phone" in it || "phone mic (the phone's speech recognizer)" in it }
+        return when {
+            glasses && fellBack == 0 -> "glasses' mic, Gemini wrote it down"
+            glasses -> "glasses' mic; $fellBack turn(s) fell back to the phone's recognizer"
+            fellBack > 0 -> "the phone's recognizer after the glasses' mic gave no words"
+            phone -> "the phone's mic"
+            else -> "mic not logged"
+        }
+    }
+
+    /** V2: the voice assistant: the words reached the AI and it chose an app function. Null: still waiting. */
+    fun voiceAssistant(lines: List<String>, claudeKey: Boolean): Result? {
+        val answers = aiAnswers(lines)
+        answers.firstOrNull { it.failed }?.let { return Result("V2", Verdict.FAIL, "${it.provider} (${it.model}) ${it.what}; ${micNote(lines)}", auto = true) }
+        if (lines.any { "No mic worked" in it }) return Result("V2", Verdict.FAIL, "no mic worked", auto = true)
+        val chose = answers.firstOrNull { it.what.startsWith("chose") } ?: return null
+        if (claudeKey && !chose.claude) return Result("V2", Verdict.FAIL, "${chose.provider} answered although a Claude key is saved", auto = true)
+        return Result("V2", Verdict.PASS, "${chose.provider} (${chose.model}) ${chose.what} in ${chose.ms} ms; ${micNote(lines)}", auto = true)
+    }
+
+    /** V1: voice chat: two questions answered in one chat. Null: still waiting. */
+    fun voiceChat(lines: List<String>, claudeKey: Boolean): Result? {
+        val on = lines.any { "Voice chat on:" in it }
+        val answers = aiAnswers(lines)
+        answers.firstOrNull { it.failed }?.let { return Result("V1", Verdict.FAIL, "${it.provider} (${it.model}) ${it.what}; ${micNote(lines)}", auto = true) }
+        val ok = answers.filter { !it.failed }
+        if (on && ok.size >= 2) {
+            if (claudeKey && ok.any { !it.claude && !it.search }) return Result("V1", Verdict.FAIL, "a turn was answered by Gemini although a Claude key is saved", auto = true)
+            return Result("V1", Verdict.PASS, "${ok.size} turns answered by ${ok.first().provider} (" + ok.joinToString { "${it.ms} ms" } + "); ${micNote(lines)}", auto = true)
+        }
+        lines.firstOrNull { "Voice chat ended (" in it }?.let { l ->
+            return Result("V1", Verdict.FAIL, "voice chat ended after ${ok.size} answer(s): " + l.substringAfter("Voice chat ended (").substringBefore(")") + "; ${micNote(lines)}", auto = true)
+        }
+        if (lines.any { "No mic worked for voice chat" in it }) return Result("V1", Verdict.FAIL, "no mic worked for voice chat", auto = true)
+        return null
+    }
+
+    /** V3: the Claude link: both Claude key checks passed, and no voice turn of this pass went to Gemini instead. */
+    fun claudeLink(checks: List<KeyTest.Check>, hasClaude: Boolean, lines: List<String>): Result {
+        val base = KeyTest.claudeLink(checks, hasClaude)
+        if (base.verdict != Verdict.PASS) return base
+        val answers = aiAnswers(lines)
+        // A question about today goes to Gemini with Google Search by design; anything else must be Claude's.
+        val notClaude = answers.filter { !it.claude && !it.failed && !it.search }
+        if (notClaude.isNotEmpty()) return Result("V3", Verdict.FAIL, "Claude's key works, but ${notClaude.size} voice turn(s) were answered by Gemini", auto = true)
+        val voice = answers.count { it.claude && !it.failed }
+        return base.copy(note = base.note + if (voice > 0) "; $voice voice turn(s) answered by Claude" else "")
     }
 
     /** P4: the rear button arrived. */
@@ -268,7 +350,8 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         index++
         val s = current ?: run { finish(); return }
         logMark = g.logCount
-        val reason = DeviceCheck.skipReason(s, connected(), geminiVoiceReady(), prefs.aiKey(AiProvider.CLAUDE) != null)
+        val reason = DeviceCheck.skipReason(s, connected(), geminiVoiceReady(), prefs.aiKey(AiProvider.CLAUDE) != null,
+            prefs.aiKey(AiProvider.CLAUDE) != null || prefs.aiKey(AiProvider.GEMINI) != null)
         if (reason != null) {
             results += DeviceCheck.Result(s.id, DeviceCheck.Verdict.SKIPPED, reason)
             g.addLog("Device check: ${s.id} skipped ($reason)")
@@ -303,6 +386,10 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
             DeviceCheck.Auto.RECONNECT -> watchReconnect(token)
             DeviceCheck.Auto.VOICE_ROUTES -> voiceRoutes(token)
             DeviceCheck.Auto.LIVE_FPS -> liveFps(token)
+            DeviceCheck.Auto.KEYS -> keys(token)
+            DeviceCheck.Auto.CLAUDE_LINK -> suggest(DeviceCheck.claudeLink(keyChecks, prefs.aiKey(AiProvider.CLAUDE) != null, voiceLines))
+            DeviceCheck.Auto.VOICE_CHAT -> { a.withMic { a.assistant.startVoiceChat() }; poll(s, token) }
+            DeviceCheck.Auto.VOICE_ASSISTANT -> { a.assistant.skipOfflineOnce = true; poll(s, token) }
             else -> poll(s, token)
         }
     }
@@ -318,9 +405,15 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
             DeviceCheck.Auto.CLIPS -> DeviceCheck.clipsSaved(lines).takeIf { it >= 2 }?.let { DeviceCheck.Result(s.id, DeviceCheck.Verdict.PASS, "$it clips saved", auto = true) }
             DeviceCheck.Auto.MEMO -> if (DeviceCheck.memoSaved(lines)) DeviceCheck.Result(s.id, DeviceCheck.Verdict.PASS, "a memo was saved", auto = true) else null
             DeviceCheck.Auto.TONE -> if (lines.any { "Playing a loud tone" in it || "Found them" in it }) DeviceCheck.Result(s.id, DeviceCheck.Verdict.PASS, "the tone played (did you hear it?)", auto = true) else null
+            DeviceCheck.Auto.VOICE_CHAT -> DeviceCheck.voiceChat(lines, prefs.aiKey(AiProvider.CLAUDE) != null)
+            DeviceCheck.Auto.VOICE_ASSISTANT -> DeviceCheck.voiceAssistant(lines, prefs.aiKey(AiProvider.CLAUDE) != null)
             else -> null
         }
-        if (found != null && suggested == null) suggest(found)
+        if (found != null && suggested == null) {
+            if (s.auto == DeviceCheck.Auto.VOICE_CHAT || s.auto == DeviceCheck.Auto.VOICE_ASSISTANT) voiceLines += lines
+            if (s.auto == DeviceCheck.Auto.VOICE_CHAT) a.assistant.endVoiceChat("the Device check step is done")
+            suggest(found)
+        }
         main.postDelayed({ poll(s, token) }, 500)
     }
 
@@ -344,11 +437,29 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         main.postDelayed({ watchReconnect(token) }, 250)
     }
 
-    // ---- P2: one voice turn on each mic ----
+    // ---- 4.4.0: K1, the keys; their checks feed V3 (the Claude link) ----
+    private val keyChecks = ArrayList<KeyTest.Check>()
+    /** The voice steps' log lines, for V3 (which provider answered the voice turns). */
+    private val voiceLines = ArrayList<String>()
+
+    private fun keys(token: Int) {
+        notes += "Testing both keys…"
+        changed()
+        Thread {
+            val checks = runCatching { KeyTestRun.run(prefs) { line -> main.post { g.addLog(line) } } }.getOrElse { emptyList() }
+            main.post {
+                if (token != stepToken) return@post
+                keyChecks.clear(); keyChecks += checks
+                checks.forEach { notes += KeyTest.line(it) }
+                suggest(KeyTest.keysResult(checks))
+            }
+        }.start()
+    }
+
+    // ---- P2: one voice turn on each mic (4.4.0: the phone and the glasses' data link; call audio is out of voice) ----
     private fun voiceRoutes(token: Int) {
         val mics = buildList {
             add(MicRoute.PHONE)
-            if (connected() && a.assistant.route.headsetConnected()) add(MicRoute.GLASSES_SCO)
             if (connected() && prefs.aiKey(AiProvider.GEMINI) != null) add(MicRoute.GLASSES_SPP)
         }
         val tries = ArrayList<DeviceCheck.VoiceTry>()
@@ -409,7 +520,8 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         val header = listOf(
             "Phone: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}",
             "Glasses: ${g.model ?: "?"}, firmware ${g.firmware ?: "?"}, ${if (connected()) "connected" else "not connected"}",
-            "Gemini key: ${if (prefs.aiKey(AiProvider.GEMINI) != null) "set" else "not set"}; AI: ${prefs.aiProvider.label}; " +
+            "Gemini key: ${if (prefs.aiKey(AiProvider.GEMINI) != null) "set" else "not set"}; Claude key: ${if (prefs.aiKey(AiProvider.CLAUDE) != null) "set" else "not set"}; " +
+                AiRoute.line(prefs.answersFrom, prefs.aiKey(AiProvider.GEMINI) != null, prefs.aiKey(AiProvider.CLAUDE) != null) + " " +
                 "microphone: ${prefs.micChoice.label}; Gemini's voice: ${if (prefs.geminiVoiceOn) "on" else "off"}",
             "Low battery alert at ${if (prefs.lowBatteryAt == 0) "off" else "${prefs.lowBatteryAt}%"}; app lock: ${if (prefs.appLock) "on" else "off"}; " +
                 "hide in Recents: ${if (prefs.secureWindow) "on" else "off"}",

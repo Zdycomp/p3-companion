@@ -65,64 +65,20 @@ class VoiceTest(private val a: AppHost, private val line: (String) -> Unit, priv
             recognize(MicRoute.PHONE, null, networkFirst = false) { ok, what, _ ->
 
                 results[MicRoute.PHONE] = ok to what
-                next { sco() }
+                next { spp() }
             }
         }
     }
 
-    // ---------------- 2. the glasses through call audio (SCO) ----------------
+    // 4.4.0: the glasses through call audio (SCO) was cut: silent on every try (RMS -120/-94 dBFS in the 4.3.0 log).
 
-    private fun sco() {
-        line("2. Glasses mic through call audio (SCO)")
-        when {
-            !prefs.useGlassesAudio -> { line("SKIP  glasses audio is off in Settings"); spp(); return }
-            !route.headsetConnected() -> { line("SKIP  the glasses aren't connected as the phone's Bluetooth headset"); spp(); return }
-        }
-        scoWith(AudioRoute.methodOrder(null, prefs.scoMethod, Build.VERSION.SDK_INT), 0, null)
-    }
-
-    private fun methodName(m: String) = if (m == AudioRoute.COMM) "setCommunicationDevice" else "startBluetoothSco"
-
-    private fun scoWith(methods: List<String>, i: Int, lastWhy: String?) {
-        val m = methods.getOrNull(i)
-        if (m == null) {
-            results[MicRoute.GLASSES_SCO] = false to (lastWhy ?: "the call audio didn't open")
-            line("FAIL  glasses call audio: ${lastWhy ?: "didn't open"}")
-            next { spp() }
-            return
-        }
-        line("INFO  opening call audio with ${methodName(m)} (up to ${AudioRoute.SCO_WAIT_MS / 1000} s)")
-        route.acquire({ up ->
-            route.lastReport?.let { line("INFO  $it") }
-            if (!up) { route.release(); main.postDelayed({ scoWith(methods, i + 1, "no SCO link signal") }, 400); return@acquire }
-            line("INFO  recording 3 s: say anything now")
-            MicCapture.record(a.context, route.glassesInput(), 3_000, callAudio = true) { take ->
-                line(level(take))
-                VoiceClips.save(a.context, VoiceClips.SCO, take.samples)?.let { line("INFO  saved %.1f s of the call audio for Play back".format(Locale.US, VoiceClips.seconds(it))) }
-                if (take.db < Level.SILENT_DB) {
-                    route.release()
-                    main.postDelayed({ scoWith(methods, i + 1, "silent (RMS %.0f dBFS) with ${methodName(m)}".format(Locale.US, take.db)) }, 600)
-                    return@record
-                }
-                route.rememberWorking()
-                // 3.7: the recognizer records the call-audio mic itself (the glasses are the call device);
-                // Google's network recognizer first, then the on-phone one.
-                recognize(MicRoute.GLASSES_SCO, null, networkFirst = true) { ok, what, _ ->
-                    route.release()
-                    results[MicRoute.GLASSES_SCO] = ok to "$what, ${methodName(m)}"
-                    next { spp() }
-                }
-            }
-        }, onlyMethod = m)
-    }
-
-    // ---------------- 3. the glasses over the data link (5750, Opus) ----------------
+    // ---------------- 2. the glasses over the data link (5750, Opus) ----------------
 
     private fun spp() {
-        line("3. Glasses mic over the data link (5750, Opus)")
+        line("2. Glasses mic over the data link (5750, Opus)")
         if (g.state != XkGlasses.State.READY) { line("SKIP  the glasses aren't connected (or are busy)"); finish(); return }
         line("INFO  starting the glasses' mic stream (it can take about 4 s)")
-        val s = GlassesMicStream(g)
+        val s = GlassesMicStream(g, VoicePlan.FIRST_SOUND_MS)
         s.start { err ->
             if (err != null) {
                 line("FAIL  $err")

@@ -146,17 +146,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getString("recognizer_test_summary", null)
         set(v) = sp.edit().putString("recognizer_test_summary", v).apply()
 
-    enum class SpeakThrough { FAST, CALL }
-
-    /**
-     * Where spoken answers play. FAST: 3.3, a voice answer plays at once on the call link the mic opened
-     * (no switch to media audio), which is let go right after; anything else on the media stream.
-     * CALL: the hands-free call link stays up for the whole session, like before 3.1.
-     */
-    var speakThrough: SpeakThrough
-        get() = enumOr(sp.getString("speak_through", null), SpeakThrough.FAST)
-        set(v) = sp.edit().putString("speak_through", v.name).apply()
-
     /** Offline voice commands ("take a photo", "battery") are handled before asking the AI. */
     var voiceCommands: Boolean
         get() = sp.getBoolean("voice_commands", true)
@@ -173,9 +162,19 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
 
     // ---------- Assistant ----------
 
+    /**
+     * Who answers. 4.4.0: no longer one hidden choice (4.3.0's default Gemini never called a saved Claude key): it
+     * follows the saved keys and [answersFrom] ([AiRoute.answers]): Claude when its key is saved, else Gemini.
+     * Setting it sets the override.
+     */
     var aiProvider: AiProvider
-        get() = enumOr(sp.getString("ai_provider", null), AiProvider.GEMINI)
-        set(v) = sp.edit().putString("ai_provider", v.name).apply()
+        get() = AiRoute.answers(answersFrom, aiKey(AiProvider.GEMINI) != null, aiKey(AiProvider.CLAUDE) != null) ?: AiProvider.GEMINI
+        set(v) { answersFrom = if (v == AiProvider.CLAUDE) AnswersFrom.CLAUDE else AnswersFrom.GEMINI }
+
+    /** 4.4.0: Settings › Advanced › AI › "Answers from": Automatic (default), Claude or Gemini. */
+    var answersFrom: AnswersFrom
+        get() = enumOr(sp.getString("answers_from", null), AnswersFrom.AUTO)
+        set(v) = sp.edit().putString("answers_from", v.name).apply()
 
     /** API keys stay in this private storage only and are never shown in full. */
     fun aiKey(provider: AiProvider = aiProvider): String? =
@@ -208,6 +207,11 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     var geminiTextAuto: String?
         get() = sp.getString("gemini_text_auto", null)?.takeIf { it.isNotBlank() }
         set(v) = sp.edit().putString("gemini_text_auto", v?.let { AiWire.cleanModel(it, AiProvider.GEMINI) }).apply()
+
+    /** 4.4.0: the model that writes down speech (the newest Flash-Lite found), or null before the list was read. */
+    var geminiSttAuto: String?
+        get() = sp.getString("gemini_stt_auto", null)?.takeIf { it.isNotBlank() }
+        set(v) = sp.edit().putString("gemini_stt_auto", v?.let { AiWire.cleanModel(it, AiProvider.GEMINI) }).apply()
 
     /** The speech (TTS) model found in the model list, or null before it was read. */
     var geminiTtsAuto: String?
@@ -581,11 +585,6 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     var stayConnected: Boolean
         get() = connectOnLaunch && autoReconnect && keepConnectedInBackground
         set(v) { sp.edit().putBoolean("connect_on_launch", v).putBoolean("auto_reconnect", v).putBoolean("keep_bg", v).apply() }
-
-    /** 4.3.0: a clip Gemini would transcribe goes inside the chat request instead (one round trip, not two). */
-    var audioInRequest: Boolean
-        get() = sp.getBoolean("audio_in_request", true)
-        set(v) = sp.edit().putBoolean("audio_in_request", v).apply()
 
     /** Colors from the wallpaper (Android 12+). */
     var dynamicColor: Boolean

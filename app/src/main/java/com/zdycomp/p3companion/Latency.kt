@@ -78,13 +78,13 @@ class VoiceStamps {
     }
 }
 
-/** 4.3.0 (plan §2.3): the phone's recognizer first for the phone and call-audio mics. Pure Kotlin. */
+/**
+ * 4.3.0 (plan §2.3): the phone's recognizer on the phone's mic. 4.4.0: it is the only listener there (the app's own
+ * WAV recording sent to Gemini after a recognizer miss was cut: it was the path that stalled 15 s). Pure Kotlin.
+ */
 object PhoneFirst {
     /** A partial that is a whole offline command ends the listen when it stays the same this long (not the 700 ms). */
     const val STABLE_MS = 350L
-
-    /** The recognizer listens first whenever there is one; hold to talk keeps the app's own recording. */
-    fun useRecognizer(available: Boolean, holdToTalk: Boolean): Boolean = available && !holdToTalk
 
     /**
      * Whether a partial's [match] may end the listen early: a command, but not one that takes free words after it
@@ -98,56 +98,6 @@ object PhoneFirst {
 
     private val OPEN_ENDED = setOf("tr.say_in", "mem.save", "mem.ask", "log.add", "nav.to", "gallery.describe_last", FnCalls.ASK_VIEW)
     private val FREE_SLOTS = setOf("question", "phrase", "note", "q", "place", "what")
-
-    /** After the recognizer heard nothing (or broke), Gemini listens once more on the same mic. */
-    fun fallBackToGemini(code: Int): Boolean = code in setOf(
-        android.speech.SpeechRecognizer.ERROR_NO_MATCH, android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-        android.speech.SpeechRecognizer.ERROR_CLIENT, android.speech.SpeechRecognizer.ERROR_SERVER,
-        android.speech.SpeechRecognizer.ERROR_NETWORK, android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY, -1,
-    )
-}
-
-/** 4.3.0 (plan §2.3): the glasses' audio inside the chat request, one round trip instead of two. Pure Kotlin. */
-object AudioInChat {
-    /** The user turn's text when the question is the attached audio. */
-    const val ASK = "Answer the spoken question in the attached audio."
-    /** The system prompt's extra rule. */
-    const val RULE = "The user's question is the attached audio clip: listen to it and answer that, or call a function for it. " +
-        "If the clip has no clear speech, say you didn't catch that, in one short sentence."
-    /** The chat line until the parallel transcript arrives. */
-    const val PLACEHOLDER = "(spoken question; writing it down…)"
-    const val UNHEARD = "(spoken question)"
-
-    /**
-     * Only a chat turn to Gemini with the app's functions, when nothing needs the words before the request: not the
-     * Device check's voice step ([probe]), not a waiting yes or no, not look with me (a picture rides already).
-     */
-    fun allowed(chat: Boolean, gemini: Boolean, setting: Boolean, tools: Boolean, probe: Boolean, confirm: Boolean, frame: Boolean): Boolean =
-        chat && gemini && setting && tools && !probe && !confirm && !frame
-
-    /** A failure that the two-step way may not share (the request was refused), so that turn is asked again that way. */
-    fun fallBack(e: Throwable): Boolean = e is AiException && e.httpCode in setOf(400, 413, 415, 422, 500)
-}
-
-/** 4.3.0: Settings › Microphone: Automatic keeps the app's order; Phone or Glasses put that first. Pure Kotlin. */
-object MicPick {
-    fun forChoice(c: Prefs.MicChoice): MicRoute? = when (c) {
-        Prefs.MicChoice.AUTO -> null
-        Prefs.MicChoice.PHONE -> MicRoute.PHONE
-        Prefs.MicChoice.GLASSES -> MicRoute.GLASSES_SCO
-    }
-
-    /**
-     * [routes] with [first] tried first. The phone stays as the last resort; Phone alone uses only the phone. Glasses
-     * puts [first] ahead, then the other glasses mic the app had, then the phone.
-     */
-    fun apply(routes: List<MicRoute>, first: MicRoute?): List<MicRoute> = when (first) {
-        null -> routes
-        MicRoute.PHONE -> listOf(MicRoute.PHONE)
-        MicRoute.GLASSES_SCO, MicRoute.GLASSES_SPP -> {
-            (listOf(first) + routes.filter { it != MicRoute.PHONE && it != first } + MicRoute.PHONE).distinct()
-        }
-    }
 }
 
 /** 4.3.0 (plan §2.4): each stored answer is capped for the request (less prefill), the screen keeps it whole. */
