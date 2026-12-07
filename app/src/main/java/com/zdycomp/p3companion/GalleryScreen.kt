@@ -472,6 +472,9 @@ class GalleryScreen(private val a: MainActivity) : Screen {
         }
     }
 
+    /** 4.4.1: the activity is gone: the thumbnail threads end. */
+    fun shutdown() { runCatching { loader.shutdownNow() } }
+
     override fun onHidden() {
         grid?.let { firstVisible = it.firstVisiblePosition }
         grid = null

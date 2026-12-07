@@ -719,4 +719,7 @@ object LiveResync {
     /** May this picture go to the decoder? [gapAgeMs] is how long ago a picture was dropped (null: no gap). */
     fun mayDecode(waitingForKey: Boolean, entry: Boolean, gapAgeMs: Long?, maxWaitMs: Long = MAX_WAIT_MS): Boolean =
         !waitingForKey || entry || (gapAgeMs != null && gapAgeMs >= maxWaitMs)
+
+    /** 4.4.1: when the wait for a key picture started: the first drop's time, kept through later drops (0: none yet). */
+    fun gapStart(current: Long, now: Long): Long = if (current == 0L) now else current
 }

@@ -380,7 +380,8 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         waitingFor = null
         main.removeCallbacks(poll)
         now = why?.let { "Stopped." } ?: "Finished."
-        saved?.let { HardwareKeys.onGesture = it.onGesture; a.glasses.onButtonPush = it.button }
+        // 4.4.1: the on-screen handlers go back only while the app is on screen (never into the background).
+        saved?.let { if (HardwareKeys.foreground) { HardwareKeys.onGesture = it.onGesture; a.glasses.onButtonPush = it.button } }
         saved = null
         HardwareKeys.keyTap = null
         HardwareKeys.pinned = false

@@ -119,7 +119,20 @@ object GlassesEvents {
         if (prev == XkGlasses.State.CONNECTING && state != prev) {
             activity()?.connectionFeedback(state == XkGlasses.State.READY)
         }
+        // 4.4.1: "find my glasses": the drop is saved whether or not the app is on screen (4.4.0 only while it was).
+        if (LastSeen.dropped(prev, state) && prefs.experiment(Experiment.FIND_TONE)) main.post { saveLastSeen() }
         checkBattery(battery, g.charging == true)
+    }
+
+    /** Where and when the glasses were last connected: the time at once, with the phone's place when it can be read. */
+    private fun saveLastSeen() {
+        val memory = FeatureStores.memory(app)
+        fun put(loc: android.location.Location?) {
+            val now = System.currentTimeMillis()
+            FeatureStores.io.execute { runCatching { memory.putSingle(MemoryEntry(memory.newId(now), now, MemoryKind.GLASSES_SEEN, "the glasses disconnected", null, null,
+                loc?.latitude, loc?.longitude, loc?.accuracy, null, null)) } }
+        }
+        if (PhonePlace.allowed(app)) PhonePlace.current(app, 6_000, 50f) { loc -> put(loc) } else put(null)
     }
 
     private fun checkBattery(level: Int?, charging: Boolean) {

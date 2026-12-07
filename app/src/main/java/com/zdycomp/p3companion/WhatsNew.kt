@@ -2,15 +2,31 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.4.0"
+    const val VERSION = "4.4.1"
 
     val headlines = listOf(
-        "Both your keys work now: Claude answers and runs the app for you, Gemini writes down what you say through the glasses",
-        "Voice chat and the voice assistant listen through the glasses' own mic; if Gemini doesn't get your words in 6 seconds, the phone listens instead",
-        "\"Test both keys\" in AI setup, and the Device check has its own pass or fail line for voice chat, the voice assistant and the Claude link",
+        "Fixes for 37 bugs found in 4.4.0, most of them in voice: the glasses' mic is used again after live view, voice chat no longer stops after a minute, and a busy Gemini no longer turns its voice off",
+        "If Gemini can't use the glasses' audio, it gets one more try as a plain recording before the phone listens",
+        "The Device check gives every step a real pass, fail or skip with the reason, and keeps going when the screen is rebuilt",
     )
 
     val details = listOf(
+        "4.4.1" to listOf(
+            "After live view closed, the app thought it was still open, so every question used the phone's mic. Fixed.",
+            "Voice chat on the phone's mic ended itself after a minute. It now keeps going while you talk.",
+            "A \"too many requests\" answer from Google (429) is now just \"busy\" for that one answer. It no longer turns Gemini's voice off or tells you to set up billing. Only a real billing refusal does.",
+            "If the glasses' mic fails twice in a row, it rests for 10 minutes (or until the glasses reconnect) and is then tried again. Before, it stayed off for good.",
+            "Gemini's slower answers are no longer cut off. If no answer comes on an old connection, a second request goes out on a fresh one and the first answer wins.",
+            "If Gemini refuses the glasses' audio or hears nothing in it, the same words are sent once as a plain recording, then the phone listens.",
+            "Device check: the voice chat step asks two questions only the AI can answer, and ends its voice chat before the next step. Every measured step now gives a pass or fail with the reason (or times out and says what it looked for). Skipping a step while it's being read out no longer runs it during the next step. \"Answers from: Gemini\" is no longer a failure. The reconnect step measures only the lock you do for it. \"Hide in Recents\" no longer resets the check. The live view step counts pictures shown on screen.",
+            "Voice chat: a photo answer no longer ends it, a tap sends your words on the glasses' mic, it moves to the phone's mic if the glasses' sound stops, and \"clear the chat\" says \"Cleared.\" and keeps going.",
+            "Hold to talk on the phone's mic keeps listening through pauses until you let go.",
+            "Live view: comes back after the screen is rebuilt, never freezes more than 2 seconds waiting for a key picture, says when the glasses stay busy, and recording starts right away.",
+            "Photos: a lost piece no longer spoils the retry, and a photo taken with the glasses' button during an app photo is saved after it.",
+            "In the background, the rear and voice buttons no longer run the tap's action. Leaving the full glasses test no longer leaves its button handlers running.",
+            "\"Where did I park\" and \"find my glasses\" point using true north. \"Find my glasses\" remembers where they dropped even with the app closed.",
+            "Smaller fixes: the reconnect loop stops after 3 minutes, the mic closes when voice chat ends, \"set a timer right now\" isn't sent to web search, the Recording dot stops pulsing when it's gone, and a closed app no longer keeps live view or its screens running.",
+        ),
         "4.4.0" to listOf(
             "Your Claude key is used now. With both keys saved, Claude answers every question and does things in the app when you ask (take a photo, open the gallery, set a timer…), and Gemini only writes down what you said. With one key, that key does everything it can. Settings › Advanced › AI › \"Answers from\" can pick Claude or Gemini instead of Automatic.",
             "Claude's model is the one you saved; if none, the fast Claude Haiku 5.5. Questions about today (weather, news) still go to Gemini with Google Search when its key is saved.",

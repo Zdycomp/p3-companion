@@ -186,6 +186,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         if (session != null && m == Mode.CHAT) { sessionTap(); return }
         if (phase != Phase.IDLE) { tapWhileBusy(); return }
         holding = hold
+        holdStartedAt = SystemClock.elapsedRealtime()
+        holdParts.clear()
         releasedEarly = false
         listeningLive = false
         micLevelDb = -120.0
@@ -222,14 +224,14 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
      * 4.4.0: the mics for a question or voice chat ([VoicePlan.micOrder]): the glasses' data-link mic, then the phone.
      * Call audio is never used; live view stays open (the phone's mic listens then).
      */
-    private fun micPlan(session: Boolean, forced: MicRoute? = null): List<MicRoute> {
+    private fun micPlan(session: Boolean, forced: MicRoute? = null, log: Boolean = true): List<MicRoute> {
         val ready = glasses.state == XkGlasses.State.READY
         val live = glasses.preview != XkGlasses.Preview.OFF
         val gem = prefs.aiKey(AiProvider.GEMINI) != null
         val d = if (ready) routeDecision(session) else null
         val policyPhone = d?.order == listOf(MicRoute.PHONE) && !live
         val order = VoicePlan.micOrder(ready, prefs.useGlassesAudio, gem, prefs.micChoice, policyPhone, forced, live)
-        if (order.first() == MicRoute.PHONE && ready) glasses.addLog("Voice mic: the phone's mic (" +
+        if (log && order.first() == MicRoute.PHONE && ready) glasses.addLog("Voice mic: the phone's mic (" +
             VoicePlan.phoneWhy(ready, prefs.useGlassesAudio, gem, prefs.micChoice, live, d?.why) + ")")
         return order
     }
@@ -278,10 +280,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     }
 
     /** The mic the next question starts with. */
-    fun plannedMic(): MicRoute = VoiceChoice.routeOrder(
-        prefs.micRouteScores, route.headsetConnected(),
-        linked = sppLinked(), useGlasses = prefs.useGlassesAudio,
-    ).first()
+    fun plannedMic(): MicRoute = micPlan(session = false, log = false).first()
 
     /**
      * How the glasses' data-link audio becomes words here: Gemini, or not at all. 4.3.0: piping it into the phone's
@@ -558,6 +557,34 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     /** 4.3.0: a partial that matched an offline command; the listen ends once it stays the same for [PhoneFirst.STABLE_MS]. */
     private var partialMatch: Runnable? = null
 
+    /** 4.4.1: hold to talk on the phone's recognizer: the words of each listen so far, and when the hold started. */
+    private val holdParts = ArrayList<String>()
+    private var holdStartedAt = 0L
+
+    /** Hold to talk still held after the recognizer ended at a pause: listen again (true), keeping what was heard. */
+    private fun holdGoesOn(my: Int, m: Mode, feed: (() -> AudioFeed?)?, text: String?): Boolean {
+        if (!holding || my != turn || SystemClock.elapsedRealtime() - holdStartedAt >= HoldText.MAX_MS) return false
+        text?.trim()?.takeIf { it.isNotEmpty() }?.let { holdParts += it }
+        partial = HoldText.join(holdParts, null).ifEmpty { null }
+        changed()
+        main.postDelayed({
+            if (my != turn || phase != Phase.LISTENING) return@postDelayed
+            if (holding) listenNow(my, m, feed) else holdReleased(my, m)
+        }, 120)
+        return true
+    }
+
+    /** Let go between two listens: what was heard while holding is the question. */
+    private fun holdReleased(my: Int, m: Mode) {
+        val all = HoldText.join(holdParts, null)
+        holdParts.clear()
+        listeningLive = false
+        if (all.isEmpty()) { add(log(m), Who.ERROR, Speech.errorText(SpeechRecognizer.ERROR_NO_MATCH)); endTurn(); return }
+        stamp(VoiceStamps.Stage.END); stamp(VoiceStamps.Stage.TRANSCRIPT)
+        stamps.path = "phone recognizer (hold to talk)"
+        heard(my, m, all)
+    }
+
     private fun listenNow(my: Int, m: Mode, feed: (() -> AudioFeed?)?) {
         val lines = log(m)
         val tag = Languages.byName(when (m) {
@@ -572,12 +599,12 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 if (my != turn) return@listen
                 stamp(VoiceStamps.Stage.SPEECH)
                 if (prefs.voiceCommands && VoiceCommands.isEarlyStop(text)) { stop(); return@listen }
-                partial = text; changed()
+                partial = if (holdParts.isEmpty()) text else HoldText.join(holdParts, text); changed()
                 // 4.3.0: a partial that is a whole offline command ends the listen once it stays put (no 700 ms wait).
                 partialMatch?.let { main.removeCallbacks(it) }
                 partialMatch = null
                 val runner = commands
-                if (m == Mode.CHAT && runner != null && pendingConfirm == null && NoKey.commandsOn(prefs.voiceCommands, hasKey()) &&
+                if (m == Mode.CHAT && !holding && runner != null && pendingConfirm == null && NoKey.commandsOn(prefs.voiceCommands, hasKey()) &&
                     PhoneFirst.partialCommand(runCatching { VoiceCommands.match(text, runner.state()) }.getOrNull())) {
                     val check = Runnable { if (my == turn && phase == Phase.LISTENING && partial == text) { stamp(VoiceStamps.Stage.END); speech.finishListening() } }
                     partialMatch = check
@@ -587,16 +614,24 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             onResult = { text ->
                 if (my != turn) return@listen
                 partialMatch?.let { main.removeCallbacks(it) }; partialMatch = null
+                // 4.4.1: hold to talk ends only when let go; a pause just ends this listen (4.4.0 ended the question).
+                if (holdGoesOn(my, m, feed, text)) return@listen
+                listeningLive = false
+                val words = HoldText.join(holdParts, text).ifEmpty { text }
+                holdParts.clear()
                 stamp(VoiceStamps.Stage.END); stamp(VoiceStamps.Stage.TRANSCRIPT)
                 stamps.path = "phone recognizer"
                 session?.misses = 0
                 stopSpp()
                 routeNow?.let { scoreRoute(it, true) }
-                heard(my, m, text)
+                heard(my, m, words)
             },
             onError = { msg, code ->
                 if (my != turn) return@listen
                 partialMatch?.let { main.removeCallbacks(it) }; partialMatch = null
+                listeningLive = false
+                if ((code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) && holdGoesOn(my, m, feed, null)) return@listen
+                if (holdParts.isNotEmpty()) { holdReleased(my, m); return@listen }
                 stopSpp()
                 lastVoiceError = speech.lastErrorDetail?.let { "$msg ($it)" } ?: msg
                 micNote?.let { glasses.addLog("Voice: that try used the $it mic") }
@@ -828,12 +863,12 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val ss = session ?: return
         session = null
         micStarting = false
-        // A turn still on its way (being written down, thought about or spoken) is cancelled with the chat.
-        if (phase != Phase.IDLE) { turn++; speech.stopSpeaking(); phase = Phase.IDLE; partial = null }
+        // A turn still on its way (heard, written down, thought about or spoken) is cancelled with the chat. 4.4.1: the
+        // phone's recognizer too (4.4.0's cancel sat behind a check that could never be true, so the mic stayed open).
+        if (phase != Phase.IDLE) { turn++; speech.cancelListening(); speech.stopSpeaking(); phase = Phase.IDLE; partial = null }
         main.removeCallbacks(sessionNext)
         synchronized(ss.lock) { ss.capturing = false }
         ss.stream?.stop()
-        if (phase == Phase.LISTENING) { turn++; speech.cancelListening(); phase = Phase.IDLE; partial = null }
         level(-120.0)
         glasses.addLog("Voice chat ended ($why) after ${ss.turnsDone} turn(s)")
         add(chat, Who.NOTE, "Voice chat ended ($why).")
@@ -864,6 +899,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         mode = Mode.CHAT
         phase = Phase.LISTENING
         partial = if (barge) "(go ahead…)" else "(voice chat: listening…)"
+        // 4.4.1: a tap sends the glasses' turn (4.4.0 kept this set from an earlier phone listen, so taps did nothing).
+        listeningLive = false
         changed()
         when (ss.route) {
             MicRoute.GLASSES_SPP -> synchronized(ss.lock) {
@@ -878,7 +915,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 ss.capTurn = my
                 ss.capturing = true
                 ss.bargePosted = false
-            }
+            }.also { watchStall(ss, my) }
             MicRoute.PHONE, MicRoute.GLASSES_SCO -> {
                 // 4.4.0: voice chat on the phone: its recognizer, turn after turn (no recording sent as WAV).
                 routeNow = MicRoute.PHONE
@@ -886,6 +923,35 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 listenNow(my, Mode.CHAT, null)
             }
         }
+    }
+
+    /**
+     * 4.4.1: while a glasses turn listens, a stream that sends no sound for [ChatStall.MS] (a dropped link, a stalled
+     * stream) moves voice chat to the phone's mic, or ends it (4.4.0 stayed on "listening…" for good).
+     */
+    private fun watchStall(ss: ChatSession, my: Int) {
+        val since = SystemClock.elapsedRealtime()
+        val watch = object : Runnable {
+            override fun run() {
+                if (session !== ss || my != turn || phase != Phase.LISTENING) return
+                val s = ss.stream
+                val linked = glasses.state == XkGlasses.State.READY || glasses.state == XkGlasses.State.BUSY
+                if (!ChatStall.stalled(s == null || s.isStopped, linked, s?.lastPcmAt ?: 0L, since, SystemClock.elapsedRealtime())) {
+                    main.postDelayed(this, 1_000); return
+                }
+                val why = if (!linked) "the glasses' link dropped" else "the glasses' mic stream went silent"
+                turn++
+                synchronized(ss.lock) { ss.capturing = false }
+                phase = Phase.IDLE
+                partial = null
+                level(-120.0)
+                if (!speech.recognitionAvailable()) { endVoiceChat(why); return }
+                glasses.addLog("Voice chat: moving to the phone's mic ($why)")
+                endVoiceChatQuietly()
+                sessionReady(ChatSession(MicRoute.PHONE, why).also { session = it })
+            }
+        }
+        main.postDelayed(watch, 1_000)
     }
 
     /** Leaves the current session without the "ended" note (moving to another mic). */
@@ -1125,7 +1191,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         // 4.2 live web answers: a question about current facts gets Google Search instead of the app's functions.
         // 4.4.0: that goes to Gemini whenever its key is saved, even when Claude answers everything else.
         val gemKey = prefs.aiKey(AiProvider.GEMINI) != null
-        val search = m == Mode.CHAT && AiRoute.webSearch(gemKey, prefs.webAnswers, WebAnswers.looksCurrent(text), frame != null)
+        // 4.4.1: not when the words name something the app does ("set a timer right now"): that needs the functions.
+        val search = m == Mode.CHAT && WebSearchGate.wanted(gemKey, prefs.webAnswers, text, frame != null)
         // 4.4.0: who answers ([AiRoute]): Claude when its key is saved (Settings › Advanced › Answers from), else Gemini.
         val provider = if (search) AiProvider.GEMINI else answerProvider()
         val key = prefs.aiKey(provider) ?: ""
@@ -1300,7 +1367,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
     /** "How do you say … in …": one translation, spoken in that language's voice, not kept in the history. */
     fun sayIn(phrase: String, language: String) {
-        if (phase != Phase.IDLE) stop()
+        if (phase != Phase.IDLE) { if (session != null) dropChatTurn() else stop() }
         if (!hasKey()) { note(needKey(voice = true)); return }
         val my = ++turn
         mode = Mode.CHAT
@@ -1334,7 +1401,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
     /** Reads any text aloud in the reply language, through the glasses when they're the headset. */
     fun readAloud(text: String) {
-        if (phase != Phase.IDLE) stop()
+        // 4.4.1: during voice chat only the turn that listens is dropped; the chat goes on after the answer (4.4.0's
+        // stop() ended voice chat whenever a photo answer came in).
+        if (phase != Phase.IDLE) { if (session != null) dropChatTurn() else stop() }
         val my = ++turn
         mode = Mode.READ_ALOUD
         phase = Phase.SPEAKING
@@ -1353,6 +1422,24 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         }
         // 4.4.0: always media audio (call audio was cut from the voice path).
         main.post { go(false) }
+    }
+
+    /**
+     * 4.4.1: drops the voice-chat turn that's listening (or speaking) without ending the chat; the next [endTurn] (after
+     * whatever is said now) listens again.
+     */
+    private fun dropChatTurn() {
+        val ss = session ?: return
+        turn++
+        synchronized(ss.lock) { ss.capturing = false }
+        main.removeCallbacks(sessionNext)
+        partialMatch?.let { main.removeCallbacks(it) }; partialMatch = null
+        holdParts.clear()
+        speech.cancelListening()
+        speech.stopSpeaking()
+        phase = Phase.IDLE
+        partial = null
+        level(-120.0)
     }
 
     private fun tune() {
@@ -1394,6 +1481,13 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
     /** Lets go of the glasses' call link at once (Live view needs it free). 4.4.0: the voice path holds none. */
     fun releaseAudio() {}
+
+    /** 4.4.1: "clear the chat" by voice: the conversation goes, the turn (and voice chat) goes on to say "Cleared." */
+    fun clearHistory() {
+        chat.clear()
+        history.clear()
+        changed()
+    }
 
     fun clearChat() {
         if (mode == Mode.CHAT && phase != Phase.IDLE) stop()

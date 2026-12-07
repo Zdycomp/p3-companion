@@ -142,8 +142,15 @@ object PhonePlace {
         main.postDelayed({ finish() }, maxWaitMs)
     }
 
-    /** The phone's compass heading in degrees (0 = north), or null without a sensor or a reading in 1.5 s. */
-    fun heading(ctx: Context, done: (Double?) -> Unit) {
+    /**
+     * The phone's compass heading in degrees (0 = north), or null without a sensor or a reading in 1.5 s. 4.4.1: from
+     * true north, like [Geo.bearing]: the sensor gives magnetic north, so [at]'s declination is added (about 14° west in
+     * Rhode Island; 4.4.0 left it out, so "o'clock" answers were often an hour off).
+     */
+    fun heading(ctx: Context, at: Location?, done: (Double?) -> Unit) {
+        val decl = at?.let { runCatching {
+            android.hardware.GeomagneticField(it.latitude.toFloat(), it.longitude.toFloat(), it.altitude.toFloat(), System.currentTimeMillis()).declination.toDouble()
+        }.getOrNull() } ?: 0.0
         val sm = ctx.getSystemService(SensorManager::class.java)
         val sensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: run { main.post { done(null) }; return }
         val readings = ArrayList<Double>()
@@ -156,7 +163,7 @@ object PhonePlace {
                 // Circular mean of the readings.
                 done(if (readings.isEmpty()) null else {
                     val sx = readings.sumOf { Math.sin(Math.toRadians(it)) }; val cx = readings.sumOf { Math.cos(Math.toRadians(it)) }
-                    (Math.toDegrees(Math.atan2(sx, cx)) + 360) % 360
+                    Compass.trueHeading((Math.toDegrees(Math.atan2(sx, cx)) + 360) % 360, decl)
                 })
             }
         }

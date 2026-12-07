@@ -349,8 +349,13 @@ class GlassesMicStream(private val glasses: XkGlasses, private val firstAudioMs:
 
     private var checkFirst: (() -> Unit)? = null
 
+    /** 4.4.1: when the last decoded sound came (elapsedRealtime), so a voice-chat turn can tell a stalled stream. */
+    @Volatile var lastPcmAt = 0L
+        private set
+
     private fun onPcm(pcm: ShortArray) {
         if (stopped) return
+        lastPcmAt = android.os.SystemClock.elapsedRealtime()
         if (!gotAudio) { gotAudio = true; main.post { checkFirst?.invoke() } }
         ring.add(pcm)
         listeners.forEach { runCatching { it(pcm) } }

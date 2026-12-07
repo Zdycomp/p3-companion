@@ -63,10 +63,7 @@ class FeatureRunner(private val a: AppHost) {
         val was = lastState
         lastState = st
         val connectedNow = st == XkGlasses.State.READY || st == XkGlasses.State.BUSY
-        if (was == XkGlasses.State.READY && st == XkGlasses.State.IDLE && prefs.experiment(Experiment.FIND_TONE)) {
-            if (PhonePlace.allowed(ctx)) PhonePlace.current(ctx, 6_000, 50f) { loc -> memory.putSingle(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", loc)) }
-            else memory.putSingle(entry(MemoryKind.GLASSES_SEEN, "the glasses disconnected", null))
-        }
+        // 4.4.1: where they were last seen is recorded by GlassesEvents (app-wide), not here: this runs only on screen.
         HardwareKeys.refresh(ctx, assistant.voiceChatOn, prefs.mediaKeysAlways)
         if (!connectedNow && lookOn && st == XkGlasses.State.IDLE) stopLook("the glasses disconnected")
     }
@@ -199,7 +196,7 @@ class FeatureRunner(private val a: AppHost) {
             a.withLocation {
                 PhonePlace.current(ctx, 6_000, 25f) { here ->
                     if (here == null) { say("I couldn't get your location." + (spot.place?.let { " You parked near $it." } ?: "")); return@current }
-                    PhonePlace.heading(ctx) { heading ->
+                    PhonePlace.heading(ctx, here) { heading ->
                         val what = if (spot.kind == MemoryKind.PARKING) "your car" else "the spot"
                         say(Geo.spokenTo(what, here.latitude, here.longitude, spot.lat!!, spot.lon!!, heading, prefs.imperialUnits) +
                             (spot.place?.let { " It's near $it." } ?: "") + " Say \"take me to my car\" for walking directions.")
@@ -315,7 +312,7 @@ class FeatureRunner(private val a: AppHost) {
         val ago = when { mins < 2 -> "just now"; mins < 90 -> "$mins minutes ago"; else -> "${mins / 60} hours ago" }
         return reply("The glasses were last connected $ago" + (seen.place?.let { ", near $it" } ?: "") + ".", after = {
             if (seen.hasFix && PhonePlace.allowed(ctx)) PhonePlace.current(ctx, 5_000, 30f) { here ->
-                if (here != null) PhonePlace.heading(ctx) { h -> say(Geo.spokenTo("That place", here.latitude, here.longitude, seen.lat!!, seen.lon!!, h, prefs.imperialUnits)) }
+                if (here != null) PhonePlace.heading(ctx, here) { h -> say(Geo.spokenTo("That place", here.latitude, here.longitude, seen.lat!!, seen.lon!!, h, prefs.imperialUnits)) }
             }
         })
     }

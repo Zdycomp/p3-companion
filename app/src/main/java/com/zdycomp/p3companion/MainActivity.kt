@@ -556,8 +556,13 @@ class MainActivity : Activity(), AppHost {
         refresh()
     }
 
-    /** 4.2: watches the link while the app is in the background with the media keys kept. */
-    private var bgKeys: XkGlasses.Listener? = null
+    /**
+     * 4.2: watches the link while the app is in the background with the media keys kept. 4.4.1: kept per process
+     * ([Companion.bgKeysListener]), so the next activity removes the last one's (4.4.0 added one per swipe-away).
+     */
+    private var bgKeys: XkGlasses.Listener?
+        get() = bgKeysListener
+        set(v) { bgKeysListener = v }
 
     override fun onStart() {
         super.onStart()
@@ -606,6 +611,9 @@ class MainActivity : Activity(), AppHost {
     }
 
     override fun onStop() {
+        // 4.4.1: the Full glasses test ends first, so the handlers it hands back are cleared below (4.4.0 ended it after
+        // and left the on-screen key handlers running in the background).
+        (screens.getOrNull(SCREEN_FULL_TEST) as? FullTestScreen)?.left()
         if (GlassesEvents.foreground?.get() === this) GlassesEvents.foreground = null
         glasses.removeListener(glassesListener)
         glasses.onTouch = null
@@ -624,12 +632,25 @@ class MainActivity : Activity(), AppHost {
             val keep = (HardwareKeys.worksInBackground() || featureOn) && HardwareKeys.glassesConnected()
             if (keep) {
                 val fr = java.lang.ref.WeakReference(features)
-                HardwareKeys.onGesture = { g -> backgroundKeyGesture(app, fr.get(), g) }
+                val gl = glasses
+                val bgMain = Handler(Looper.getMainLooper())
+                // 4.4.1: the rear button's C101 and the voice button's 5760 still arrive in the background; a play/pause
+                // that is the same press as either is dropped there too (4.4.0 ran the tap's action for both).
+                val filter = BackgroundKeyFilter(gl.voiceButton)
+                val run = { g: Gesture ->
+                    if (g != Gesture.REAR_BUTTON || GestureMap.actionFor(Prefs(app).gestureMap, g) != HwAction.NOTHING) backgroundKeyGesture(app, fr.get(), g)
+                }
+                gl.onTouchEvent = { node, _ -> if (node == "C101") filter.c101(SystemClock.elapsedRealtime()).forEach(run) }
+                HardwareKeys.onGesture = { g ->
+                    val out = filter.key(g, SystemClock.elapsedRealtime())
+                    if (out.isEmpty() && !filter.waiting) gl.addLog("Gesture in the background: ${g.label} dropped (the same press as the rear or voice button)")
+                    out.forEach(run)
+                    if (filter.waiting) bgMain.postDelayed({ filter.poll(SystemClock.elapsedRealtime()).forEach(run) }, filter.holdMs + 20)
+                }
                 // The keys go back to the music app if the glasses disconnect while the app is in the background.
                 bgKeys?.let { glasses.removeListener(it) }
-                bgKeys = XkGlasses.Listener { main.post { HardwareKeys.refresh(app, false, Prefs(app).mediaKeysAlways) } }.also { glasses.addListener(it) }
+                bgKeys = XkGlasses.Listener { bgMain.post { HardwareKeys.refresh(app, false, Prefs(app).mediaKeysAlways) } }.also { glasses.addListener(it) }
             }
-            (screens.getOrNull(SCREEN_FULL_TEST) as? FullTestScreen)?.left()
             (screens.getOrNull(SCREEN_DEVICE_CHECK) as? DeviceCheckScreen)?.left()
         }
         assistant.onVoiceChatChanged = null
@@ -651,6 +672,21 @@ class MainActivity : Activity(), AppHost {
             glasses.pause()
         }
         super.onStop()
+    }
+
+    /**
+     * 4.4.1: the activity is gone (swiped from Recents while the service keeps the process): the screen on show lets go
+     * of the app-wide objects (live view closes, listeners go), and nothing posted for it runs any more. 4.4.0 had no
+     * onDestroy, so a gone activity kept rebuilding its screens and live view kept streaming.
+     */
+    override fun onDestroy() {
+        if (::screens.isInitialized) {
+            if (current in screens.indices) runCatching { screens[current].onHidden() }
+            (screens.getOrNull(TAB_GALLERY) as? GalleryScreen)?.shutdown()
+        }
+        glasses.removeListener(glassesListener)
+        main.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     private var tapWaiting = false
@@ -1323,6 +1359,9 @@ class MainActivity : Activity(), AppHost {
         private const val REQ_BACKUP_SAVE = 46
         private const val REQ_BACKUP_OPEN = 47
         private const val REQ_SPEECH = 48
+
+        /** 4.4.1: the background key watcher of the last activity that left (see [bgKeys]). */
+        private var bgKeysListener: XkGlasses.Listener? = null
 
         const val TAB_HOME = 0
         const val TAB_GLASSES = TAB_HOME

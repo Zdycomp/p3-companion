@@ -132,6 +132,11 @@ object DeviceCheck {
         else -> "its evidence"
     }
 
+    /** 4.4.1: P17 plays Gemini's voice preview itself; [error] is what went wrong, or null when it played. */
+    fun geminiVoice(error: String?): Result =
+        if (error == null) Result("P17", Verdict.PASS, "Gemini's voice played its test line (did you hear it?)", auto = true)
+        else Result("P17", Verdict.FAIL, error, auto = true)
+
     fun timedOut(id: String, a: Auto, ms: Long): Result = Result(id, Verdict.FAIL, "nothing measured in ${ms / 1000} s (looked for ${lookedFor(a)})", auto = true)
 
     /** 4.4.1: the line a step marked by hand gets: who marked it, and what was measured when that differs. */
@@ -497,6 +502,10 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
             DeviceCheck.Auto.CLAUDE_LINK -> suggest(DeviceCheck.claudeLink(keyChecks, prefs.aiKey(AiProvider.CLAUDE) != null, voiceLines, expectClaude()))
             DeviceCheck.Auto.VOICE_CHAT -> { a.withMic { a.assistant.startVoiceChat() }; poll(s, token, since) }
             DeviceCheck.Auto.VOICE_ASSISTANT -> { a.assistant.skipOfflineOnce = true; poll(s, token, since) }
+            // 4.4.1: P17 plays the test line itself (4.4.0 only waited for a mark).
+            DeviceCheck.Auto.SETUP_ONLY -> a.assistant.speech.previewGemini(prefs.geminiVoice, Languages.byName(prefs.replyLanguage).tag) { err ->
+                main.post { if (token == stepToken) suggest(DeviceCheck.geminiVoice(err)) }
+            }
             else -> poll(s, token, since)
         }
     }

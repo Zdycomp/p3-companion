@@ -94,6 +94,15 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
     private var recorder: PreviewRecorder? = null // mux thread only
     private var mic: MicAac? = null
     @Volatile private var closed = false
+    /**
+     * 4.4.1: the units since the last key picture (from the reader thread, numbered by [received]): a rebuilt screen's
+     * new Surface starts from them (4.4.0 dropped the replayed key picture before the Surface existed: black until the
+     * next IDR) and a recording starts from them (4.4.0 waited for the next key picture, which may never come).
+     */
+    private val sinceEntry = SinceEntry<VideoAu>(SinceEntry.MAX_UNITS)
+    /** The newest unit numbered [received] that went to the decoder (decoder thread) and to the recorder (mux thread). */
+    private var fedSeq = 0L
+    private var muxSeq = 0L
 
     init { mux.post { PreviewRecorder.cleanStale(ctx, album) } }
 
@@ -106,17 +115,20 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
         au.sps?.let { lastSps = it }
         au.pps?.let { lastPps = it }
         clipRing?.add(au)
-        if (queued.get() >= MAX_QUEUE) { dropped++; needKey = true } // about 0.3 s behind: skip to the next key frame
+        val seq = received
+        sinceEntry.add(seq, au, au.entry)
+        // About 0.3 s behind: skip to the next key frame (4.4.1: at most 2 s, like a dropped picture).
+        if (queued.get() >= MAX_QUEUE) { dropped++; resync() }
         else {
             queued.incrementAndGet()
-            dec.post { queued.decrementAndGet(); decode(au) }
+            dec.post { queued.decrementAndGet(); decode(au, seq) }
         }
         if (recordingSince != 0L) {
             if (muxQueued.get() > 300) {
                 mux.post { finishRecording("The phone couldn't keep up; the video so far was saved.") }
             } else {
                 muxQueued.incrementAndGet()
-                mux.post { muxQueued.decrementAndGet(); recorder?.write(au) }
+                mux.post { muxQueued.decrementAndGet(); record(seq, au) }
             }
         }
     }
@@ -126,14 +138,34 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
      * key picture, so the decoder waits for the next one, at most [LiveResync.MAX_WAIT_MS].
      */
     fun resync() {
-        gapAt = SystemClock.elapsedRealtime()
+        // 4.4.1: the 2 s count from the first drop (4.4.0 restarted it on every drop, so drops under 2 s apart froze it).
+        gapAt = LiveResync.gapStart(gapAt, SystemClock.elapsedRealtime())
         needKey = true
     }
 
-    /** One producer per Surface: the old decoder is released first. */
-    fun setSurface(s: Surface?) = dec.post { releaseCodec(); surface = s; needKey = true }
+    /**
+     * One producer per Surface: the old decoder is released first. 4.4.1: a new Surface starts from the units since the
+     * last key picture; with none kept while video flows, the 2 s wait for a key picture starts.
+     */
+    fun setSurface(s: Surface?) = dec.post {
+        releaseCodec(); surface = s; needKey = true
+        if (s != null) {
+            // A new decoder needs the key picture again, even when the old Surface already showed these units.
+            val held = sinceEntry.snapshot()
+            if (held.isNotEmpty() && held.size <= SinceEntry.MAX_REPLAY) { fedSeq = held.first().first - 1; held.forEach { (seq, au) -> decode(au, seq) } }
+            else if (received > 0) resync()
+        }
+    }
 
-    private fun decode(au: VideoAu) {
+    /** The mux thread: writes each unit once (a recording's start replays the units since the last key picture). */
+    private fun record(seq: Long, au: VideoAu) {
+        if (seq <= muxSeq) return
+        muxSeq = seq
+        recorder?.write(au)
+    }
+
+    private fun decode(au: VideoAu, seq: Long) {
+        if (seq <= fedSeq) return // already decoded from a new Surface's replay
         au.sps?.let { s ->
             if (!s.contentEquals(sps)) {
                 sps = s
@@ -142,13 +174,16 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
             }
         }
         au.pps?.let { pps = it }
+        // 4.4.1: no Surface yet: the unit stays in [sinceEntry] for the Surface to start from.
         val s = surface ?: return
+        fedSeq = seq
         val sp = sps ?: return
         val pp = pps ?: return
         // The decoder starts on an IDR, or on an intra picture carrying its own SPS and PPS (3.4).
         // Only a key picture starts the decoder; after a dropped picture (3.5) the running decoder waits for one, at most 2 s.
         val gap = gapAt.takeIf { it != 0L }?.let { SystemClock.elapsedRealtime() - it }
-        val mayGo = if (codec == null) !needKey || au.entry else LiveResync.mayDecode(needKey, au.entry, gap)
+        // 4.4.1: the 2 s escape holds whether or not a decoder is running (after a Surface change or an error too).
+        val mayGo = LiveResync.mayDecode(needKey, au.entry, gap)
         if (!mayGo) { waitingForKey++; return }
         try {
             val c = codec ?: MediaCodec.createDecoderByType("video/avc").also { c ->
@@ -175,7 +210,7 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
             gapAt = 0L
             drain(c)
             val i = c.dequeueInputBuffer(5_000)
-            if (i < 0) { dropped++; needKey = true; return }
+            if (i < 0) { dropped++; resync(); return }
             val b = c.getInputBuffer(i) ?: return
             if (b.capacity() < au.annexB.size) { dropped++; c.queueInputBuffer(i, 0, 0, 0, 0); return }
             b.clear()
@@ -187,7 +222,7 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
             scheduleDrain(DRAIN_TRIES)
         } catch (e: Exception) {
             releaseCodec()
-            needKey = true
+            resync()
         }
     }
 
@@ -248,12 +283,16 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
         val rate = m?.let { MicAac.RATE }
         val noMic = withMic && m == null
         mux.post {
+            // 4.4.1: the recording starts from the last key picture already received, not the next one.
+            val held = sinceEntry.snapshot()
             recorder = PreviewRecorder(ctx, album, rate) { uri, why ->
                 recordingSince = 0L
                 recordingAudio = false
                 val reason = if (noMic && uri != null) listOfNotNull(why, "The phone's mic couldn't start, so it has no sound.").joinToString(" ") else why
                 Handler(Looper.getMainLooper()).post { onDone(uri, reason) }
             }
+            muxSeq = 0L
+            held.forEach { (seq, au) -> record(seq, au) }
         }
     }
 

@@ -1,5 +1,58 @@
 # Changelog
 
+## 4.4.1 (versionCode 26)
+
+Rick said "Yes, build 4.4.1" to fixing all 37 bugs from the Dec 7, 2026 bug hunt (bug-hunt-2026-12-07/REPORT.md).
+Numbers below are the report's.
+
+**Voice path (1-6)**
+- 1: a 5710 = 02 after the app closed live view no longer marks live view busy (`LivePreviewState.onPush`).
+- 2: voice chat on the phone's mic stamps "last heard" on every heard turn, so it no longer ends after 60 s.
+- 3: a 429 is busy for that answer only (15 s pause of Gemini's voice), never billing, whatever its text says; only a
+  quota of 0 (`limit: 0`) or a 400/402/403 billing refusal locks. The answer text no longer says "billing" after a 429.
+  Error details are kept to 600 characters so the quota part is read.
+- 4: the glasses' data-link mic is never kept off by its score alone; after two failures in a row it rests 10 minutes
+  or until the next connect (`MicCooldown`), then is tried again.
+- 5: the transcription "no headers" guard counts from the end of the upload, never closes the first request, and only
+  runs on a reused connection: a second request goes out on a fresh connection alongside it and the first answer wins
+  (`AiClient.postHedged`). Per-host connection clocks (30), the warm-up stamps its host and runs as often as
+  connections go stale (31). The transcription's token cap has 1,024 tokens of room for thinking unless thinking is
+  fully off (`SttPlan.transcriptCap`), against "MAX_TOKENS, 0 out".
+- 6: a refused or empty Ogg is sent once as WAV (the decoded clip) inside the 6 s, then the phone's recognizer; a saved
+  Ogg refusal sends WAV first.
+
+**Device check (7-13)**
+- 7: V1 asks "tell me a short fact about the moon", then "and another one"; voice chat is ended before every next
+  step; offline command answers count; measured steps time out with a FAIL that says what they looked for.
+- 8: a step's watcher runs only for its own step token; a measured verdict counts only for its own step.
+- 9: V1-V3 expect Claude only when Claude is the one that answers (Answers from).
+- 10: P1 resets its leave/return times when it starts.
+- 11: "Hide in Recents" changes the window in place; the run lives in the process (`DeviceCheckRun.active`) and a
+  rebuilt screen re-attaches to it.
+- 12: P10 counts pictures shown on screen, for 10 s from the first one, and says how sharpening really ran.
+- 13: the app logs "Voice memo: saved", "Live view: Recording saved", "Live view: clip saved" and "Find my glasses:
+  playing a loud tone" where they happen; P9, P11 and P15 read those.
+
+**Other (14-37)**
+- 14: a photo answer (or "how do you say") during voice chat drops only the listening turn. 15: a glasses voice-chat
+  turn with no sound for 4 s (link dropped, stream stalled) moves to the phone's mic. 16: a tap sends the glasses' turn.
+- 17: a photo part's retry resets the link's media demux. 18: a button photo during an app photo waits for it.
+- 19: a new Surface starts from the units since the last key picture. 20: the 2 s key-picture wait covers every path
+  and counts from the first drop. 21: a busy open is decided from its reply and says so when it stays busy.
+- 22: in the background the rear button's C101 and the voice button's 5760 drop their play/pause. 23: the Full glasses
+  test ends before onStop clears the handlers. 24: hold to talk on the phone's recognizer listens again after each
+  pause until release. 25: a stop queued before a new glasses mic stream can't stop it. 26: words that name an app
+  action don't go to web search. 27: "find my glasses" saves the drop app-wide.
+- 28: ending voice chat cancels the phone's recognizer. 29: "clear the chat" by voice says "Cleared." and keeps voice
+  chat. 32: "Mic for the next question" uses the real mic plan. 33: the reconnect loop's 3-minute cap holds while
+  settling, and the retry count resets only after a link stays up 5 s. 34: recording starts from the last key picture.
+  35: MainActivity.onDestroy lets go of the screen on show, its posts and the gallery's threads; the background key
+  watcher is per process. 36: compass headings use true north (GeomagneticField declination). 37: the pulsing
+  Recording chip animates only while attached.
+
+Tests: EvidenceRegressionTest (4, all failed on 4.4.0) and Bugfix441Test (25); 489 JVM tests pass; server tests pass.
+Needs the phone and glasses: see the bugs marked "device" in the 4.4.1 report.
+
 ## 4.4.0 (versionCode 25)
 
 Rick's order: "the voice chat and the voice assistant [with] the two keys that I put in their API keys for Gemini and

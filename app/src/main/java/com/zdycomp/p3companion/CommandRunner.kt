@@ -140,7 +140,8 @@ class CommandRunner(private val a: AppHost) {
             photoQuestion("Translating.", "Read all the text in this photo and translate it into $lang. Answer in $lang.")
         }
         "ai.repeat" -> assistant.lastAiLine()?.let { Reply(it) } ?: Reply("Nothing to repeat yet.")
-        "ai.clear" -> { assistant.clearChat(); Reply("Cleared.") }
+        // 4.4.1: by voice the conversation is cleared without stopping the turn, so "Cleared." is said and voice chat goes on.
+        "ai.clear" -> { assistant.clearHistory(); Reply("Cleared.") }
 
         // ---- translation ----
         "tr.start" -> Reply("Go ahead, I'm listening in ${prefs.translateFrom}.", after = {

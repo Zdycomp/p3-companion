@@ -1949,6 +1949,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         if (state != State.READY) { main.post { done("the glasses aren't connected or are busy") }; return }
         audioBlocker()?.let { why -> main.post { done(why) }; return }
         micWillStart()
+        // 4.4.1: this stream's number: a stop queued before it (voice chat started right after a question) can't stop it.
+        val gen = micGate.started()
         micSink = onPacket
         micFramers.clear()
         micSource = null
@@ -1966,7 +1968,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 code != null && code != 0 -> "the glasses refused the mic stream (${Xk.errorText(code)})"
                 else -> null
             }
-            if (msg != null) stopMicNow(sendStop = r != null) else addLog("Glasses mic stream: 5750 accepted; looking for Opus packets")
+            if (msg != null) { if (micGate.stillCurrent(gen)) stopMicNow(sendStop = r != null) } else addLog("Glasses mic stream: 5750 accepted; looking for Opus packets")
             main.post { done(msg) }
         }
     }
@@ -2035,8 +2037,15 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     fun stopMicStream() {
         if (!micStreaming) return
         micSink = null
-        io.execute { stopMicNow(sendStop = true) }
+        val ticket = micGate.gen
+        io.execute {
+            // 4.4.1: a newer stream started meanwhile: its 5750 [01] follows, so this stop would only kill it.
+            if (micGate.stillCurrent(ticket)) stopMicNow(sendStop = true)
+            else addLog("Glasses mic stream: an older stop was skipped (a new stream started)")
+        }
     }
+
+    private val micGate = MicStreamGate()
 
     private fun stopMicNow(sendStop: Boolean) {
         if (!micStreaming) return

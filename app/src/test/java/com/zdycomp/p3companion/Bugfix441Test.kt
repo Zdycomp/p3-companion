@@ -139,6 +139,11 @@ class Bugfix441Test {
             assertEquals(DeviceCheck.Verdict.FAIL, r.verdict)
             assertTrue(r.note!!, r.note!!.contains("looked for"))
         }
+        // P17 measures itself too: it plays Gemini's voice line and says what went wrong.
+        assertEquals(DeviceCheck.Verdict.PASS, DeviceCheck.geminiVoice(null).verdict)
+        val bad = DeviceCheck.geminiVoice("Gemini's voice didn't work: HTTP 403")
+        assertEquals(DeviceCheck.Verdict.FAIL, bad.verdict)
+        assertTrue(bad.note!!.contains("403"))
     }
 
     @Test fun bug08_aMeasuredVerdictCountsOnlyForItsOwnStep() {
@@ -195,5 +200,169 @@ class Bugfix441Test {
         assertTrue(DeviceCheck.tonePlayed(listOf(DeviceCheck.LOG_FOUND)))
         // Spoken words alone (what 4.4.0 looked for) are not log lines.
         assertFalse(DeviceCheck.memoSaved(listOf("Command: Stop memo → Memo saved.")))
+    }
+
+    // ---------------- 14-37 ----------------
+
+    @Test fun bug15_aSilentGlassesStreamMovesVoiceChatOn() {
+        // Sound keeps coming: not stalled.
+        assertFalse(ChatStall.stalled(stopped = false, linked = true, lastPcmAt = 10_000, listenedSince = 8_000, now = 11_000))
+        // The link dropped, the stream stopped, or no sound for 4 s: stalled.
+        assertTrue(ChatStall.stalled(stopped = false, linked = false, lastPcmAt = 10_000, listenedSince = 8_000, now = 10_100))
+        assertTrue(ChatStall.stalled(stopped = true, linked = true, lastPcmAt = 10_000, listenedSince = 8_000, now = 10_100))
+        assertTrue(ChatStall.stalled(stopped = false, linked = true, lastPcmAt = 10_000, listenedSince = 8_000, now = 10_000 + ChatStall.MS + 1))
+        // A turn that just started gets the full time even if the last sound was earlier.
+        assertFalse(ChatStall.stalled(stopped = false, linked = true, lastPcmAt = 1_000, listenedSince = 20_000, now = 21_000))
+    }
+
+    private fun mediaFrame(fragment: Int, index: Int, data: ByteArray): Xk.Frame {
+        val p = ByteArray(4 + data.size)
+        p[0] = index.toByte(); p[1] = (index shr 8).toByte()
+        System.arraycopy(data, 0, p, 4, data.size)
+        return Xk.Frame(Xk.HEAD_MEDIA, 1, 0x8001, fragment, p)
+    }
+
+    @Test fun bug17_aPhotoPartRetryIsNotSpoiledByTheHalfElement() {
+        val elements = ArrayList<ByteArray>()
+        val broken = ArrayList<String>()
+        val demux = Xk.MediaDemux(onElement = { _, e -> elements += e }, onBroken = { _, why -> broken += why })
+        val part = byteArrayOf(Xk.MEDIA_PHOTO.toByte(), 1, 2, 3)
+        // Fragments 1 and 2 of an element arrive; its last one is lost. The retry resets the demux first.
+        demux.feed(mediaFrame(1, 0, part)); demux.feed(mediaFrame(2, 1, part))
+        demux.reset()
+        // The glasses send the whole element again: it comes through, nothing is reported broken.
+        demux.feed(mediaFrame(1, 0, part)); demux.feed(mediaFrame(2, 1, part)); demux.feed(mediaFrame(3, 2, part))
+        assertEquals(emptyList<String>(), broken)
+        assertEquals(1, elements.size)
+        assertEquals(12, elements[0].size)
+    }
+
+    @Test fun bug19_bug34_unitsSinceTheKeyPictureAreKept() {
+        val s = SinceEntry<String>(5)
+        s.add(1, "p1", entry = false)
+        assertTrue("nothing before the first key picture", s.snapshot().isEmpty())
+        s.add(2, "IDR", entry = true); s.add(3, "p3", entry = false); s.add(4, "p4", entry = false)
+        assertEquals(listOf(2L, 3L, 4L), s.snapshot().map { it.first })
+        assertEquals("IDR", s.snapshot().first().second)
+        // A new key picture starts the list again.
+        s.add(5, "IDR2", entry = true)
+        assertEquals(listOf("IDR2"), s.snapshot().map { it.second })
+        // Too long since the key picture: dropped (the decoder then waits 2 s at most).
+        for (i in 6L..10L) s.add(i, "p$i", entry = false)
+        assertTrue(s.snapshot().isEmpty())
+        assertTrue(SinceEntry.MAX_REPLAY <= SinceEntry.MAX_UNITS)
+    }
+
+    @Test fun bug20_theTwoSecondWaitCountsFromTheFirstDrop() {
+        var gapAt = 0L
+        // A drop every 500 ms (4.4.0 restarted the clock each time, so the picture froze for good).
+        for (t in listOf(1_000L, 1_500L, 2_000L, 2_500L, 3_000L)) gapAt = LiveResync.gapStart(gapAt, t)
+        assertEquals(1_000L, gapAt)
+        assertTrue(LiveResync.mayDecode(waitingForKey = true, entry = false, gapAgeMs = 3_000 - gapAt))
+        assertFalse(LiveResync.mayDecode(waitingForKey = true, entry = false, gapAgeMs = null))
+    }
+
+    @Test fun bug21_aBusyOpenIsDecidedByItsReply() {
+        assertEquals(XkGlasses.Preview.ON, LivePreviewState.verdict(0))
+        assertEquals(XkGlasses.Preview.ON, LivePreviewState.verdict(null))
+        assertEquals(XkGlasses.Preview.BUSY, LivePreviewState.verdict(2))
+        assertEquals(XkGlasses.Preview.UNSUPPORTED, LivePreviewState.verdict(4))
+        assertTrue(XkGlasses.BUSY_LINE.contains("busy"))
+    }
+
+    @Test fun bug22_inTheBackgroundTheRearAndVoiceButtonsDontRunTheTap() {
+        // The rear button: play/pause, then its C101 within 350 ms: only the rear button.
+        val vb = VoiceButton()
+        val f = BackgroundKeyFilter(vb)
+        assertTrue(f.key(Gesture.MEDIA_PLAY_PAUSE, 10_000).isEmpty())
+        assertEquals(listOf(Gesture.REAR_BUTTON), f.c101(10_100))
+        assertTrue(f.poll(10_000 + f.holdMs + 20).isEmpty())
+        // The C101 first, then its play/pause: dropped.
+        val g = BackgroundKeyFilter(VoiceButton())
+        g.c101(20_000)
+        assertTrue(g.key(Gesture.MEDIA_PLAY_PAUSE, 20_050).isEmpty())
+        assertTrue(g.poll(20_050 + g.holdMs + 20).isEmpty())
+        // The voice button's press (5760) and its media key: dropped.
+        val vb2 = VoiceButton()
+        assertEquals(VoiceButton.Verdict.GESTURE, vb2.on5760(1, 30_000))
+        assertTrue(BackgroundKeyFilter(vb2).key(Gesture.MEDIA_PLAY_PAUSE, 30_200).isEmpty())
+        // A real tap: runs once its hold is over.
+        val h = BackgroundKeyFilter(VoiceButton())
+        assertTrue(h.key(Gesture.MEDIA_PLAY_PAUSE, 40_000).isEmpty())
+        assertEquals(listOf(Gesture.MEDIA_PLAY_PAUSE), h.poll(40_000 + h.holdMs))
+    }
+
+    @Test fun bug24_holdToTalkKeepsEveryPart() {
+        assertEquals("set a timer for twelve minutes", HoldText.join(listOf("set a timer", " for twelve"), "minutes"))
+        assertEquals("open the gallery", HoldText.join(listOf("open the gallery"), null))
+        assertEquals("", HoldText.join(emptyList(), " "))
+        assertTrue(HoldText.MAX_MS >= 30_000)
+    }
+
+    @Test fun bug25_anOlderStopDoesNotKillANewMicStream() {
+        val gate = MicStreamGate()
+        gate.started() // the single question's stream
+        val ticket = gate.gen // stop() queues a stop for it
+        gate.started() // voice chat starts a new stream at once
+        assertFalse("the queued stop must not stop the new stream", gate.stillCurrent(ticket))
+        // A stop with nothing newer goes ahead.
+        assertTrue(gate.stillCurrent(gate.gen))
+    }
+
+    @Test fun bug26_appActionsAreNotSentToSearch() {
+        for (t in listOf("set a timer for the pizza right now, 12 minutes", "take a picture of the snow", "turn it up, the music's too loud right now"))
+            assertFalse(t, WebSearchGate.wanted(hasGemini = true, webOn = true, text = t, withPicture = false))
+        assertTrue(WebSearchGate.wanted(true, true, "what's the weather today", false))
+        assertTrue(WebSearchGate.wanted(true, true, "who won the game tonight", false))
+        assertFalse(WebSearchGate.wanted(false, true, "what's the weather today", false))
+    }
+
+    @Test fun bug27_aDropIsSeenInTheBackgroundToo() {
+        assertTrue(LastSeen.dropped(XkGlasses.State.READY, XkGlasses.State.IDLE))
+        assertTrue(LastSeen.dropped(XkGlasses.State.BUSY, XkGlasses.State.IDLE))
+        assertFalse(LastSeen.dropped(XkGlasses.State.CONNECTING, XkGlasses.State.IDLE))
+        assertFalse(LastSeen.dropped(null, XkGlasses.State.IDLE))
+        assertFalse(LastSeen.dropped(XkGlasses.State.READY, XkGlasses.State.BUSY))
+    }
+
+    @Test fun bug30_eachHostHasItsOwnIdleClock() {
+        val gemini = KeepAlive.HostClock()
+        val claude = KeepAlive.HostClock()
+        // Claude's connection was used at 0; Gemini keeps being used; Claude's is still stale at 15 s.
+        assertTrue(claude.renew(1_000)) // the first request makes a fresh connection
+        gemini.renew(1_000); gemini.used(9_000); gemini.used(14_000)
+        assertTrue("Gemini's traffic must not keep Claude's connection fresh", claude.isStale(16_000))
+        assertFalse(gemini.isStale(16_000))
+        // The warm-up's read stamps its host, so a request 8 s later reuses it.
+        val warm = KeepAlive.HostClock()
+        warm.used(20_000)
+        assertFalse(warm.renew(28_000))
+    }
+
+    @Test fun bug31_theWarmUpIsDueAsOftenAsConnectionsGoStale() {
+        assertEquals(KeepAlive.STALE_MS, KeepAlive.WARM_EVERY_MS)
+        assertTrue(KeepAlive.warmDue(1_000, 1_000 + KeepAlive.STALE_MS))
+        assertFalse(KeepAlive.warmDue(1_000, 1_000 + KeepAlive.STALE_MS - 1))
+    }
+
+    @Test fun bug33_reconnectRetriesStopAfterThreeMinutesEvenWhileSettling() {
+        val cap = 180_000L
+        assertEquals(ReconnectCap.Step.SETTLE, ReconnectCap.step(now = 60_000, retryStart = 0, settling = true, capMs = cap))
+        assertEquals(ReconnectCap.Step.WAIT_FOR_WAKE, ReconnectCap.step(now = cap + 1, retryStart = 0, settling = true, capMs = cap))
+        assertEquals(ReconnectCap.Step.BACKOFF, ReconnectCap.step(60_000, 0, false, cap))
+        // A link that died within 5 s doesn't reset the retry count; one that stayed up does.
+        assertFalse(ReconnectCap.stayedUp(true, 3_000))
+        assertTrue(ReconnectCap.stayedUp(true, DropRecovery.EARLY_DEATH_MS + 1))
+        assertFalse(ReconnectCap.stayedUp(false, 60_000))
+    }
+
+    @Test fun bug36_compassUsesTrueNorth() {
+        // Rhode Island: about 14 degrees west. A phone pointing at magnetic north faces 346 true.
+        assertEquals(346.0, Compass.trueHeading(0.0, -14.0), 1e-9)
+        assertEquals(6.0, Compass.trueHeading(350.0, 16.0), 1e-9)
+        // The car at a true bearing of 20 degrees; the phone faces true north, so its compass reads magnetic 14.
+        // 4.4.0 used the magnetic 14 and said 12 o'clock; from true north it's 1 o'clock.
+        assertEquals(12, Geo.clock(20.0, 14.0))
+        assertEquals(1, Geo.clock(20.0, Compass.trueHeading(14.0, -14.0)))
     }
 }

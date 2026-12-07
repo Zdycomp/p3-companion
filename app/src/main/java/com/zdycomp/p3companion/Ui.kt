@@ -721,13 +721,17 @@ class Ui(
                 background = oval(fg)
                 layoutParams = LinearLayout.LayoutParams(dp(8), dp(8))
                 if (pulse && !reduceMotion) {
-                    ValueAnimator.ofFloat(1f, 0.3f).apply {
+                    // 4.4.1: runs only while the chip is on screen (4.4.0 never cancelled it: every rebuild left one running).
+                    val anim = ValueAnimator.ofFloat(1f, 0.3f).apply {
                         duration = 800
                         repeatMode = ValueAnimator.REVERSE
                         repeatCount = ValueAnimator.INFINITE
                         addUpdateListener { a -> alpha = a.animatedValue as Float }
-                        start()
                     }
+                    addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                        override fun onViewAttachedToWindow(v: View) { anim.start() }
+                        override fun onViewDetachedFromWindow(v: View) { anim.cancel() }
+                    })
                 }
             }
         }
