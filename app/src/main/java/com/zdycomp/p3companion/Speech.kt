@@ -630,7 +630,8 @@ class Speech(context: Context, private val prefs: Prefs) {
                         // 4.4.0: the real status and Google's own reason, whatever it was; 429/503 is "busy" for this answer only.
                         if (e != null) log?.invoke("Voice: Gemini's voice failed: HTTP ${e.httpCode}" + (e.detail?.let { ", $it" } ?: "") +
                             if (billing) " (billing)" else if (TtsBilling.isBusy(e.httpCode, e.message, e.detail)) " (busy: the phone's voice for this answer only)" else "")
-                        if (e != null && TtsBilling.isBusy(e.httpCode, e.message, e.detail)) geminiFailedAt = Long.MIN_VALUE / 2
+                        // 4.4.1: busy (429/503): a short pause (the next 15 s of answers use the phone's voice), never a lock.
+                        if (e != null && TtsBilling.isBusy(e.httpCode, e.message, e.detail)) geminiFailedAt = TtsBilling.busyFailedAt(SystemClock.elapsedRealtime(), GEMINI_RETRY_MS)
                         if (billing) {
                             TtsBilling.blockedThisRun = true
                             prefs.geminiVoiceRefusedKey = TtsBilling.keyTag(key)

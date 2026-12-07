@@ -167,6 +167,11 @@ class MainActivity : Activity(), AppHost {
             if (light) (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS) else 0,
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
         )
+        applySecureWindow()
+    }
+
+    /** 4.4.1: "Hide the app in Recents" changes the window in place (4.4.0 rebuilt the activity and lost a running Device check). */
+    fun applySecureWindow() {
         if (prefs.secureWindow) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
@@ -428,6 +433,8 @@ class MainActivity : Activity(), AppHost {
     override fun liveSnapshot(): Boolean = liveView()?.takeIf { current == SCREEN_LIVE }?.let { it.snapshot(); true } ?: false
     override fun liveSharpSnapshot(): Boolean = liveView()?.takeIf { current == SCREEN_LIVE }?.let { it.sharpSnapshot(); true } ?: false
     override fun liveSaveClip(done: (String) -> Unit): Boolean = liveView()?.takeIf { current == SCREEN_LIVE }?.let { it.saveClip(done); true } ?: false
+
+    override fun liveShown(): Pair<Long, Boolean>? = liveView()?.takeIf { current == SCREEN_LIVE }?.let { it.shownPictures to it.sharpening }
 
     /** Opens the Assistant tab on one of its sections. */
     fun openAssistant(section: Int) {

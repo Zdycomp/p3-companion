@@ -103,8 +103,9 @@ class Next430Test {
         assertFalse(KeepAlive.reusable(bodyRead = false, cancelled = false, timedOut = false, failed = false))
         assertFalse(KeepAlive.reusable(bodyRead = true, cancelled = true, timedOut = false, failed = false))
         assertTrue(KeepAlive.warmDue(0, 5))
-        assertFalse(KeepAlive.warmDue(1_000, 30_000))
-        assertTrue(KeepAlive.warmDue(1_000, 61_000))
+        // 4.4.1: at most once per stale limit (10 s), not once a minute.
+        assertFalse(KeepAlive.warmDue(1_000, 8_000))
+        assertTrue(KeepAlive.warmDue(1_000, 30_000))
         assertTrue("a clock that went back warms again", KeepAlive.warmDue(5_000, 1_000))
         assertTrue(KeepAlive.WARM_URL.startsWith("https://"))
     }

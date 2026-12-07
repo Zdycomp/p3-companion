@@ -120,4 +120,10 @@ interface AppHost {
     fun liveSharpSnapshot(): Boolean
     /** Saves the last 30 seconds of live view; false when live view isn't open. */
     fun liveSaveClip(done: (String) -> Unit): Boolean
+
+    /**
+     * 4.4.1 (Device check P10): the pictures live view has shown on screen so far and whether live sharpening runs,
+     * or null when live view isn't on screen.
+     */
+    fun liveShown(): Pair<Long, Boolean>? = null
 }

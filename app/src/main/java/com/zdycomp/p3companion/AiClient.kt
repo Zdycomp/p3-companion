@@ -38,32 +38,45 @@ object AiClient {
      * 4.4.0: the connection pool's identity. Android pools HTTPS connections per socket factory, so a new factory means
      * new connections: after [KeepAlive.STALE_MS] with no request (a pooled connection the network may have dropped)
      * the next request gets a new factory and so a fresh connection, and the warm-up's connection is the one reused.
+     * 4.4.1: one factory and one idle clock per host ([KeepAlive.HostClock]): 4.4.0 shared one clock, so Gemini's traffic
+     * kept an idle Anthropic connection "fresh" and the warm-up (which never stamped the clock) was thrown away.
      */
     private object Pool {
-        @Volatile var factory: SSLSocketFactory? = null
-        @Volatile var lastIoAt = 0L
+        private class Host(@Volatile var factory: SSLSocketFactory?, val clock: KeepAlive.HostClock = KeepAlive.HostClock())
+        private val hosts = java.util.concurrent.ConcurrentHashMap<String, Host>()
 
         private fun fresh(): SSLSocketFactory? = runCatching { SSLContext.getInstance("TLS").apply { init(null, null, null) }.socketFactory }.getOrNull()
 
-        @Synchronized fun forRequest(): SSLSocketFactory? {
-            val now = System.currentTimeMillis()
-            if (factory == null || KeepAlive.stale(lastIoAt, now)) factory = fresh()
-            lastIoAt = now
-            return factory
+        private fun host(name: String) = hosts.getOrPut(name) { Host(null) }
+
+        fun forRequest(name: String): SSLSocketFactory? {
+            val h = host(name)
+            synchronized(h) {
+                if (h.factory == null || h.clock.renew(System.currentTimeMillis())) h.factory = fresh()
+                return h.factory
+            }
         }
 
-        @Synchronized fun rotate() { factory = fresh(); lastIoAt = System.currentTimeMillis() }
+        /** Whether the next request to [name] would go out on a pooled connection (one that may have been dropped). */
+        fun wouldReuse(name: String): Boolean {
+            val h = hosts[name] ?: return false
+            synchronized(h) { return h.factory != null && !h.clock.isStale(System.currentTimeMillis()) }
+        }
 
-        fun used() { lastIoAt = System.currentTimeMillis() }
+        fun rotate(name: String) { val h = host(name); synchronized(h) { h.factory = fresh(); h.clock.used(System.currentTimeMillis()) } }
+
+        fun used(name: String) { host(name).clock.used(System.currentTimeMillis()) }
     }
 
-    private fun usePool(conn: HttpsURLConnection) { Pool.forRequest()?.let { conn.sslSocketFactory = it } }
+    private fun usePool(conn: HttpsURLConnection) { Pool.forRequest(conn.url.host)?.let { conn.sslSocketFactory = it } }
 
     /**
      * 4.3.0: opens a pooled connection to Gemini in the background (a GET with no key; the answer is read and dropped)
      * so the first request of a voice turn needn't pay the TLS handshake. At most once a minute.
      * 4.4.0: called when the mic opens, for each service the turn will use ([claude]: Anthropic's host too); it runs on
      * its own thread (4.3.0 ran it on the watchdog thread, where a slow warm-up could hold back a request's time limit).
+     * 4.4.1: at most once per [KeepAlive.WARM_EVERY_MS] (the stale limit, not a minute), and its connection's clock is
+     * stamped when its answer was read, so the turn's request reuses it.
      */
     fun warmUp(gemini: Boolean = true, claude: Boolean = false) {
         val now = System.currentTimeMillis()
@@ -83,6 +96,7 @@ object AiClient {
                 val code = conn.responseCode
                 (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
                 clean = true
+                Pool.used(conn.url.host)
             } catch (_: Exception) {
             } finally {
                 if (!clean) conn?.disconnect()
@@ -270,6 +284,7 @@ object AiClient {
                 }
             }
             reusable = KeepAlive.reusable(bodyRead = ended, cancelled = cancelled(), timedOut = false, failed = false)
+            if (reusable) Pool.used(conn.url.host)
             if (!cancelled()) sse.flush()?.let { handle(it) }
             if (!got && !cancelled()) throw AiException("Gemini's voice sent back no audio.")
         } catch (e: AiException) {
@@ -323,37 +338,82 @@ object AiClient {
                    timeoutMs: Long = 0, audioMs: Long = 0, stages: ((String) -> Unit)? = null): String? {
         // 4.3.0: no thinking for transcription (0.3-1.5 s less on models that think by default).
         val thinking = thinkingFor(model)
-        val cap = SttPlan.maxOutputTokens(audioMs)
+        // 4.4.1: room for the model's thinking on top of the words when thinking can't be turned off ("MAX_TOKENS, 0 out").
+        val cap = SttPlan.transcriptCap(audioMs, thinking)
         val t0 = System.currentTimeMillis()
-        var timing = Timing()
+        val timing = Timing()
         val notes = ArrayList<String>()
         fun left(): Long = if (timeoutMs > 0) timeoutMs - (System.currentTimeMillis() - t0) else 0L
+        val req = AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, thinking, cap)
         var (code, body) = try {
-            post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, thinking, cap), AiProvider.GEMINI, apiKey, timeoutMs, timing,
-                KeepAlive.headerGuardMs(timeoutMs))
+            postHedged(req, apiKey, timeoutMs, timing, notes)
         } catch (e: AiException) {
-            if (e.httpCode != KeepAlive.STALE_CODE) { stages?.invoke("$model: " + timing.line() + ", ${e.message}"); throw e }
-            // 4.4.0: no headers in 3.5 s: a fresh connection, once, with the time that is left.
-            notes += "no headers after ${KeepAlive.GUARD_MS} ms (" + timing.line() + "), asked again on a fresh connection"
-            Pool.rotate()
-            if (timeoutMs > 0 && left() < 1_000) { stages?.invoke("$model: ${notes.joinToString("; ")}"); throw tooSlow(AiProvider.GEMINI, timeoutMs) }
-            timing = Timing()
-            try {
-                post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, thinking, cap), AiProvider.GEMINI, apiKey, left(), timing)
-            } catch (e2: AiException) { stages?.invoke("$model: ${notes.joinToString("; ")}; " + timing.line() + ", ${e2.message}"); throw e2 }
+            stages?.invoke("$model: " + (notes.joinToString("; ").takeIf { it.isNotEmpty() }?.let { "$it; " } ?: "") + timing.line() + ", ${e.message}")
+            throw e
         }
         if (thinking != null && Thinking.refused(code, body)) {
             noThinking += model.lowercase()
             val rest = left()
             if (timeoutMs > 0 && rest <= 0) throw tooSlow(AiProvider.GEMINI, timeoutMs)
-            val again = post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, null, cap), AiProvider.GEMINI, apiKey, rest, timing)
+            val again = post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, null, SttPlan.transcriptCap(audioMs, null)),
+                AiProvider.GEMINI, apiKey, rest, timing)
             code = again.first; body = again.second
         }
-        stages?.invoke("$model, ${(wav.size + 1023) / 1024} KB $mime: " + (notes.joinToString("; ").takeIf { it.isNotEmpty() }?.let { "$it; " } ?: "") +
+        stages?.invoke("$model, ${(wav.size + 1023) / 1024} KB $mime, cap $cap tokens: " + (notes.joinToString("; ").takeIf { it.isNotEmpty() }?.let { "$it; " } ?: "") +
             timing.line() + ", HTTP $code" + (AiWire.transcriptMeta(body)?.let { ", $it" } ?: ""))
         if (code !in 200..299) throw AiException(AiWire.errorMessage(AiProvider.GEMINI, code, body, apiKey), code, AiWire.errorDetail(body, apiKey))
         return AiWire.parseTranscript(body)
     }
+
+    /**
+     * 4.4.1: a request that may have gone out on a dead pooled connection. A non-streamed generateContent sends its
+     * headers only when the whole answer is ready, so "no headers yet" is normal while Gemini works and the first
+     * request is never closed for it (4.4.0 closed it 3.5 s after connecting, counting connect and upload, and the
+     * retry had too little time left). Instead, when the request reused a pooled connection and no headers came
+     * [KeepAlive.GUARD_MS] after its upload ended, the same request goes out once more on a fresh connection, and the
+     * first answer from either is used (the other is closed). [timing] is the first request's; [notes] says what happened.
+     */
+    private fun postHedged(req: AiHttpRequest, apiKey: String, timeoutMs: Long, timing: Timing, notes: MutableList<String>): Pair<Int, String> {
+        val host = runCatching { URL(req.url).host }.getOrDefault("")
+        val guard = KeepAlive.headerGuardMs(timeoutMs)
+        if (guard <= 0 || !Pool.wouldReuse(host)) return post(req, AiProvider.GEMINI, apiKey, timeoutMs, timing)
+        val t0 = System.currentTimeMillis()
+        val results = java.util.concurrent.LinkedBlockingQueue<Pair<Int, Result<Pair<Int, String>>>>()
+        val conns = java.util.concurrent.atomic.AtomicReferenceArray<HttpsURLConnection?>(2)
+        hedgers.execute { results.put(0 to runCatching { post(req, AiProvider.GEMINI, apiKey, timeoutMs, timing) { conns.set(0, it) } }) }
+        var started = 1
+        var finished = 0
+        var hedged = false
+        var lastError: Throwable? = null
+        while (true) {
+            val r = results.poll(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (r != null) {
+                finished++
+                r.second.onSuccess { v ->
+                    if (hedged) notes += (if (r.first == 0) "the first connection answered" else "the fresh connection answered")
+                    conns.get(1 - r.first)?.let { c -> runCatching { c.disconnect() } }
+                    return v
+                }
+                lastError = r.second.exceptionOrNull()
+                if (finished >= started) throw lastError ?: AiException("Couldn't reach Google Gemini.")
+                continue
+            }
+            if (!hedged && KeepAlive.hedgeNow(timing.sentAt, timing.headersAt, timing.at(), guard)) {
+                hedged = true
+                val leftMs = timeoutMs - (System.currentTimeMillis() - t0)
+                if (leftMs >= KeepAlive.HEDGE_MIN_LEFT_MS) {
+                    notes += "no headers ${guard} ms after the upload ended (" + timing.line() + "), asked again on a fresh connection; the first stays open"
+                    Pool.rotate(host)
+                    val second = Timing()
+                    started++
+                    hedgers.execute { results.put(1 to runCatching { post(req, AiProvider.GEMINI, apiKey, leftMs, second) { conns.set(1, it) } }) }
+                }
+            }
+        }
+    }
+
+    /** 4.4.1: runs the two requests of [postHedged]. */
+    private val hedgers = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "p3-ai-hedge").apply { isDaemon = true } }
 
     /** 4.4.0: when one request's stages happened, in ms from its start. */
     class Timing {
@@ -469,6 +529,7 @@ object AiClient {
                 }
             }
             reusable = true
+            Pool.used(conn.url.host)
             sse.flush()?.let { handle(it) }
             if (events == 0) throw StreamUnsupported("no events")
             if (sites.isNotEmpty()) onSources?.invoke(sites.toList())
@@ -529,42 +590,34 @@ object AiClient {
     }
 
     private fun post(req: AiHttpRequest, provider: AiProvider, apiKey: String, timeoutMs: Long = 0, timing: Timing? = null,
-                     headerGuardMs: Long = 0): Pair<Int, String> {
+                     onConn: ((HttpsURLConnection) -> Unit)? = null): Pair<Int, String> {
         var conn: HttpsURLConnection? = null
         val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
-        val stale = java.util.concurrent.atomic.AtomicBoolean(false)
-        val gotHeaders = java.util.concurrent.atomic.AtomicBoolean(false)
-        var guard: java.util.concurrent.ScheduledFuture<*>? = null
         // 4.2.5: a hard limit for the whole request (the read timeout alone restarts with every byte).
         var watchdog: java.util.concurrent.ScheduledFuture<*>? = null
         var bodyRead = false
         try {
             conn = open(req, timeoutMs, timing) { c ->
+                onConn?.invoke(c)
                 if (timeoutMs > 0) watchdog = watchdogs.schedule({ timedOut.set(true); timing?.let { it.timedOutAt = it.at() }; runCatching { c.disconnect() } },
                     timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-                // 4.4.0: no headers this soon: likely a dead pooled connection; closed so it's asked again on a fresh one.
-                if (headerGuardMs > 0) guard = watchdogs.schedule({ if (!gotHeaders.get()) { stale.set(true); runCatching { c.disconnect() } } },
-                    headerGuardMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
             val code = conn.responseCode
-            gotHeaders.set(true)
             timing?.let { it.headersAt = it.at() }
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             timing?.let { it.bodyAt = it.at() }
             bodyRead = true
             if (timedOut.get()) throw tooSlow(provider, timeoutMs)
-            Pool.used()
+            Pool.used(conn.url.host)
             return code to body
         } catch (e: AiException) {
             throw e
         } catch (e: IOException) {
-            if (stale.get() && !timedOut.get()) throw AiException("No answer headers from ${provider.label} after ${headerGuardMs} ms.", KeepAlive.STALE_CODE)
             if (timeoutMs > 0 && (timedOut.get() || e is SocketTimeoutException)) throw tooSlow(provider, timeoutMs)
             throw netError(e, provider, apiKey)
         } finally {
             watchdog?.cancel(false)
-            guard?.cancel(false)
             done(conn, KeepAlive.reusable(bodyRead, cancelled = false, timedOut = timedOut.get(), failed = false))
         }
     }

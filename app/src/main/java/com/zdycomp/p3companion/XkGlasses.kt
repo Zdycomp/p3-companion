@@ -336,6 +336,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         parserBadCrc = l.parser.badCrc
         maxMediaFrame = l.parser.maxMediaPayload
         if (recovery.dropped && (state == State.READY || state == State.BUSY)) recovery.stableSummary(now, l.openedAt)?.let(::addLog)
+        // 4.4.1: the link stayed up past the early-death window: the next loss starts a new retry window.
+        if (attempt != 0 && ReconnectCap.stayedUp(state == State.READY || state == State.BUSY, now - l.openedAt)) main.post { if (link === l) attempt = 0 }
         liveTick(now)
     }
 
@@ -493,7 +495,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 readySince = SystemClock.elapsedRealtime()
                 recovery.ready(readySince)
                 lastMessage = if (signedIn) "Connected." else "Connected without your key. Add it in Setup to use the glasses."
-                attempt = 0
+                // 4.4.1: `attempt` goes back to 0 only once this link has stayed up (tick), so a link that dies within
+                // 5 s doesn't restart the 3-minute retry window and its wake lock every cycle.
                 main.removeCallbacks(retry)
                 runCatching { retryLock?.release() }
                 changed()
@@ -857,7 +860,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
 
     // ---------------- reconnecting ----------------
 
-    private var attempt = 0
+    @Volatile private var attempt = 0
     private var retryStart = 0L
     private val retry = Runnable { reconnectSaved() }
 
@@ -925,18 +928,23 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         main.removeCallbacks(retry)
         val now = SystemClock.elapsedRealtime()
         if (attempt == 0) { retryStart = now; runCatching { retryLock?.acquire(ACTIVE_RETRY_MS) } }
-        if (recovery.settling) {
-            // 3.9.1: after the glasses dropped Bluetooth (or a reconnect died at once), wait for them to settle.
-            attempt = maxOf(attempt, 1)
-            settlePhase = null
-            pumpSettle()
-            return
-        }
-        if (now - retryStart > ACTIVE_RETRY_MS) {
-            attempt = 0
-            runCatching { retryLock?.release() }
-            addLog("Waiting for the glasses to come back ($why)")
-            changed(); return
+        when (ReconnectCap.step(now, retryStart, recovery.settling, ACTIVE_RETRY_MS)) {
+            // 4.4.1: the 3-minute cap is checked first, so links that keep dying within 5 s stop retrying too.
+            ReconnectCap.Step.WAIT_FOR_WAKE -> {
+                attempt = 0
+                main.removeCallbacks(settleCheck)
+                runCatching { retryLock?.release() }
+                addLog("Waiting for the glasses to come back ($why)")
+                changed(); return
+            }
+            ReconnectCap.Step.SETTLE -> {
+                // 3.9.1: after the glasses dropped Bluetooth (or a reconnect died at once), wait for them to settle.
+                attempt = maxOf(attempt, 1)
+                settlePhase = null
+                pumpSettle()
+                return
+            }
+            ReconnectCap.Step.BACKOFF -> {}
         }
         val d = DropRecovery.backoffMs(attempt++)
         addLog("Trying again in ${d / 1000} s ($why)")
@@ -1473,6 +1481,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                     )
                 }
                 val announce = awaitPush("7320", q, 12_000) ?: throw LinkException("the glasses didn't report a new photo.")
+                // 4.4.1: from here a 7320 is another photo (the glasses' button): it waits for this download
+                // (pendingAnnounce) instead of going into this waiter's queue, which nobody reads any more.
+                pushWaiters.remove("7320", q)
                 val count = Xk.elementCount(announce)
                 if (count == null) { release("bad part count"); throw LinkException("the glasses announced an unreadable photo.") }
                 val uri = download(count)
@@ -1573,6 +1584,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                     busyText = "Downloading photo ${(i - 1) * 100 / count}%"
                     changed()
                     mediaDone.clear()
+                    // 4.4.1: a half element left from the last try (its last fragment was lost) must not fail this one.
+                    if (tries > 0) link?.demux?.reset()
                     asm.start(i)
                     val rid = nextRequestId()
                     val p = Pending("7300", rid)
@@ -1739,9 +1752,10 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         val data = openData()
         addLog("Live view: opening 5720/${prefs.previewAction} with [01] (Smooth), acks per fragment")
         var msg = openPreviewInner(data)
-        if (preview != Preview.ON) return msg
+        if (msg != null) return msg
         val acceptedAt = SystemClock.elapsedRealtime()
-        if (afterOpen(q5710, data)) return msg
+        // 4.4.1: still busy after the 4 s wait: say so (4.4.0 returned "opened" and the screen spun forever).
+        if (afterOpen(q5710, data)) return BUSY_LINE
         if (waitForPicture(acceptedAt)) return msg
         if (!keepPreview || link == null) return null
         addLog("Live view: no picture in ${NO_PICTURE_MS / 1000} s; closing [00] and opening once more")
@@ -1755,7 +1769,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         link?.live?.reset()
         videoFrames = 0
         msg = openPreviewInner(data)
-        if (preview == Preview.ON) afterOpen(q5710, data)
+        if (msg == null && afterOpen(q5710, data)) return BUSY_LINE
         return msg
     }
 
@@ -1788,8 +1802,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             if (v == 0 || v == 1) {
                 addLog("Live view: 5710 = %02X, opening once more".format(v))
                 val r = request("5720", prefs.previewAction, data, 4_000)
-                if ((r?.errCode ?: 0) == 0) preview = Preview.ON
+                if ((r?.errCode ?: 0) == 0) preview = Preview.ON else stillBusy = true
             } else stillBusy = true
+            if (stillBusy) { preview = Preview.BUSY; addLog("Live view: the glasses stayed busy") }
         }
         changed()
         return stillBusy
@@ -1804,18 +1819,16 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             r = request("5720", action, data, 4_000)
         }
         val code = r?.errCode
-        preview = when (code) {
-            null, 0 -> Preview.ON
-            2 -> Preview.BUSY
-            3, 4, 6 -> Preview.UNSUPPORTED
-            else -> Preview.OFF
-        }
-        if (preview == Preview.ON && r != null) prefs.previewAction = action
+        // 4.4.1: decided from the reply code alone: the reader thread's 5710 push can land on `preview` at the same
+        // moment, and 4.4.0 then returned "busy" for an open the glasses had accepted (and never waited for them).
+        val verdict = LivePreviewState.verdict(code)
+        preview = verdict
+        if (verdict == Preview.ON && r != null) prefs.previewAction = action
         request("5711", Xk.ACTION_EXECUTE, byteArrayOf(0), 1_500)?.let { addLog("Live view state ${hex(it.data)}") }
         changed()
-        return when (preview) {
+        return when (verdict) {
             Preview.ON -> null
-            Preview.BUSY -> "The glasses are busy (the mic or a call is using them). Stop that, then try again."
+            Preview.BUSY -> BUSY_LINE
             Preview.UNSUPPORTED -> "These glasses didn't accept the live view command."
             else -> "The glasses said no (${Xk.errorText(code ?: 1)})."
         }
@@ -1859,8 +1872,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 preview = Preview.OFF
                 main.post { previewStateSink?.invoke(false) }
             }
-            1 -> preview = Preview.ON
-            2 -> preview = Preview.BUSY
+            // 4.4.1: the glasses answer the app's close with 5710 = 02 (logs of Nov 23 and 25). After a close (OFF) a
+            // 01/02 push changes nothing; 4.4.0 set BUSY there and the app thought live view was open until the link dropped.
+            1, 2 -> preview = LivePreviewState.onPush(preview, v)
         }
         changed()
     }
@@ -2120,6 +2134,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         private val SPP: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
         private const val TOKEN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
         private const val ACTIVE_RETRY_MS = 3 * 60_000L
+        const val BUSY_LINE = "The glasses are busy (the mic or a call is using them). Stop that, then try again."
         private const val ELEMENT_RETRIES = 1
         private const val ELEMENT_IDLE_MS = 4_000L
         private const val ELEMENT_CAP_MS = 15_000L

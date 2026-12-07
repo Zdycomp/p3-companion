@@ -69,8 +69,11 @@ object KeepAlive {
     fun reusable(bodyRead: Boolean, cancelled: Boolean, timedOut: Boolean, failed: Boolean): Boolean =
         bodyRead && !cancelled && !timedOut && !failed
 
-    /** A warm-up request opens the connection at most this often (it lives about 5 minutes in the pool). */
-    const val WARM_EVERY_MS = 60_000L
+    /**
+     * A warm-up request opens the connection at most this often. 4.4.1: the stale limit (4.4.0 used a minute, so a
+     * question 15-60 s after the last got no warm-up and a connection too old to reuse: a new TLS handshake each time).
+     */
+    const val WARM_EVERY_MS = 10_000L // = STALE_MS
 
     fun warmDue(lastAt: Long, now: Long): Boolean = lastAt == 0L || now - lastAt >= WARM_EVERY_MS || now < lastAt
 
@@ -87,15 +90,39 @@ object KeepAlive {
     fun stale(lastIoAt: Long, now: Long): Boolean = lastIoAt == 0L || now - lastIoAt > STALE_MS || now < lastIoAt
 
     /**
-     * 4.4.0: a request with a time limit of at least [GUARD_NEEDS_MS] that has no response headers [GUARD_MS] in is
-     * closed and sent once more on a fresh connection with the time left. 0: no guard.
+     * 4.4.1: one host's idle clock ([AiClient]'s pool keeps one per host). It is stamped when a request starts on a
+     * connection and when an answer (the warm-up's too) has been read; [renew] says whether the next request needs a
+     * fresh connection and stamps the start. Thread-safe.
      */
-    const val GUARD_MS = 3_500L
+    class HostClock {
+        @Volatile var lastIoAt = 0L
+            private set
+
+        @Synchronized fun isStale(now: Long): Boolean = stale(lastIoAt, now)
+
+        @Synchronized fun renew(now: Long): Boolean { val r = stale(lastIoAt, now); lastIoAt = now; return r }
+
+        @Synchronized fun used(now: Long) { if (now > lastIoAt) lastIoAt = now }
+    }
+
+    /**
+     * 4.4.0: a request with a time limit of at least [GUARD_NEEDS_MS] that went out on a reused connection and has no
+     * response headers [GUARD_MS] in may be on a dead connection. 4.4.1: counted from the end of the upload (not before
+     * connect), and the first request is never closed for it ([AiClient] asks again on a fresh connection alongside it
+     * and uses whichever answers first), so a slow but healthy transcription isn't cut. 0: no guard.
+     */
+    const val GUARD_MS = 2_500L
     const val GUARD_NEEDS_MS = 5_000L
+    /** The second request is only sent with at least this much of the time limit left. */
+    const val HEDGE_MIN_LEFT_MS = 1_500L
 
     fun headerGuardMs(timeoutMs: Long): Long = if (timeoutMs >= GUARD_NEEDS_MS) GUARD_MS else 0L
 
-    /** The error code [AiClient] gives a request the header guard closed (the app's own, never an HTTP status). */
+    /** Whether to send the second request now: the upload ended at [sentAt], no headers yet, [guardMs] since ([nowAt]: same clock). */
+    fun hedgeNow(sentAt: Long, headersAt: Long, nowAt: Long, guardMs: Long): Boolean =
+        guardMs > 0 && sentAt >= 0 && headersAt < 0 && nowAt - sentAt >= guardMs
+
+    /** The error code [AiClient] gave a request the header guard closed (4.4.0; 4.4.1 never closes one). */
     const val STALE_CODE = -2
 
     /** 4.4.0: the same for Anthropic when Claude will answer the turn. */
@@ -619,11 +646,20 @@ object AiWire {
     fun parse(provider: AiProvider, body: String): String =
         when (provider) { AiProvider.GEMINI -> parseGemini(body); AiProvider.CLAUDE -> parseClaude(body) }
 
-    /** 4.2.5: the service's own error message and status ("RESOURCE_EXHAUSTED: …"), key masked, or null. */
-    fun errorDetail(body: String?, apiKey: String? = null): String? = runCatching {
+    /**
+     * 4.2.5: the service's own error message and status ("RESOURCE_EXHAUSTED: …"), key masked, or null.
+     * 4.4.1: kept to [max] characters (600, not 160): Google's 429 text names the quota ("limit: 0" or "limit: 10")
+     * after its first 160 characters, and [TtsBilling] needs that part to tell a rate limit from no quota at all.
+     */
+    fun errorDetail(body: String?, apiKey: String? = null, max: Int = DETAIL_MAX): String? = runCatching {
         val err = parseObject(body ?: "")["error"] as? Map<*, *>
         listOfNotNull(err?.get("status") as? String, (err?.get("message") as? String)?.trim()).joinToString(": ").takeIf { it.isNotEmpty() }
-    }.getOrNull()?.let { redact(clip(it), apiKey) }
+    }.getOrNull()?.let { redact(if (it.length > max) it.take(max - 1) + "…" else it, apiKey) }
+
+    const val DETAIL_MAX = 600
+
+    /** 4.4.1: Google's "limit: 0": this key has no quota at all for the model (not a rate limit that passes). */
+    fun quotaZero(text: String?): Boolean = text != null && Regex("limit:\\s*0\\b").containsMatchIn(text.lowercase(Locale.US))
 
     /** Plain-English explanation of an HTTP error, never including the key. */
     fun errorMessage(provider: AiProvider, code: Int, body: String?, apiKey: String? = null): String {
@@ -638,7 +674,14 @@ object AiWire {
                 "$name didn't accept your key. Check it in Settings, or make a new one."
             code == 403 && provider == AiProvider.GEMINI && lower.contains("location") ->
                 "Gemini isn't available in your country yet. Try Anthropic Claude instead."
+            code == 403 && (lower.contains("billing") || lower.contains("credit")) ->
+                "Your $name account needs credit or billing set up before it can answer."
             code == 403 -> "Your $name key isn't allowed to do this. Check the key's permissions."
+            // 4.4.1: a 429 is a rate limit (Google's own 429 text always says "check your plan and billing details"),
+            // so it never says billing, unless the quota is 0 (the key can't use this model at all).
+            code == 429 && quotaZero(lower) ->
+                "Your $name key has no quota for this model (limit 0). It needs billing set up on your Google account, or another model."
+            code == 429 -> "You've hit your $name limit for now. Wait a minute and try again."
             code == 402 || lower.contains("credit balance") || lower.contains("billing") ->
                 "Your $name account needs credit or billing set up before it can answer."
             code == 429 || lower.contains("quota") || lower.contains("resource_exhausted") ->

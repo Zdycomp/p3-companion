@@ -49,6 +49,7 @@ class FeatureRunner(private val a: AppHost) {
     fun onGesture(action: HwAction, g: Gesture): Boolean {
         if (!FindTone.playing || action == HwAction.NOTHING) return false
         FindTone.stop()
+        glasses.addLog(DeviceCheck.LOG_FOUND)
         say("Found them.")
         return true
     }
@@ -308,7 +309,7 @@ class FeatureRunner(private val a: AppHost) {
     private fun findGlasses(): CommandRunner.Reply {
         // 4.2.1: the E13C-5 refuses the glasses' own find command (5110 / 5120 answer status 04), so it's never sent here:
         // a loud repeating tone on media audio (A2DP, the glasses' speakers) does the ringing.
-        if (connected()) return reply("Playing a loud tone through the glasses for a minute. Tap them or say stop when you find them.", after = { FindTone.start(60, ctx) })
+        if (connected()) return reply("Playing a loud tone through the glasses for a minute. Tap them or say stop when you find them.", after = { glasses.addLog(DeviceCheck.LOG_TONE + " for a minute"); FindTone.start(60, ctx) })
         val seen = memory.latest(MemoryKind.GLASSES_SEEN) ?: return reply("They aren't connected, and I don't know where they were last seen.")
         val mins = (now() - seen.at) / 60_000
         val ago = when { mins < 2 -> "just now"; mins < 90 -> "$mins minutes ago"; else -> "${mins / 60} hours ago" }

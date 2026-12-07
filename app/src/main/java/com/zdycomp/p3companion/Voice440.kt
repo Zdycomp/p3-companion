@@ -112,6 +112,17 @@ object SttPlan {
     /** An answer cap that fits [audioMs] of speech (about 4 words a second, a few tokens each) with room to spare. */
     fun maxOutputTokens(audioMs: Long): Int = (64 + (audioMs.coerceAtLeast(0) / 1000) * 16).toInt().coerceIn(64, 400)
 
+    /** 4.4.1: room for thinking when it can't be turned off (Gemini 3 "minimal" still thinks; a refused or unknown setting). */
+    const val THINKING_ROOM = 1_024
+
+    /**
+     * 4.4.1: the whole maxOutputTokens of a transcription: the words' cap ([maxOutputTokens]) and, unless [thinking]
+     * turns thinking fully off (thinkingBudget 0), [THINKING_ROOM] for it: thinking tokens count against the cap, and a
+     * small cap used up by thinking gives "MAX_TOKENS, 0 out" and no words.
+     */
+    fun transcriptCap(audioMs: Long, thinking: Map<String, Any?>?): Int =
+        maxOutputTokens(audioMs) + if ((thinking?.get("thinkingBudget") as? Number)?.toInt() == 0) 0 else THINKING_ROOM
+
     /** generationConfig for transcription: the cap, thinking off, and temperature 0 only below Gemini 3. */
     fun generationConfig(model: String, thinking: Map<String, Any?>?, maxTokens: Int): Map<String, Any?> = linkedMapOf<String, Any?>().apply {
         val major = GeminiVoice.version(model.trim().lowercase(Locale.US).removePrefix("models/"))?.firstOrNull()

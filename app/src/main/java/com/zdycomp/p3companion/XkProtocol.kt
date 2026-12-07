@@ -461,9 +461,10 @@ object Xk {
         private var active = false
         private var curType: Int? = null
 
-        fun reset() { cur.reset(); active = false; next = 0; curType = null }
+        /** 4.4.1: called from the io thread on a photo part's retry while the reader thread feeds, so both lock. */
+        @Synchronized fun reset() { cur.reset(); active = false; next = 0; curType = null }
 
-        fun feed(f: Frame) {
+        @Synchronized fun feed(f: Frame) {
             if (f.head != HEAD_MEDIA || f.isAck) return
             val p = f.payload
             when (f.fragment) {

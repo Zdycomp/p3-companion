@@ -118,7 +118,8 @@ object SpecViews {
         when (effect) {
             SettingsSpec.Effect.NONE -> {}
             SettingsSpec.Effect.REFRESH, SettingsSpec.Effect.VOICE -> a.refresh()
-            SettingsSpec.Effect.RECREATE, SettingsSpec.Effect.SECURE_WINDOW -> a.recreate()
+            SettingsSpec.Effect.RECREATE -> a.recreate()
+            SettingsSpec.Effect.SECURE_WINDOW -> { a.applySecureWindow(); a.refresh() }
             SettingsSpec.Effect.GESTURES -> { a.gesturesChanged(); a.refresh() }
             SettingsSpec.Effect.KEYS -> {
                 HardwareKeys.refresh(a, a.assistant.voiceChatOn, p.mediaKeysAlways)

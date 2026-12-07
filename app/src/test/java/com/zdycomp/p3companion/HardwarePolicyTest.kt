@@ -11,8 +11,8 @@ class HardwarePolicyTest {
     private fun inputs(
         linked: Boolean = true, useGlasses: Boolean = true, age: Long = 60_000, live: Boolean = false, photo: Boolean = false,
         battery: Int? = 80, charging: Boolean = false, noise: Double? = -60.0, scores: Map<MicRoute, Int> = proven,
-        spp: Boolean = true, session: Boolean = true, warm: Boolean = false, pauseLive: Boolean = false,
-    ) = RoutePolicy.Inputs(linked, useGlasses, age, live, photo, battery, charging, noise, scores, spp, session, warm, pauseLive)
+        spp: Boolean = true, session: Boolean = true, warm: Boolean = false, pauseLive: Boolean = false, cooling: Boolean = false,
+    ) = RoutePolicy.Inputs(linked, useGlasses, age, live, photo, battery, charging, noise, scores, spp, session, warm, pauseLive, cooling)
 
     @Test fun voiceChatKeepsTheGlassesStreamWarm() {
         val d = RoutePolicy.decide(inputs())
@@ -54,7 +54,9 @@ class HardwarePolicyTest {
 
     @Test fun failedRoutesAreSkipped() {
         val s = mapOf(MicRoute.GLASSES_SPP to VoiceChoice.SKIP_AT, MicRoute.GLASSES_SCO to 1)
-        assertEquals(listOf(MicRoute.GLASSES_SCO, MicRoute.PHONE), RoutePolicy.decide(inputs(scores = s)).order)
+        // 4.4.1: a score alone never keeps the data-link mic off (it couldn't recover); only its cool-down does.
+        assertEquals(listOf(MicRoute.GLASSES_SPP, MicRoute.GLASSES_SCO, MicRoute.PHONE), RoutePolicy.decide(inputs(scores = s)).order)
+        assertEquals(listOf(MicRoute.GLASSES_SCO, MicRoute.PHONE), RoutePolicy.decide(inputs(scores = s, cooling = true)).order)
         // No way to turn the data link into words: not tried.
         assertEquals(listOf(MicRoute.GLASSES_SCO, MicRoute.PHONE), RoutePolicy.decide(inputs(spp = false)).order)
     }

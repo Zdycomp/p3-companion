@@ -179,8 +179,15 @@ object GeminiStt {
         val (fmt, out) = done.last()
         val oggTries = done.count { it.first == Format.OGG }
         val wavTries = done.count { it.first == Format.WAV }
-        // 4.4.0: the glasses' Ogg Opus is sent as it is (no WAV re-encode): only a busy answer is asked again.
-        if (!allowWav) return if (out == Outcome.BUSY && fmt == Format.OGG && oggTries < 2) t(Format.OGG, RETRY_DELAY_MS) else null
+        // 4.4.0: the glasses' Ogg Opus is sent as it is: a busy answer is asked again in the same format. 4.4.1: an Ogg
+        // that Gemini refused or gave no words for is sent once as WAV (the decoded clip), inside the same time limit
+        // (4.4.0 dropped that, so one refusal sent every glasses turn to the phone); a timeout gets no second try.
+        if (!allowWav) return when {
+            out == Outcome.BUSY && fmt == Format.OGG && oggTries < 2 -> t(Format.OGG, RETRY_DELAY_MS)
+            out == Outcome.BUSY && fmt == Format.WAV && !hasOgg && wavTries < 2 -> t(Format.WAV, RETRY_DELAY_MS)
+            (out == Outcome.REFUSED || out == Outcome.NOTHING) && fmt == Format.OGG && wavTries == 0 -> t(Format.WAV, 0)
+            else -> null
+        }
         return when (out) {
             Outcome.WORDS, Outcome.FAILED -> null
             Outcome.NOTHING, Outcome.REFUSED, Outcome.TIMEOUT -> if (fmt == Format.OGG && wavTries == 0) t(Format.WAV, 0) else null
@@ -256,21 +263,23 @@ object TtsBilling {
         if (code == 402) return true
         val t = ((message ?: "") + " " + (detail ?: "")).lowercase(Locale.US)
         if (t.contains("api key not valid") || t.contains("api_key_invalid")) return false
-        // 4.4.0: a 429 is a rate limit ("busy": the phone's voice for this answer only) unless Google's own message
-        // says billing, or a quota of 0 (the model isn't in the free tier). 4.3.0 read the app's own 429 wording
-        // ("…check your plan's quota") as billing and locked Gemini's voice for 12 h, although Rick's previews played.
-        if (code == 429) {
-            val d = (detail ?: "").lowercase(Locale.US)
-            return HARD_WORDS.any { it in d } || Regex("limit:\\s*0\\b").containsMatchIn(d)
-        }
+        // 4.4.1: a 429 is a rate limit ("busy": the phone's voice for this answer only), whatever words come with it:
+        // Google's standard 429 text says "please check your plan and billing details" on every per-minute limit,
+        // and 4.4.0 read that as billing and locked Gemini's voice. The one exception is a quota of 0 ("limit: 0":
+        // the model isn't in this key's tier at all), which can never pass by waiting.
+        if (code == 429) return AiWire.quotaZero(detail) || AiWire.quotaZero(message)
         return WORDS.any { it in t }
     }
-
-    private val HARD_WORDS = listOf("billing", "prepay", "payment", "credit")
 
     /** 4.4.0: a Gemini voice error that only means busy now (429 rate limit, 503): the phone's voice this time, no lock. */
     fun isBusy(code: Int, message: String?, detail: String? = null): Boolean =
         (code == 429 && !isBilling(code, message, detail)) || code == 503
+
+    /** 4.4.1: after a busy answer Gemini's voice is skipped for this long (4.0 paused 60 s; 4.4.0 not at all). */
+    const val BUSY_PAUSE_MS = 15_000L
+
+    /** The failure time to keep after a busy answer so that a [retryMs] pause ends [BUSY_PAUSE_MS] from [now]. */
+    fun busyFailedAt(now: Long, retryMs: Long): Long = now - retryMs + BUSY_PAUSE_MS
 
     /**
      * 4.3.0: a short fingerprint of the key that was refused (the first 12 hex digits of its SHA-256), kept instead of

@@ -131,6 +131,8 @@ class VoiceRecorder private constructor(context: Context, private val prefs: Pre
             }
             lastSaved = uri
             lastSavedName = name
+            // 4.4.1: the Device check's P11 reads this line.
+            runCatching { XkGlasses.get(app, prefs).addLog(DeviceCheck.LOG_MEMO + (name?.let { " ($it)" } ?: "")) }
         } else if (!ok && error == null) {
             error = "That recording was too short to save."
         }

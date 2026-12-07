@@ -221,7 +221,8 @@ class Glasses425Test {
             "RESOURCE_EXHAUSTED: You exceeded your current quota"))
         assertTrue(TtsBilling.isBusy(429, "limit", "RESOURCE_EXHAUSTED: You exceeded your current quota"))
         assertTrue(TtsBilling.isBilling(429, "limit", "RESOURCE_EXHAUSTED: Quota exceeded for metric: generate_content_free_tier_requests, limit: 0, model: gemini-tts"))
-        assertTrue(TtsBilling.isBilling(429, "limit", "RESOURCE_EXHAUSTED: This model needs billing enabled"))
+        // 4.4.1: a 429 is busy whatever its words say (Google's own 429 text always mentions billing); only limit 0 locks.
+        assertFalse(TtsBilling.isBilling(429, "limit", "RESOURCE_EXHAUSTED: This model needs billing enabled"))
         assertFalse(TtsBilling.isBusy(429, "limit", "limit: 0"))
         assertTrue(TtsBilling.isBusy(503, "busy", null))
         assertTrue(TtsBilling.isBilling(403, "Your Google Gemini key isn't allowed to do this.", "PERMISSION_DENIED: This model requires billing to be enabled"))

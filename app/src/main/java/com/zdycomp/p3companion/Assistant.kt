@@ -307,7 +307,14 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val old = scores[r] ?: 0
         val now = VoiceChoice.scoreAfter(old, worked)
         if (now != old || r !in scores) { scores[r] = now; prefs.micRouteScores = scores }
+        // 4.4.1: when the data-link mic last failed, for its cool-down ([MicCooldown]); in memory only, so a restart tries it.
+        if (r == MicRoute.GLASSES_SPP) sppFailedAt = if (worked) 0L else SystemClock.elapsedRealtime()
     }
+
+    @Volatile private var sppFailedAt = 0L
+
+    private fun sppCoolingDown(): Boolean = MicCooldown.coolingDown(prefs.micRouteScores[MicRoute.GLASSES_SPP] ?: 0, sppFailedAt,
+        glasses.readySince, SystemClock.elapsedRealtime())
 
     private fun useMic(r: MicRoute, note: String) {
         stamp(VoiceStamps.Stage.MIC)
@@ -470,38 +477,47 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     private fun transcribeClip(my: Int, m: Mode, r: MicRoute, clip: ShortArray, langName: String, packets: List<ByteArray>?) {
         stamp(VoiceStamps.Stage.END)
         val key = prefs.aiKey(AiProvider.GEMINI) ?: run { phoneFallback(my, m, "no Gemini key to write down the glasses' audio"); return }
-        if (packets.isNullOrEmpty()) { phoneFallback(my, m, "no Opus packets from the glasses to send"); return }
+        // 4.4.1: the decoded clip goes as WAV when Gemini refused the Ogg (now or before: Prefs.geminiOggState) or gave
+        // no words for it; with no packets at all the WAV is the only try.
+        val hasOgg = AudioUpload.useOgg(prefs.geminiOggState, !packets.isNullOrEmpty())
+        if (!hasOgg && clip.isEmpty()) { phoneFallback(my, m, "no audio from the glasses to send"); return }
         partial = "(Gemini is writing down what you said…)"
         changed()
         val lang = Languages.byName(langName).name
-        val audio = OggOpus.build(packets)
-        val audioMs = packets.size * 20L
+        val ogg = if (!packets.isNullOrEmpty()) OggOpus.build(packets) else ByteArray(0)
+        val audioMs = if (!packets.isNullOrEmpty()) packets.size * 20L else clip.size * 1000L / MicCapture.RATE
         val t0 = SystemClock.elapsedRealtime()
         sttIo.execute {
             var model = sttModel()
+            val wav by lazy { Wav.pcm16(clip, MicCapture.RATE) }
             val stages = java.util.Collections.synchronizedList(ArrayList<String>())
             fun send(f: GeminiStt.Format, timeoutMs: Long): Result<String?> {
                 val t = SystemClock.elapsedRealtime()
-                var res = runCatching { AiClient.transcribe(key, audio, lang, model, OggOpus.MIME, timeoutMs, audioMs) { stages += it } }
+                val (bytes, mime) = if (f == GeminiStt.Format.OGG) ogg to OggOpus.MIME else wav to "audio/wav"
+                var res = runCatching { AiClient.transcribe(key, bytes, lang, model, mime, timeoutMs, audioMs) { stages += it } }
                 res.exceptionOrNull()?.let { e ->
                     val left = timeoutMs - (SystemClock.elapsedRealtime() - t)
                     if (left >= GeminiStt.MIN_TRY_MS && AiClient.modelGone(e, prefs)) {
                         model = sttModel()
-                        res = runCatching { AiClient.transcribe(key, audio, lang, model, OggOpus.MIME, left, audioMs) { stages += it } }
+                        res = runCatching { AiClient.transcribe(key, bytes, lang, model, mime, left, audioMs) { stages += it } }
                     }
                 }
                 return res
             }
-            val run = GeminiStt.run(true, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) }, totalMs = SttPlan.BUDGET_MS, allowWav = false) { f, ms -> send(f, ms) }
+            val run = GeminiStt.run(hasOgg, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) }, totalMs = SttPlan.BUDGET_MS, allowWav = false) { f, ms -> send(f, ms) }
             val ms = SystemClock.elapsedRealtime() - t0
             main.post {
+                // What Gemini did with the Ogg is remembered either way (a refusal sends WAV first from now on).
+                if (hasOgg) prefs.geminiOggState = AudioUpload.after(prefs.geminiOggState, run.had(GeminiStt.Format.OGG, GeminiStt.Outcome.WORDS),
+                    run.had(GeminiStt.Format.OGG, GeminiStt.Outcome.REFUSED))
                 if (my != turn) return@post
-                glasses.addLog("Voice: Gemini wrote down %.1f s of the glasses' audio, sent as Ogg Opus (%d KB), in %d ms: %s".format(
-                    Locale.US, audioMs / 1000.0, (audio.size + 1023) / 1024, ms, run.log) + stages.joinToString("") { "; stages: $it" })
+                glasses.addLog("Voice: Gemini wrote down %.1f s of the glasses' audio (%s; Ogg %d KB, WAV %d KB) in %d ms: %s".format(
+                    Locale.US, audioMs / 1000.0, if (hasOgg) "Ogg Opus first" else "WAV: " + AudioUpload.label(prefs.geminiOggState),
+                    (ogg.size + 1023) / 1024, (clip.size * 2 + 1023) / 1024, ms, run.log) + stages.joinToString("") { "; stages: $it" })
                 val err = run.error
                 if (run.text == null && err is AiException && err.message?.startsWith("No internet") == true) sttBackoffUntil = SystemClock.elapsedRealtime() + 60_000
                 when (SttPlan.after(run.text)) {
-                    SttPlan.Next.USE_WORDS -> { stamp(VoiceStamps.Stage.TRANSCRIPT); stamps.path = "Gemini transcript (Ogg Opus)"; geminiHeard(my, m, r, run.text, null) }
+                    SttPlan.Next.USE_WORDS -> { stamp(VoiceStamps.Stage.TRANSCRIPT); stamps.path = "Gemini transcript (${run.format?.label ?: "audio"})"; geminiHeard(my, m, r, run.text, null) }
                     SttPlan.Next.PHONE_RECOGNIZER -> phoneFallback(my, m, SttPlan.why(run))
                 }
             }
@@ -609,7 +625,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val lines = log(m)
         partial = null
         add(lines, Who.YOU, text)
-        session?.misses = 0
+        // 4.4.1: every route counts what was heard (4.4.0 stamped it only on the glasses' route, so voice chat on the
+        // phone's mic ended itself a minute after it started).
+        session?.let { it.misses = 0; it.lastHeardAt = SystemClock.elapsedRealtime() }
         if (m == Mode.TRANSLATE) {
             if (prefs.voiceCommands && VoiceCommands.isStop(text)) { stop(); return }
             askAi(my, m, text)
@@ -729,6 +747,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         session = session,
         streamWarm = warm,
         pauseLiveViewToListen = false,
+        sppCoolingDown = sppCoolingDown(),
     ))
 
     /** Starts or ends hands-free voice chat. */

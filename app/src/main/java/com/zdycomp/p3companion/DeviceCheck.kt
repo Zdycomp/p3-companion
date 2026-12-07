@@ -50,7 +50,8 @@ object DeviceCheck {
         // 4.4.0: Rick's three items first, each its own line, after the keys they need.
         Step("K1", "Test both keys", "4.4.0", "Nothing to do: I send a tiny request to each saved key, Claude's app functions, and a short clip to Gemini.",
             "Every saved key answers; times and the exact error are in the line", Auto.KEYS, glasses = false),
-        Step("V1", VoiceItem.VOICE_CHAT.label, "4.4.0", "I start voice chat. Ask: what time is it. When I answer, ask: and what day is it.",
+        // 4.4.1: questions only the AI answers (4.4.0 asked the time and the day, which the offline commands answer).
+        Step("V1", VoiceItem.VOICE_CHAT.label, "4.4.0", "I start voice chat. Ask: $V1_FIRST. When I answer, ask: $V1_SECOND.",
             "Two questions heard and answered in one voice chat", Auto.VOICE_CHAT, glasses = false),
         // The question needs an app function (the AI can't know the battery) and leaves this screen open.
         Step("V2", VoiceItem.VOICE_ASSISTANT.label, "4.4.0", "Tap the glasses once, or press the glasses' voice button, and ask: how much battery do my glasses have.",
@@ -93,6 +94,57 @@ object DeviceCheck {
         Step("P17", "Gemini's voice", "—", "Only when Gemini's voice is on and not refused for billing.",
             "Gemini's voice speaks a test line", Auto.SETUP_ONLY, setup = Setup.BILLING, glasses = false),
     )
+
+    /** 4.4.1: V1's two questions (the offline commands answer neither, so they reach the AI). */
+    const val V1_FIRST = "tell me a short fact about the moon"
+    const val V1_SECOND = "and another one"
+
+    /** 4.4.1: the log lines P9, P11 and P15 look for; the app writes them where it saves or plays. */
+    const val LOG_RECORDING = "Live view: Recording saved"
+    const val LOG_CLIP = "Live view: clip saved"
+    const val LOG_MEMO = "Voice memo: saved"
+    const val LOG_TONE = "Find my glasses: playing a loud tone"
+    const val LOG_FOUND = "Find my glasses: Found them"
+
+    /**
+     * 4.4.1: how long a measured step waits for its evidence before it suggests FAIL with what it looked for (4.4.0
+     * waited for ever, so a step that saw nothing had no verdict but Rick's).
+     */
+    fun waitMs(a: Auto): Long = when (a) {
+        Auto.NONE, Auto.SETUP_ONLY, Auto.KEYS, Auto.CLAUDE_LINK, Auto.VOICE_ROUTES, Auto.LIVE_FPS -> 0L
+        Auto.RECONNECT -> 180_000L
+        Auto.VOICE_CHAT -> 150_000L
+        else -> 120_000L
+    }
+
+    /** What a measured step looked for, for its FAIL line when nothing came. */
+    fun lookedFor(a: Auto): String = when (a) {
+        Auto.RECONNECT -> "leaving the app and coming back"
+        Auto.VOICE_BUTTON -> "the glasses' voice button"
+        Auto.REAR_BUTTON -> "the rear button"
+        Auto.BARGE_IN -> "a reply interrupted by your voice"
+        Auto.PHOTOS -> "two saved photos"
+        Auto.CLIPS -> "two saved clips (\"$LOG_RECORDING\" / \"$LOG_CLIP\")"
+        Auto.MEMO -> "a saved memo (\"$LOG_MEMO\")"
+        Auto.TONE -> "the find tone (\"$LOG_TONE\")"
+        Auto.VOICE_CHAT -> "two answered turns in one voice chat"
+        Auto.VOICE_ASSISTANT -> "an AI answer that chose an app function"
+        else -> "its evidence"
+    }
+
+    fun timedOut(id: String, a: Auto, ms: Long): Result = Result(id, Verdict.FAIL, "nothing measured in ${ms / 1000} s (looked for ${lookedFor(a)})", auto = true)
+
+    /** 4.4.1: the line a step marked by hand gets: who marked it, and what was measured when that differs. */
+    fun marked(id: String, v: Verdict, note: String?, suggested: Result?, measured: Boolean): Result {
+        if (suggested != null && suggested.id == id && suggested.verdict == v) return suggested
+        val base = note ?: when (v) { Verdict.SKIPPED -> "skipped by you"; else -> "marked by you" }
+        val extra = when {
+            suggested != null && suggested.id == id -> "; measured: ${suggested.verdict} ${suggested.note ?: ""}".trimEnd()
+            measured -> " (nothing measured yet)"
+            else -> ""
+        }
+        return Result(id, v, base + extra)
+    }
 
     /** The pass: every step that wasn't skipped twice for lack of a setup. */
     fun plan(skips: Map<String, Int>): List<Step> = STEPS.filter { (skips[it.id] ?: 0) < 2 }
@@ -182,38 +234,54 @@ object DeviceCheck {
         }
     }
 
-    /** V2: the voice assistant: the words reached the AI and it chose an app function. Null: still waiting. */
+    /**
+     * V2: the voice assistant: the words reached the AI and it chose an app function. Null: still waiting.
+     * 4.4.1: [claudeKey] means "Claude is the one that answers" (Answers from), not just "a Claude key is saved".
+     */
     fun voiceAssistant(lines: List<String>, claudeKey: Boolean): Result? {
         val answers = aiAnswers(lines)
         answers.firstOrNull { it.failed }?.let { return Result("V2", Verdict.FAIL, "${it.provider} (${it.model}) ${it.what}; ${micNote(lines)}", auto = true) }
         if (lines.any { "No mic worked" in it }) return Result("V2", Verdict.FAIL, "no mic worked", auto = true)
         val chose = answers.firstOrNull { it.what.startsWith("chose") } ?: return null
-        if (claudeKey && !chose.claude) return Result("V2", Verdict.FAIL, "${chose.provider} answered although a Claude key is saved", auto = true)
+        if (claudeKey && !chose.claude) return Result("V2", Verdict.FAIL, "${chose.provider} answered although Claude should answer", auto = true)
         return Result("V2", Verdict.PASS, "${chose.provider} (${chose.model}) ${chose.what} in ${chose.ms} ms; ${micNote(lines)}", auto = true)
     }
 
-    /** V1: voice chat: two questions answered in one chat. Null: still waiting. */
+    /** The offline command answers in [lines] ("Voice timing: command util.time: first audio …"). */
+    fun commandAnswers(lines: List<String>): Int = lines.count { "Voice timing: command " in it && "nothing to say" !in it }
+
+    /**
+     * V1: voice chat: two questions answered in one chat (by the AI or, 4.4.1, by the offline commands). Null: still
+     * waiting. [claudeKey]: Claude is the one that answers ([voiceAssistant]).
+     */
     fun voiceChat(lines: List<String>, claudeKey: Boolean): Result? {
         val on = lines.any { "Voice chat on:" in it }
         val answers = aiAnswers(lines)
         answers.firstOrNull { it.failed }?.let { return Result("V1", Verdict.FAIL, "${it.provider} (${it.model}) ${it.what}; ${micNote(lines)}", auto = true) }
         val ok = answers.filter { !it.failed }
-        if (on && ok.size >= 2) {
-            if (claudeKey && ok.any { !it.claude && !it.search }) return Result("V1", Verdict.FAIL, "a turn was answered by Gemini although a Claude key is saved", auto = true)
-            return Result("V1", Verdict.PASS, "${ok.size} turns answered by ${ok.first().provider} (" + ok.joinToString { "${it.ms} ms" } + "); ${micNote(lines)}", auto = true)
+        val commands = commandAnswers(lines)
+        if (on && ok.size + commands >= 2) {
+            if (claudeKey && ok.any { !it.claude && !it.search }) return Result("V1", Verdict.FAIL, "a turn was answered by Gemini although Claude should answer", auto = true)
+            val ai = if (ok.isNotEmpty()) "by ${ok.first().provider} (" + ok.joinToString { "${it.ms} ms" } + ")" else null
+            val who = if (commands == 0) ai!! else listOfNotNull(ai?.let { "${ok.size} $it" }, "$commands by the offline commands").joinToString(", ")
+            return Result("V1", Verdict.PASS, "${ok.size + commands} turns answered $who; ${micNote(lines)}", auto = true)
         }
         lines.firstOrNull { "Voice chat ended (" in it }?.let { l ->
-            return Result("V1", Verdict.FAIL, "voice chat ended after ${ok.size} answer(s): " + l.substringAfter("Voice chat ended (").substringBefore(")") + "; ${micNote(lines)}", auto = true)
+            return Result("V1", Verdict.FAIL, "voice chat ended after ${ok.size + commands} answer(s): " + l.substringAfter("Voice chat ended (").substringBefore(")") + "; ${micNote(lines)}", auto = true)
         }
         if (lines.any { "No mic worked for voice chat" in it }) return Result("V1", Verdict.FAIL, "no mic worked for voice chat", auto = true)
         return null
     }
 
-    /** V3: the Claude link: both Claude key checks passed, and no voice turn of this pass went to Gemini instead. */
-    fun claudeLink(checks: List<KeyTest.Check>, hasClaude: Boolean, lines: List<String>): Result {
+    /**
+     * V3: the Claude link: both Claude key checks passed, and no voice turn of this pass went to Gemini instead.
+     * 4.4.1: with "Answers from: Gemini" ([expectClaude] false) Gemini's turns are by choice: noted, not a FAIL.
+     */
+    fun claudeLink(checks: List<KeyTest.Check>, hasClaude: Boolean, lines: List<String>, expectClaude: Boolean = true): Result {
         val base = KeyTest.claudeLink(checks, hasClaude)
         if (base.verdict != Verdict.PASS) return base
         val answers = aiAnswers(lines)
+        if (!expectClaude) return base.copy(note = base.note + "; Answers from: Gemini, so voice turns go to Gemini by your choice")
         // A question about today goes to Gemini with Google Search by design; anything else must be Claude's.
         val notClaude = answers.filter { !it.claude && !it.failed && !it.search }
         if (notClaude.isNotEmpty()) return Result("V3", Verdict.FAIL, "Claude's key works, but ${notClaude.size} voice turn(s) were answered by Gemini", auto = true)
@@ -231,17 +299,41 @@ object DeviceCheck {
     fun photosSaved(lines: List<String>): Int = lines.count { it.contains("Saved photo") || it.contains("Photo saved") }
 
     /** P9 / P11: saved clips and memos. */
-    fun clipsSaved(lines: List<String>): Int = lines.count { it.contains("clip saved", ignoreCase = true) || it.contains("Recording saved", ignoreCase = true) }
+    fun clipsSaved(lines: List<String>): Int = lines.count { LOG_CLIP in it || LOG_RECORDING in it }
 
-    fun memoSaved(lines: List<String>): Boolean = lines.any { it.contains("memo saved", ignoreCase = true) || it.contains("Voice memo: saved", ignoreCase = true) }
+    fun memoSaved(lines: List<String>): Boolean = lines.any { LOG_MEMO in it }
+
+    /** P15: the find tone played (or was stopped by a tap: found). */
+    fun tonePlayed(lines: List<String>): Boolean = lines.any { LOG_TONE in it || LOG_FOUND in it }
 
     /** P10: live view's rate with sharpen on; FAIL below [MIN_FPS]. */
     const val MIN_FPS = 20.0
 
-    fun liveFps(fps: Double, sharpen: Boolean): Result =
-        if (fps <= 0.0) Result("P10", Verdict.FAIL, "no live pictures", auto = true)
-        else if (fps < MIN_FPS) Result("P10", Verdict.FAIL, String.format(Locale.US, "%.1f fps%s (under 20)", fps, if (sharpen) " with sharpen on" else ""), auto = true)
-        else Result("P10", Verdict.PASS, String.format(Locale.US, "%.1f fps%s", fps, if (sharpen) " with sharpen on" else ""), auto = true)
+    fun liveFps(fps: Double, sharpen: Boolean): Result = liveFps(fps, if (sharpen) "with sharpen on" else "")
+
+    /**
+     * 4.4.1: [fps] is what the screen showed, measured from the first picture (4.4.0 counted pictures received over
+     * Bluetooth from before the open, so a slow start failed a healthy stream and sharpening's cost never showed);
+     * [sharpen] says how sharpening really ran ([sharpenNote]).
+     */
+    fun liveFps(fps: Double, sharpen: String): Result {
+        val how = if (sharpen.isEmpty()) "" else " $sharpen"
+        return if (fps <= 0.0) Result("P10", Verdict.FAIL, "no live pictures shown$how", auto = true)
+        else if (fps < MIN_FPS) Result("P10", Verdict.FAIL, String.format(Locale.US, "%.1f fps shown%s (under 20)", fps, how), auto = true)
+        else Result("P10", Verdict.PASS, String.format(Locale.US, "%.1f fps shown%s", fps, how), auto = true)
+    }
+
+    /** How live sharpening really ran during P10: [wanted] the setting, [sdk] Android's API level, [running] on the screen. */
+    fun sharpenNote(wanted: Boolean, sdk: Int, running: Boolean): String = when {
+        !wanted -> "with sharpen off"
+        sdk < 33 -> "with sharpen unavailable (Android 12 and below)"
+        running -> "with sharpen on"
+        else -> "with sharpen turned off by live view (too slow with it)"
+    }
+
+    /** P10: the window waits this long for the first shown picture, then counts for [LIVE_WINDOW_MS]. */
+    const val LIVE_FIRST_MS = 15_000L
+    const val LIVE_WINDOW_MS = 10_000L
 
     /** P1: reconnected within [RECONNECT_MS] of coming back. */
     const val RECONNECT_MS = 10_000L
@@ -289,15 +381,18 @@ object DeviceCheck {
  * 4.3.0: runs the Device check on the main thread for whichever screen shows it ([onChange] after every change).
  * Each step is spoken; measured steps mark themselves, the others wait for [mark] (Pass, Fail or Skip). [turnOn]
  * switches on a step's experiments. [done] when the last step is marked.
+ * 4.4.1: one run per process ([active]): a screen rebuilt by a theme change or a recreated activity [attach]es to it
+ * again instead of losing it (4.4.0 lost the whole pass when P16's "Hide in Recents" rebuilt the screen).
  */
-class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
+class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
+    private var a: AppHost = host
+    private var onChange: () -> Unit = onChange
     private val main = Handler(Looper.getMainLooper())
     private val g get() = a.glasses
     private val prefs get() = a.prefs
     private val startedAt = SystemClock.elapsedRealtime()
     private var logMark = 0L
     private var stepToken = 0
-
     val steps: List<DeviceCheck.Step> = DeviceCheck.plan(prefs.deviceCheckSkips)
     val results = ArrayList<DeviceCheck.Result>()
     var index = -1; private set
@@ -313,7 +408,11 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
     private fun now() = SystemClock.elapsedRealtime()
     private fun changed() = onChange()
 
+    /** 4.4.1: a new screen (after the activity was rebuilt) takes over this run. */
+    fun attach(host: AppHost, onChange: () -> Unit) { a = host; this.onChange = onChange }
+
     fun start() {
+        active = this
         g.addLog("Device check: started, ${steps.size} steps")
         next()
     }
@@ -327,12 +426,11 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         finish()
     }
 
-    /** Rick's answer for the step on screen. */
+    /** Rick's answer for the step on screen. 4.4.1: a measured verdict counts only for the step it was measured for. */
     fun mark(v: DeviceCheck.Verdict, note: String? = null) {
         val s = current ?: return
         if (results.any { it.id == s.id }) return
-        val auto = suggested?.takeIf { it.verdict == v }
-        results += auto ?: DeviceCheck.Result(s.id, v, note ?: if (v == DeviceCheck.Verdict.SKIPPED) "skipped" else "marked by you")
+        results += DeviceCheck.marked(s.id, v, note, suggested, s.auto != DeviceCheck.Auto.NONE)
         next()
     }
 
@@ -347,6 +445,9 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         stepToken++
         suggested = null
         notes.clear()
+        // 4.4.1: a step's voice chat (V1) never runs on into the next step.
+        if (a.assistant.voiceChatOn) a.assistant.endVoiceChat("the Device check step is done")
+        a.assistant.skipOfflineOnce = false
         index++
         val s = current ?: run { finish(); return }
         logMark = g.logCount
@@ -361,10 +462,15 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         }
         changed()
         g.addLog("Device check: ${s.id} ${s.title}")
-        say("${s.id}. ${s.title}. ${s.prompt}") { watch(s, stepToken) }
+        // 4.4.1: the token is taken now: a step skipped while its intro was spoken never runs during the next one.
+        val token = stepToken
+        say("${s.id}. ${s.title}. ${s.prompt}") { if (token == stepToken) watch(s, token) }
     }
 
     private fun connected() = g.state == XkGlasses.State.READY || g.state == XkGlasses.State.BUSY
+
+    /** 4.4.1: who answers voice turns now (Answers from), not just whether a Claude key is saved. */
+    private fun expectClaude() = prefs.aiProvider == AiProvider.CLAUDE
 
     private fun geminiVoiceReady(): Boolean = prefs.geminiVoiceOn && prefs.aiKey(AiProvider.GEMINI) != null &&
         !TtsBilling.blocked(TtsBilling.blockedThisRun, prefs.geminiVoiceRefusedKey, prefs.aiKey(AiProvider.GEMINI))
@@ -382,19 +488,20 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
 
     /** Watches the log (and the link) for the step's evidence until it's marked. */
     private fun watch(s: DeviceCheck.Step, token: Int) {
+        val since = now()
         when (s.auto) {
-            DeviceCheck.Auto.RECONNECT -> watchReconnect(token)
+            DeviceCheck.Auto.RECONNECT -> { leftAt = 0L; backAt = 0L; watchReconnect(token, since) }
             DeviceCheck.Auto.VOICE_ROUTES -> voiceRoutes(token)
             DeviceCheck.Auto.LIVE_FPS -> liveFps(token)
             DeviceCheck.Auto.KEYS -> keys(token)
-            DeviceCheck.Auto.CLAUDE_LINK -> suggest(DeviceCheck.claudeLink(keyChecks, prefs.aiKey(AiProvider.CLAUDE) != null, voiceLines))
-            DeviceCheck.Auto.VOICE_CHAT -> { a.withMic { a.assistant.startVoiceChat() }; poll(s, token) }
-            DeviceCheck.Auto.VOICE_ASSISTANT -> { a.assistant.skipOfflineOnce = true; poll(s, token) }
-            else -> poll(s, token)
+            DeviceCheck.Auto.CLAUDE_LINK -> suggest(DeviceCheck.claudeLink(keyChecks, prefs.aiKey(AiProvider.CLAUDE) != null, voiceLines, expectClaude()))
+            DeviceCheck.Auto.VOICE_CHAT -> { a.withMic { a.assistant.startVoiceChat() }; poll(s, token, since) }
+            DeviceCheck.Auto.VOICE_ASSISTANT -> { a.assistant.skipOfflineOnce = true; poll(s, token, since) }
+            else -> poll(s, token, since)
         }
     }
 
-    private fun poll(s: DeviceCheck.Step, token: Int) {
+    private fun poll(s: DeviceCheck.Step, token: Int, since: Long) {
         if (token != stepToken) return
         val lines = stepLines()
         val found: DeviceCheck.Result? = when (s.auto) {
@@ -404,9 +511,9 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
             DeviceCheck.Auto.PHOTOS -> DeviceCheck.photosSaved(lines).takeIf { it >= 2 }?.let { DeviceCheck.Result(s.id, DeviceCheck.Verdict.PASS, "$it photos saved", auto = true) }
             DeviceCheck.Auto.CLIPS -> DeviceCheck.clipsSaved(lines).takeIf { it >= 2 }?.let { DeviceCheck.Result(s.id, DeviceCheck.Verdict.PASS, "$it clips saved", auto = true) }
             DeviceCheck.Auto.MEMO -> if (DeviceCheck.memoSaved(lines)) DeviceCheck.Result(s.id, DeviceCheck.Verdict.PASS, "a memo was saved", auto = true) else null
-            DeviceCheck.Auto.TONE -> if (lines.any { "Playing a loud tone" in it || "Found them" in it }) DeviceCheck.Result(s.id, DeviceCheck.Verdict.PASS, "the tone played (did you hear it?)", auto = true) else null
-            DeviceCheck.Auto.VOICE_CHAT -> DeviceCheck.voiceChat(lines, prefs.aiKey(AiProvider.CLAUDE) != null)
-            DeviceCheck.Auto.VOICE_ASSISTANT -> DeviceCheck.voiceAssistant(lines, prefs.aiKey(AiProvider.CLAUDE) != null)
+            DeviceCheck.Auto.TONE -> if (DeviceCheck.tonePlayed(lines)) DeviceCheck.Result(s.id, DeviceCheck.Verdict.PASS, "the tone played (did you hear it?)", auto = true) else null
+            DeviceCheck.Auto.VOICE_CHAT -> DeviceCheck.voiceChat(lines, expectClaude())
+            DeviceCheck.Auto.VOICE_ASSISTANT -> DeviceCheck.voiceAssistant(lines, expectClaude())
             else -> null
         }
         if (found != null && suggested == null) {
@@ -414,7 +521,14 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
             if (s.auto == DeviceCheck.Auto.VOICE_CHAT) a.assistant.endVoiceChat("the Device check step is done")
             suggest(found)
         }
-        main.postDelayed({ poll(s, token) }, 500)
+        // 4.4.1: nothing measured in time: a FAIL that says what it looked for (Rick can still mark it otherwise).
+        val limit = DeviceCheck.waitMs(s.auto)
+        if (suggested == null && limit > 0 && now() - since >= limit) {
+            if (s.auto == DeviceCheck.Auto.VOICE_CHAT) { voiceLines += lines; a.assistant.endVoiceChat("the Device check step timed out") }
+            suggest(DeviceCheck.timedOut(s.id, s.auto, limit))
+        }
+        if (suggested != null) return
+        main.postDelayed({ poll(s, token, since) }, 500)
     }
 
     // ---- P1: back on screen, connected again within 10 s ----
@@ -427,14 +541,16 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
     /** The screen showing the check went away (lock). */
     fun paused() { leftAt = now() }
 
-    private fun watchReconnect(token: Int) {
+    private fun watchReconnect(token: Int, since: Long) {
         if (token != stepToken) return
         val back = backAt
         if (leftAt > 0 && back > leftAt) {
             if (g.state == XkGlasses.State.READY) { suggest(DeviceCheck.reconnect((now() - back).coerceAtLeast(0))); return }
             if (now() - back > DeviceCheck.RECONNECT_MS) { suggest(DeviceCheck.reconnect(null)); return }
+        } else if (now() - since >= DeviceCheck.waitMs(DeviceCheck.Auto.RECONNECT)) {
+            suggest(DeviceCheck.timedOut("P1", DeviceCheck.Auto.RECONNECT, DeviceCheck.waitMs(DeviceCheck.Auto.RECONNECT))); return
         }
-        main.postDelayed({ watchReconnect(token) }, 250)
+        main.postDelayed({ watchReconnect(token, since) }, 250)
     }
 
     // ---- 4.4.0: K1, the keys; their checks feed V3 (the Claude link) ----
@@ -446,12 +562,14 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         notes += "Testing both keys…"
         changed()
         Thread {
-            val checks = runCatching { KeyTestRun.run(prefs) { line -> main.post { g.addLog(line) } } }.getOrElse { emptyList() }
+            val checks = runCatching { KeyTestRun.run(prefs) { line -> main.post { g.addLog(line) } } }
             main.post {
                 if (token != stepToken) return@post
-                keyChecks.clear(); keyChecks += checks
-                checks.forEach { notes += KeyTest.line(it) }
-                suggest(KeyTest.keysResult(checks))
+                val list = checks.getOrElse { emptyList() }
+                keyChecks.clear(); keyChecks += list
+                list.forEach { notes += KeyTest.line(it) }
+                suggest(checks.exceptionOrNull()?.let { e -> DeviceCheck.Result("K1", DeviceCheck.Verdict.FAIL, "the key test stopped: ${e.message ?: e.javaClass.simpleName}", auto = true) }
+                    ?: KeyTest.keysResult(list))
             }
         }.start()
     }
@@ -476,6 +594,7 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
                 a.assistant.markKey()
                 a.withMic { a.assistant.voiceChat() }
                 waitFor(30_000, { now() - t0 > 1_500 && a.assistant.phase == Assistant.Phase.IDLE }) {
+                    if (token != stepToken) return@waitFor
                     val lines = g.logSince(mark0)
                     val stage = lines.lastOrNull { VoiceStamps.isStagesLine(it) }
                     val failed = lines.any { "No mic worked" in it } || a.assistant.lastVoiceError != null || stage == null
@@ -493,26 +612,40 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         one(0)
     }
 
-    // ---- P10: live view's rate with the experiments on ----
+    // ---- P10: live view's rate as the screen shows it, with the experiments on ----
     private fun liveFps(token: Int) {
-        if (!connected()) return
-        val sharpen = prefs.experiment(Experiment.SHARPEN_LIVE)
-        notes += "Opening live view for 12 seconds…"
+        if (!connected()) { suggest(DeviceCheck.Result("P10", DeviceCheck.Verdict.SKIPPED, "the glasses aren't connected")); return }
+        val wanted = prefs.experiment(Experiment.SHARPEN_LIVE)
+        notes += "Opening live view; measuring 10 seconds from the first picture shown…"
         changed()
         a.whenConnected("open live view") { a.show(Route.LIVE) }
-        val p0 = g.livePictures
         val t0 = now()
-        main.postDelayed({
-            if (token != stepToken) return@postDelayed
-            val fps = (g.livePictures - p0) * 1000.0 / (now() - t0).coerceAtLeast(1)
-            suggest(DeviceCheck.liveFps(fps, sharpen))
-            poll(current ?: return@postDelayed, token)
-        }, 12_000)
+        var p0 = -1L
+        var w0 = 0L
+        val tick = object : Runnable {
+            override fun run() {
+                if (token != stepToken) return
+                val shown = a.liveShown()
+                val n = shown?.first ?: -1L
+                if (p0 < 0) {
+                    // The window starts at the first picture on screen (the open handshake doesn't count).
+                    if (shown != null && n > 0) { p0 = n; w0 = now() }
+                    else if (now() - t0 > DeviceCheck.LIVE_FIRST_MS) { suggest(DeviceCheck.liveFps(0.0, DeviceCheck.sharpenNote(wanted, Build.VERSION.SDK_INT, false))); return }
+                } else if (now() - w0 >= DeviceCheck.LIVE_WINDOW_MS) {
+                    val fps = if (shown == null) 0.0 else (n - p0) * 1000.0 / (now() - w0).coerceAtLeast(1)
+                    suggest(DeviceCheck.liveFps(fps, DeviceCheck.sharpenNote(wanted, Build.VERSION.SDK_INT, shown?.second == true)))
+                    return
+                }
+                main.postDelayed(this, 250)
+            }
+        }
+        main.postDelayed(tick, 250)
     }
 
     private fun finish() {
         if (finished) return
         finished = true
+        stepToken++
         index = steps.size
         a.assistant.forcedRoute = null
         stepLines()
@@ -531,6 +664,7 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
         report = text
         prefs.deviceCheckReport = text
         g.addLog("Device check: " + DeviceCheck.summary(results))
+        if (a.assistant.voiceChatOn) a.assistant.endVoiceChat("the Device check is done")
         if (a.assistant.phase == Assistant.Phase.IDLE) a.assistant.say("Device check done. " + DeviceCheck.summary(results) + ".")
         changed()
     }
@@ -550,5 +684,10 @@ class DeviceCheckRun(private val a: AppHost, private val onChange: () -> Unit) {
             }
         }
         check.run()
+    }
+
+    companion object {
+        /** 4.4.1: the run in progress (or the last finished one, for its report), kept across a rebuilt activity. */
+        @Volatile var active: DeviceCheckRun? = null
     }
 }

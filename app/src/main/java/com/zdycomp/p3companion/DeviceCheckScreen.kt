@@ -11,7 +11,12 @@ import android.widget.LinearLayout
 class DeviceCheckScreen(private val a: MainActivity) : Screen {
     override val label = "Device check"
 
-    private var run: DeviceCheckRun? = null
+    // 4.4.1: the run lives in the process ([DeviceCheckRun.active]), so a rebuilt activity picks it up again.
+    private var run: DeviceCheckRun?
+        get() = DeviceCheckRun.active
+        set(v) { DeviceCheckRun.active = v }
+
+    init { DeviceCheckRun.active?.attach(a) { a.runOnUiThread { a.refresh() } } }
 
     override fun build(): View {
         val ui = a.ui

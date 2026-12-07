@@ -33,6 +33,11 @@ object RoutePolicy {
         val streamWarm: Boolean,
         /** Settings: "pause live view to listen through the glasses". */
         val pauseLiveViewToListen: Boolean = false,
+        /**
+         * 4.4.1: the glasses' data-link mic failed twice in a row a short while ago on this link ([MicCooldown]). Scores
+         * alone never keep it off any more: 4.4.0 left it off for good at -2, since nothing ever tried it again.
+         */
+        val sppCoolingDown: Boolean = false,
     )
 
     class Decision(val order: List<MicRoute>, val why: String, val pauseLiveView: Boolean = false) {
@@ -56,7 +61,9 @@ object RoutePolicy {
         if (i.linkAgeMs < SETTLE_MS) return Decision(phone, "the link is under 3 s old")
         if (i.battery != null && i.battery < LOW_BATTERY && !i.charging) return Decision(phone, "glasses battery ${i.battery}%: saving it")
         if (i.photoTransfer) return Decision(phone, "a photo is coming over the link")
-        val spp = i.sppUsable && usable(i.scores, MicRoute.GLASSES_SPP)
+        // 4.4.1: the data-link mic is tried whatever its score (a failure falls to the phone within 6 s), except while
+        // it cools down after two failures in a row; the score only orders it after call audio for one question.
+        val spp = i.sppUsable && !i.sppCoolingDown
         val sco = usable(i.scores, MicRoute.GLASSES_SCO)
         if (i.liveViewOn) {
             return if (i.pauseLiveViewToListen && (spp || sco))
@@ -82,7 +89,8 @@ object RoutePolicy {
             if (proven(i.scores, MicRoute.GLASSES_SCO)) out += MicRoute.GLASSES_SCO
             if (spp && proven(i.scores, MicRoute.GLASSES_SPP)) out += MicRoute.GLASSES_SPP
             if (out.isEmpty() && spp) out += MicRoute.GLASSES_SPP
-            why = if (out.firstOrNull() == MicRoute.GLASSES_SCO) "one question: call audio opens fastest" else if (out.isNotEmpty()) "one question: the glasses' mic stream" else "no glasses mic has worked yet"
+            why = if (out.firstOrNull() == MicRoute.GLASSES_SCO) "one question: call audio opens fastest" else if (out.isNotEmpty()) "one question: the glasses' mic stream"
+                else if (i.sppCoolingDown) MicCooldown.WHY else "no glasses mic has worked yet"
         }
         out += MicRoute.PHONE
         return Decision(out.distinct(), why)

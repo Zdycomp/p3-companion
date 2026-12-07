@@ -355,10 +355,10 @@ class Voice440Test {
         assertEquals(SttPlan.BUDGET_MS - 1_400, sent[1].second)
         assertEquals(SttPlan.Next.PHONE_RECOGNIZER, SttPlan.after(busy.text))
         assertTrue(SttPlan.why(busy).contains("HTTP 503 from Google"))
-        // Refused or empty: no WAV re-encode; the phone listens.
+        // Refused or empty: 4.4.1 sends the decoded clip once as WAV inside the same 6 s; still nothing: the phone listens.
         now = 0L; sent.clear()
         val empty = GeminiStt.run(true, { now }, { now += it }, totalMs = SttPlan.BUDGET_MS, allowWav = false) { f, _ -> sent += f to 0; now += 500; Result.success(null) }
-        assertEquals(1, sent.size)
+        assertEquals(listOf(GeminiStt.Format.OGG, GeminiStt.Format.WAV), sent.map { it.first })
         assertEquals(SttPlan.Next.PHONE_RECOGNIZER, SttPlan.after(empty.text))
         assertTrue(SttPlan.why(empty).contains("no words"))
         // Words: used.

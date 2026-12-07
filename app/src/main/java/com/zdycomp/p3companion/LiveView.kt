@@ -618,6 +618,10 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     @Volatile private var texFrames = 0L
     private val texSamples = ArrayDeque<LongArray>()
     private var sharpenOn = false
+
+    /** 4.4.1 (Device check P10): pictures the screen showed, and whether live sharpening runs now. */
+    val shownPictures: Long get() = texFrames
+    val sharpening: Boolean get() = sharpenOn
     private var sharpenSince = 0L
     private var sharpenStep = 1f
 
@@ -1246,6 +1250,8 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         val go = { withMic: Boolean ->
             a.ui.haptic(recordButton, Haptic.START)
             p.startRecording(withMic) { uri, why ->
+                // 4.4.1: the Device check's P9 reads this line.
+                if (uri != null) a.glasses.addLog(DeviceCheck.LOG_RECORDING + " to Movies › ${a.prefs.albumName}")
                 if (uri != null) a.toast(why ?: "Video saved to Movies › ${a.prefs.albumName}.")
                 else a.toast(why ?: "Nothing was recorded.")
                 update()
@@ -1295,6 +1301,8 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         if (p.clipRing == null) { done("Turn on \"${Experiment.SAVE_CLIP.label}\" in Settings › Advanced › Experiments, then reopen live view."); return }
         p.saveClip { uri, secs ->
             if (uri != null) a.refreshGalleryIfShown()
+            // 4.4.1: the Device check's P9 reads this line.
+            if (uri != null) a.glasses.addLog(DeviceCheck.LOG_CLIP + " ($secs s)")
             done(if (uri != null) VideoClipRing.spoken(secs) else "Live view hasn't sent enough video to save yet.")
         }
     }
