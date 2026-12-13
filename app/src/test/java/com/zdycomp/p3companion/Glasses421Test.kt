@@ -14,15 +14,16 @@ class Glasses421Test {
         assertEquals(HwAction.VOICE_TURN, m[Gesture.MEDIA_PLAY_PAUSE])   // tap, hold and both swipes
         assertEquals(HwAction.LOOK, m[Gesture.MEDIA_NEXT])               // double tap
         assertEquals(HwAction.REPEAT_LAST, m[Gesture.REAR_BUTTON])       // C101
-        assertEquals(HwAction.BURST_PHOTO, m[Gesture.PHOTO_DOUBLE_PRESS])
         // Never a photo from a tap: the photo button takes its own.
         assertTrue(listOf(Gesture.MEDIA_PLAY_PAUSE, Gesture.MEDIA_NEXT, Gesture.REAR_BUTTON).none { m[it] == HwAction.TAKE_PHOTO })
         assertTrue("stop" in HwAction.REPEAT_LAST.label)
     }
 
     @Test fun settingsShowOnlyTheRealInputs() {
-        assertEquals(listOf("Tap, hold or swipe", "Double tap", "Rear button", "Photo button, double press"), GlassesInputs.ROWS.map { it.title })
-        assertEquals(listOf(Gesture.MEDIA_PLAY_PAUSE, Gesture.MEDIA_NEXT, Gesture.REAR_BUTTON, Gesture.PHOTO_DOUBLE_PRESS), GlassesInputs.ROWS.map { it.gesture })
+        assertEquals(listOf("Tap, hold or swipe", "Double tap", "Rear button"), GlassesInputs.ROWS.map { it.title })
+        assertEquals(listOf(Gesture.MEDIA_PLAY_PAUSE, Gesture.MEDIA_NEXT, Gesture.REAR_BUTTON), GlassesInputs.ROWS.map { it.gesture })
+        // 4.5.0 (F46): the photo button's double press is cut; an old saved choice for it is ignored.
+        assertTrue(Gesture.values().none { it.name == "PHOTO_DOUBLE_PRESS" })
         assertTrue(GlassesInputs.NOTE.contains("same play/pause signal"))
     }
 

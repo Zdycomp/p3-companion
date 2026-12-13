@@ -94,7 +94,7 @@ class FineTuningView(private val a: MainActivity, private val onBack: () -> Unit
         sg.addView(ui.listRow("Share tuning", "A short code (P3T1;…) with only the changed rows", null, ui.icon(R.drawable.ic_share, ui.s.onSurfaceVariant)) { share() })
         sg.addView(ui.listRow("Paste tuning", "Apply a code someone sent you; you see what changes first", null, ui.icon(R.drawable.ic_chevron_right, ui.s.onSurfaceVariant)) { paste() })
         sg.addView(ui.listRow("Run the Device check with these", null, null, ui.icon(R.drawable.ic_chevron_right, ui.s.onSurfaceVariant)) { a.showDeviceCheck() })
-        sg.addView(ui.listRow("Reset all tuning", "Every row back to the 4.4.1 values", null, null, danger = true) {
+        sg.addView(ui.listRow("Reset all tuning", "Every row back to its default", null, null, danger = true) {
             a.confirm("Reset all tuning?", "Put all ${Knob.values().size} values back to their defaults?", "Reset") {
                 p.resetTuning(null)
                 a.glasses.addLog("Tuning: all reset; " + Tuning.line(p.tuning, p.tunePreset))

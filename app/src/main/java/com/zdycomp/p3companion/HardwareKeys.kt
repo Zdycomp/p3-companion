@@ -23,7 +23,7 @@ import android.view.KeyEvent
  *   active only during voice chat, or always when Settings asks for it, so music apps keep their keys
  *   otherwise. Each key press is logged with its key code (hardware test T1) and handed to [onGesture].
  * - 4.2.4: the app claims the keys with one short silent clip (Android routes them to the app that played last) and
- *   keeps "playing" in its session's state; it loops no audio unless Settings › "Keep audio link open for taps" asks,
+ *   keeps "playing" in its session's state; it loops no audio (4.5.0 cut the "Keep audio link open for taps" setting),
  *   and plays nothing while voice, call audio, the glasses' mic, speech, a photo or live view uses the Bluetooth link
  *   (in live view one clip only after another app's music took the keys; [MediaKeys.audioPlan]).
  * - The phone's media and call volume are watched; each change is logged with the glasses' name
@@ -89,7 +89,6 @@ object HardwareKeys {
             val p = Prefs(app)
             p.tapsControl == TapsControl.APP && p.keepConnectedInBackground && KeyOwnership.tapWorksInBackground(p.gestureMap, p.aiKey() != null)
         }
-        keepAudioLink = { Prefs(app).keepAudioLink }
     }
     /** Double press of play/pause has an action (otherwise a press fires at once). */
     @Volatile var waitForDouble = true
@@ -131,7 +130,7 @@ object HardwareKeys {
      * call audio, the glasses' mic, voice, speech, a recording), or null. Set by the activity.
      */
     @Volatile var audioBusy: () -> MediaKeys.Busy? = { null }
-    /** 4.2.4: Settings › "Keep audio link open for taps" (off by default): the 4.2.3 silent loop while the app owns the keys. */
+    /** 4.2.4: the 4.2.3 silent loop while the app owns the keys; 4.5.0 (F49) cut its setting, so it stays off. */
     @Volatile var keepAudioLink: () -> Boolean = { false }
     /** 4.2.4: the Quick check's "audio link open" phase: the silent loop plays whatever else runs. */
     @Volatile private var testLink = false
@@ -393,6 +392,25 @@ object HardwareKeys {
         }
     }
 
+    /**
+     * 4.5.0: a key Android sent to [MediaButtonReceiver] because the session was inactive (the app in the background).
+     * It goes the same way as a key the session got; the link's service is started when the glasses should stay connected.
+     */
+    fun fromReceiver(context: Context, intent: Intent) {
+        @Suppress("DEPRECATION")
+        val ev = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return
+        val app = context.applicationContext
+        appContext = app
+        main.post {
+            val down = ev.action == KeyEvent.ACTION_DOWN
+            if (!down && ev.action != KeyEvent.ACTION_UP) return@post
+            if (down && ev.repeatCount == 0) log?.invoke("Key from the media-button receiver (app in the background): ${KeyEvent.keyCodeToString(ev.keyCode)}")
+            onRawKey(KeyEvent.keyCodeToString(ev.keyCode), ev.keyCode, MediaKeys.kindOf(ev.keyCode), down, ev.repeatCount,
+                (ev.flags and KeyEvent.FLAG_LONG_PRESS) != 0, SystemClock.elapsedRealtime())
+            if (ev.repeatCount == 0 && down) afterKey()
+        }
+    }
+
     /** One raw key (down or up) from the session: logged with its time, recorded, and turned into gestures. */
     private fun onRawKey(name: String, code: Int, kind: MediaKeys.Kind?, down: Boolean, repeat: Int, longFlag: Boolean, now: Long) {
         if (repeat == 0) { record(RawKey(name, code, down, now)); keyTap?.invoke(name, code, down, now) }
@@ -439,6 +457,14 @@ object HardwareKeys {
             override fun onSkipToNext() = onCallback(MediaKeys.CB_NEXT)
             override fun onSkipToPrevious() = onCallback(MediaKeys.CB_PREVIOUS)
         })
+        // 4.5.0 (research #6): a receiver, so a tap that arrives while this session is inactive isn't dropped by Android.
+        if (Tuning.on(Knob.B7)) runCatching {
+            val c = context.applicationContext
+            val cn = android.content.ComponentName(c, MediaButtonReceiver::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= 31) s.setMediaButtonBroadcastReceiver(cn)
+            else @Suppress("DEPRECATION") s.setMediaButtonReceiver(android.app.PendingIntent.getBroadcast(c, 0,
+                Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(cn), android.app.PendingIntent.FLAG_IMMUTABLE))
+        }
         // Media buttons go to the session that played last; "playing" while it's active.
         s.setPlaybackState(PlaybackState.Builder().setActions(MediaKeys.ACTIONS)
             .setState(PlaybackState.STATE_PLAYING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f, SystemClock.elapsedRealtime()).build())

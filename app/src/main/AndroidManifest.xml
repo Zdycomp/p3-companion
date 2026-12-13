@@ -109,6 +109,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- 4.5.0: a glasses tap that arrives while the app's media session is inactive (the app in the background)
+             reaches the app instead of being dropped by Android. -->
+        <receiver
+            android:name=".MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <!-- Quick Settings tile: one tap takes a photo while the glasses are connected -->
         <service
             android:name=".PhotoTileService"

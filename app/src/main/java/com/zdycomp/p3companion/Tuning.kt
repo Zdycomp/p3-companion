@@ -136,6 +136,9 @@ enum class Knob(
     B4D(TuneGroup.BUTTONS, 1_000, 500, 2_000, 250, TuneUnit.MS, "One press, one action within", "", "one press within", connect = true),
     B5(TuneGroup.BUTTONS, 400, 200, 1_000, 100, TuneUnit.MS, "Silent clip that claims the glasses' taps", "Longer if taps go to another app after music.", "claim clip"),
     B6(TuneGroup.BUTTONS, 3_000, 0, 5_000, 500, TuneUnit.SECONDS, "Wait after connecting before the glasses' mic", "", "settle after connect"),
+    // 4.5.0 (research #6): without a media-button receiver Android drops a tap that arrives while the app's media session is inactive.
+    B7(TuneGroup.BUTTONS, 1, 0, 1, 0, TuneUnit.SWITCH, "Catch taps while the app is in the background",
+        "Android hands a tap to the app even when its media session is asleep. Turn off if taps go to the app when you don't want them.", "background tap receiver"),
 
     // ---- Connection ----
     C1(TuneGroup.CONNECTION, 180_000, 60_000, 900_000, 0, TuneUnit.MINUTES, "Keep trying to reconnect for", "Then it waits for the glasses to come back.", "reconnect for",
@@ -265,10 +268,10 @@ object Tuning {
     /** The preset these values are exactly, or null (Custom). */
     fun presetOf(v: TuningValues): Preset? = Preset.values().firstOrNull { values(it) == v }
 
-    /** "Tuning: default (4.4.1 values)" or "Tuning: Reliable preset; changed from defaults: STT budget 10.0 s (6.0 s), …". */
+    /** "Tuning: all defaults" or "Tuning: Reliable preset; changed from defaults: STT budget 10.0 s (6.0 s), …". */
     fun line(v: TuningValues, base: Preset?): String {
         val ch = v.changed
-        if (ch.isEmpty()) return "Tuning: default (4.4.1 values)"
+        if (ch.isEmpty()) return "Tuning: all defaults"
         val p = presetOf(v)
         val head = when {
             p != null -> "${p.label} preset"

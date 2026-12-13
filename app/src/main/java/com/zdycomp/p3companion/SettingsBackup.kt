@@ -40,7 +40,7 @@ object SettingsBackup {
         // 4.1 (the learned touch codes and Gemini's format answer stay with these glasses and this key)
         "gesture_map" to Kind.STRING, "barge_in" to Kind.BOOL,
         "voice_chain" to Kind.BOOL, "pause_live_listen" to Kind.BOOL, "burst_count" to Kind.INT, "live_burst" to Kind.BOOL,
-        "media_keys_always" to Kind.BOOL, "keys_audio_link" to Kind.BOOL,
+        "media_keys_always" to Kind.BOOL,
         // 4.2 (names, numbers and the apps chosen for reading stay on the phone)
         "taps_control" to Kind.STRING, "web_answers" to Kind.BOOL, "blur_faces" to Kind.BOOL,
         "parking_photo" to Kind.BOOL, "imperial_units" to Kind.BOOL, "clip_ring" to Kind.BOOL,

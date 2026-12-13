@@ -1,5 +1,51 @@
 # Changelog
 
+## 4.5.0 (versionCode 27)
+
+Rick's ask (Dec 13): make every P3 feature work, use every resource, and add settings that make fine-tuning easier.
+Built from FEATURE-AUDIT.md, EXTERNAL-RESEARCH.md and TUNING-SPEC.md (p3-research-2026-12-13).
+
+**Fine-tuning (Settings › Advanced › Fine-tuning)**
+- 74 rows in 7 groups: Voice & mic 23, AI & network 13, Speech out 3, Live view & photos 10, Buttons & taps 9,
+  Connection 9, Logging and Device check 7. Every default is the value the app used before (`Tuning.kt`).
+- Presets: Default, Fast, Reliable, Battery saver. Reset per group or all. Every change is logged.
+- Share code `P3T1;…` (copy, share, paste; checked and clamped). The backup file is format 2 and keeps tuning;
+  format 1 files still restore.
+- Every shared log and Device check report starts with "Tuning: …" (only the changed values) and the report ends
+  with the share code.
+- Trimmed from the spec: the typed TTS model (it's in Advanced › Assistant options), live view's own picture limits
+  (to keep 30 fps safe), the enhance strength (the copy has its own switch), and "Quiet" logging (it would hide
+  Device check lines).
+
+**Feature audit fixes**
+- Device check: P1 needs a real drop; P2 shows Gemini's words on the glasses' try, tries once more with the voice
+  chain off if it fails, and tries call audio when chosen; P3 checks one press = one turn; P4 reads a long passage
+  and checks stop and repeat; P5 checks the interrupt and that your words were heard; P6, P7, P12, P13, P14, P16 and
+  the new H1 (hold to talk) are measured from the log; P8 checks the timer photo and live view coming back; P10 says
+  how long the first picture took and waits for the snapshot and burst; P15 is logged after the tone starts.
+  Steps marked by hand say "(marked by hand)" in the report.
+- K1 also sends Ogg Opus (the last glasses clip, or a made tone).
+- An overall time limit for an answer (off by default), and one "AI: …" line for photo questions (with where the
+  picture came from) and translations.
+- "What am I looking at" uses the live picture when live view is open.
+- Assistant options (hold to talk and the rest) are back in Advanced.
+- "Save a sharpened copy of each photo" has its own switch, off by default.
+- Cut: the photo button's double press (nothing sends it) and "Keep audio link open for taps" (cost live view frames).
+- The raw Dec 6 4.3.0 log was not found in the project files, so it isn't in docs/.
+
+**From the research**
+- Gemini thinking is sent per model; a refused setting falls back to "low", then to none.
+- Gemini's own transcription model is used first (with the app's command words as vocabulary), Flash-Lite after it.
+  Fine-tuning › AI can pick either.
+- Gemini's voice falls back to a model that isn't retiring.
+- While the glasses' mic streams, a small battery read every 2 s keeps the link awake (Fine-tuning › Connection).
+- A media-button receiver catches taps when the app is in the background (Fine-tuning › Buttons, on).
+- The glasses' mic opens on the key press, can stay ready between voice-chat turns, and can beep when it starts.
+- "Glasses call audio (experimental)" as the glasses' mic, off by default; the Device check tries it when chosen.
+- Claude: prompt caching on the tools and instructions, low effort, and a thinking-off choice.
+- A short silence before speech when the audio link is cold (0 ms by default).
+- Next options, not built: streaming transcription over Gemini's live socket, and Android's on-device speech (ML Kit).
+
 ## 4.4.1 (versionCode 26)
 
 Rick said "Yes, build 4.4.1" to fixing all 37 bugs from the Dec 7, 2026 bug hunt (bug-hunt-2026-12-07/REPORT.md).

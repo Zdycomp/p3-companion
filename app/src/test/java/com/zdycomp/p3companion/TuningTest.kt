@@ -118,7 +118,7 @@ class TuningTest {
     }
 
     @Test fun theLineNamesOnlyChangedRows() {
-        assertEquals("Tuning: default (4.4.1 values)", Tuning.line(TuningValues.DEFAULT, null))
+        assertEquals("Tuning: all defaults", Tuning.line(TuningValues.DEFAULT, null))
         val r = Tuning.line(Tuning.values(Tuning.Preset.RELIABLE), Tuning.Preset.RELIABLE)
         assertTrue(r, r.startsWith("Tuning: Reliable preset; "))
         assertTrue(r, "STT budget 10 s (6.0 s)" in r)

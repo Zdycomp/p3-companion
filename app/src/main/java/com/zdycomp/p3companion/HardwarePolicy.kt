@@ -107,7 +107,6 @@ enum class Gesture(val label: String) {
     LONG_PRESS("Long press on the touch pad"),
     SWIPE_FORWARD("Swipe forward"),
     SWIPE_BACK("Swipe back"),
-    PHOTO_DOUBLE_PRESS("Photo button, double press"),
     REAR_BUTTON("Rear button"),
     MEDIA_PLAY_PAUSE("Media key: play/pause"),
     MEDIA_NEXT("Media key: next"),
@@ -175,7 +174,6 @@ object GestureMap {
         Gesture.LONG_PRESS to HwAction.NOTHING,
         Gesture.SWIPE_FORWARD to HwAction.NOTHING,
         Gesture.SWIPE_BACK to HwAction.NOTHING,
-        Gesture.PHOTO_DOUBLE_PRESS to HwAction.BURST_PHOTO,
         Gesture.REAR_BUTTON to HwAction.REPEAT_LAST,
         Gesture.MEDIA_PLAY_PAUSE to HwAction.VOICE_TURN,
         Gesture.MEDIA_NEXT to HwAction.LOOK,
@@ -195,7 +193,6 @@ object GestureMap {
         Gesture.LONG_PRESS to HwAction.TAKE_PHOTO,
         Gesture.SWIPE_FORWARD to HwAction.VOLUME_UP,
         Gesture.SWIPE_BACK to HwAction.VOLUME_DOWN,
-        Gesture.PHOTO_DOUBLE_PRESS to HwAction.BURST_PHOTO,
         Gesture.REAR_BUTTON to HwAction.REPEAT_LAST,
         Gesture.MEDIA_PLAY_PAUSE to HwAction.VOICE_TURN,
         Gesture.MEDIA_NEXT to HwAction.TAKE_PHOTO,
@@ -297,14 +294,13 @@ class TouchClassifier(
 object GlassesInputs {
     class Row(val title: String, val gesture: Gesture?, val detail: String)
 
+    // 4.5.0 (F46): "Photo button, double press" is cut: nothing on these glasses sends it (one press takes a photo
+    // on the glasses by themselves; their voice-memo signal 5760 is "Glasses voice button" under More inputs).
     val ROWS = listOf(
         Row("Tap, hold or swipe", Gesture.MEDIA_PLAY_PAUSE,
             "A tap, a long press and both swipes send the same signal (play/pause), so they all do this."),
         Row("Double tap", Gesture.MEDIA_NEXT, "Sends \"next\"."),
         Row("Rear button", Gesture.REAR_BUTTON, "Sends play/pause and its own push; only this action runs."),
-        Row("Photo button, double press", Gesture.PHOTO_DOUBLE_PRESS,
-            "One press always takes a photo on the glasses by themselves; the app picks it up. The voice-memo signal (5760) " +
-                "these glasses send is \"Glasses voice button\" under More inputs."),
     )
 
     /**

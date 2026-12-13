@@ -84,12 +84,9 @@ class Keys424Test {
         assertTrue(MediaKeys.needsPlayingState(null, active = true))
     }
 
-    @Test fun keepAudioLinkIsOffByDefaultAndBackedUp() {
-        val p = Prefs(FakeSharedPreferences())
-        assertFalse(p.keepAudioLink)
-        p.keepAudioLink = true
-        assertTrue(p.keepAudioLink)
-        assertTrue(Prefs(FakeSharedPreferences(mapOf("keys_audio_link" to true))).keepAudioLink)
+    @Test fun keepAudioLinkIsCut() {
+        // 4.5.0 (F49): no setting and not in the backup (HardwareKeys.keepAudioLink stays false).
+        assertFalse("keys_audio_link" in SettingsBackup.WHITELIST)
     }
 
     // ---------------- taps ----------------

@@ -2,15 +2,26 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.4.1"
+    const val VERSION = "4.5.0"
 
     val headlines = listOf(
-        "Fixes for 37 bugs found in 4.4.0, most of them in voice: the glasses' mic is used again after live view, voice chat no longer stops after a minute, and a busy Gemini no longer turns its voice off",
-        "If Gemini can't use the glasses' audio, it gets one more try as a plain recording before the phone listens",
-        "The Device check gives every step a real pass, fail or skip with the reason, and keeps going when the screen is rebuilt",
+        "New: Settings › Advanced › Fine-tuning. Every timing the app uses, in 7 groups, with presets and a code you can share",
+        "The Device check now measures almost every step itself, and says which ones you marked by hand",
+        "Faster, steadier voice: the glasses' mic opens on the press, the link stays awake while it streams, and taps work in the background",
     )
 
     val details = listOf(
+        "4.5.0" to listOf(
+            "Fine-tuning (Settings › Advanced): voice and mic, AI, speech, live view, buttons, connection and logging. Pick a preset (Default, Fast, Reliable, Battery saver), reset a group or everything, and share or paste a code. Shared logs and the Device check report start with the values you changed.",
+            "Device check: the reconnect needs a real drop, the glasses' mic shows what Gemini wrote down, the rear button and talking over an answer are tested with a long reading, and photos, translations, commands, memory, the inspection log, face blur, the alert and the app lock are checked from the log. A new step tests hold to talk.",
+            "The glasses' mic starts the moment you press, can stay ready between voice-chat turns, and can beep when it starts (Fine-tuning › Voice).",
+            "Gemini writes down your words with its own speech model first, then Flash-Lite. Thinking is set per model, and a refused setting is tried lower instead of failing.",
+            "Claude reuses its instructions between questions (faster and cheaper) and answers with low effort.",
+            "Taps reach the app in the background. While the glasses' mic streams, the link is kept awake.",
+            "\"What am I looking at\" uses the live picture when live view is open.",
+            "Assistant options (like hold to talk) are back in Advanced. The sharpened copy of each photo has its own switch, off.",
+            "Removed: the photo button's double press (the glasses never send it) and \"Keep audio link open for taps\".",
+        ),
         "4.4.1" to listOf(
             "After live view closed, the app thought it was still open, so every question used the phone's mic. Fixed.",
             "Voice chat on the phone's mic ended itself after a minute. It now keeps going while you talk.",

@@ -102,7 +102,6 @@ object SettingsSpec {
     const val MODEL = "model"
     const val HISTORY = "history"
     const val MEDIA_KEYS_ALWAYS = "media_keys_always"
-    const val KEEP_AUDIO_LINK = "keep_audio_link"
     const val HIDE_KEYS = "hide_keys"
 
     private fun pct(v: Int) = if (v == 0) "Off" else "$v%"
@@ -211,7 +210,6 @@ object SettingsSpec {
             )),
             SettingGroup("Keys", listOf(
                 SettingRow.Toggle(MEDIA_KEYS_ALWAYS, "Media keys always", "Keep the glasses' taps even while music plays", p.mediaKeysAlways),
-                SettingRow.Toggle(KEEP_AUDIO_LINK, "Keep audio link open for taps", "Some glasses send taps only while audio plays; costs live view frames", p.keepAudioLink),
             )),
             SettingGroup("Settings file", listOf(
                 SettingRow.Link("backup", "Back up settings", "Keys aren't in the file", Action.BACKUP),
@@ -275,7 +273,6 @@ object SettingsSpec {
             ANSWERS_FROM -> p.answersFrom = AnswersFrom.values().firstOrNull { it.name == value } ?: return Effect.NONE
             HISTORY -> p.historyLimit = value.toIntOrNull() ?: return Effect.NONE
             MEDIA_KEYS_ALWAYS -> { p.mediaKeysAlways = bool(value); return Effect.KEYS }
-            KEEP_AUDIO_LINK -> { p.keepAudioLink = bool(value); return Effect.KEYS }
             HIDE_KEYS -> p.hideKeys = bool(value)
             else -> return Effect.NONE
         }

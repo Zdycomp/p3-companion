@@ -173,12 +173,15 @@ class DeviceCheck450Test {
         assertTrue(DeviceCheck.line(hand).endsWith("(marked by hand)"))
         assertFalse(DeviceCheck.line(DeviceCheck.Result("P9", DeviceCheck.Verdict.SKIPPED, "skipped by you")).contains("by hand"))
         assertTrue(DeviceCheck.line(DeviceCheck.Result("P9", PASS, "ok", auto = true)).endsWith("(measured)"))
-        val r = DeviceCheck.report(listOf("Tuning: default (4.4.1 values)"), listOf(hand), emptyList(), emptyList(), emptyList(), "P3T1;")
+        val r = DeviceCheck.report(listOf("Tuning: all defaults"), listOf(hand), emptyList(), emptyList(), emptyList(), "P3T1;")
         assertTrue(r.contains("Fine-tuning code: P3T1;"))
         // Every measured step has a "looked for" line now, not "its evidence".
         for (s in DeviceCheck.STEPS.filter { it.auto in setOf(DeviceCheck.Auto.HOLD, DeviceCheck.Auto.PHOTO_LOOK, DeviceCheck.Auto.PHOTO_ASK,
                 DeviceCheck.Auto.PHONE_CMDS, DeviceCheck.Auto.MEMORY_PLACES, DeviceCheck.Auto.LOG_BLUR, DeviceCheck.Auto.LOCK_ALERT) })
             assertFalse(DeviceCheck.lookedFor(s.auto) == "its evidence")
+        // 4.5.0: the background tap receiver is on by default and has its Buttons row.
+        assertTrue(TuningValues.DEFAULT.on(Knob.B7))
+        assertEquals(TuneGroup.BUTTONS, Knob.B7.group)
         // Fine-tuning › Logging › How long a measured step waits.
         assertEquals(90_000L, DeviceCheck.waitMs(DeviceCheck.Auto.PHOTO_LOOK, 90_000))
         assertEquals(150_000L, DeviceCheck.waitMs(DeviceCheck.Auto.RECONNECT, 90_000))

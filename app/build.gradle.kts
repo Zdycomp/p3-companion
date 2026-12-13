@@ -11,8 +11,8 @@ android {
         applicationId = "com.zdycomp.p3companion"
         minSdk = 30
         targetSdk = 35
-        versionCode = 26
-        versionName = "4.4.1"
+        versionCode = 27
+        versionName = "4.5.0"
     }
 
     buildTypes {
