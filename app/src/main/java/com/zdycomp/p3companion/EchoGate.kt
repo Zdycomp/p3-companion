@@ -10,12 +10,12 @@ import kotlin.math.sqrt
  * the start of a reply until its end plus a measured tail, and a barge-in detector lets you interrupt
  * by speaking clearly louder than the echo (a tap on the glasses always does). Pure Kotlin.
  */
-class EchoGate(var delayMs: Double? = null) {
+class EchoGate(var delayMs: Double? = null, private val defaultTailMs: Long = DEFAULT_TAIL_MS) {
     private var closedSince = -1L
     private var reopenAt = Long.MIN_VALUE
 
     /** max(300 ms, D̂ + 150 ms); 500 ms until the delay has been measured. */
-    val tailMs: Long get() = delayMs?.let { max(300.0, it + 150).toLong() } ?: DEFAULT_TAIL_MS
+    val tailMs: Long get() = delayMs?.let { max(300.0, it + 150).toLong() } ?: defaultTailMs
 
     fun playbackStarted(now: Long) { closedSince = now; reopenAt = Long.MAX_VALUE }
     fun playbackEnded(now: Long) { if (closedSince >= 0) reopenAt = now + tailMs; closedSince = -1 }
@@ -87,16 +87,18 @@ object EchoDelay {
  * Without a reference (the phone's own voice, or Gemini's while its timing is unknown): over the
  * running 80th percentile of the mic by [NOREF_MARGIN_DB], [NOREF_NEED] of the last [NOREF_WINDOW].
  */
-class BargeIn(private val withReference: Boolean) {
+class BargeIn(private val withReference: Boolean, private val noRefMarginDb: Double = NOREF_MARGIN_DB,
+              private val noRefNeed: Int = NOREF_NEED, private val noRefWindow: Int = NOREF_WINDOW,
+              private val learnFrames: Int = NOREF_LEARN_FRAMES) {
     /** Echo return loss in dB (mic − reference), learned on echo-only frames. */
     var erlDb = -6.0; private set
     private val recent = ArrayDeque<Boolean>()
     private val history = ArrayList<Double>()
     var fired = false; private set
 
-    private val need get() = if (withReference) 8 else NOREF_NEED
-    private val window get() = if (withReference) 10 else NOREF_WINDOW
-    private val margin get() = if (withReference) 10.0 else NOREF_MARGIN_DB
+    private val need get() = if (withReference) 8 else noRefNeed
+    private val window get() = if (withReference) 10 else noRefWindow
+    private val margin get() = if (withReference) 10.0 else noRefMarginDb
 
     /**
      * One 20 ms mic frame: its level [micDb], the aligned reference level [refDb] (null without one), its
@@ -106,7 +108,7 @@ class BargeIn(private val withReference: Boolean) {
         if (fired) return true
         val predicted = if (withReference && refDb != null) refDb + erlDb else p80()
         // Without a reference the echo's level is learned over the first half second of the reply first.
-        val learning = !withReference && history.size < NOREF_LEARN_FRAMES
+        val learning = !withReference && history.size < learnFrames
         val frame = !learning && micDb - predicted > margin && zcr < 0.35 && deltaE > 6
         if (!frame) {
             history += micDb
@@ -139,5 +141,15 @@ class BargeIn(private val withReference: Boolean) {
         const val NOREF_WINDOW = 10
         /** Frames of the reply heard before a no-reference barge-in can fire (500 ms). */
         const val NOREF_LEARN_FRAMES = 25
+
+        /**
+         * 4.5.0: Fine-tuning V18 (1 Sensitive: 6 dB, 5 of 10; 2 Normal: 8 dB, 7 of 10; 3 Strict: 11 dB, 9 of 10) and V19
+         * (the echo tail, which is also how long the reply is learned before it can fire, 20 ms a frame).
+         */
+        fun tuned(sensitivity: Int, tailMs: Long): BargeIn = when (sensitivity) {
+            1 -> BargeIn(false, 6.0, 5, 10, (tailMs / 20).toInt().coerceAtLeast(5))
+            3 -> BargeIn(false, 11.0, 9, 10, (tailMs / 20).toInt().coerceAtLeast(5))
+            else -> BargeIn(false, NOREF_MARGIN_DB, NOREF_NEED, NOREF_WINDOW, (tailMs / 20).toInt().coerceAtLeast(5))
+        }
     }
 }

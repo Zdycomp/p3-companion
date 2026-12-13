@@ -38,7 +38,7 @@ object BurstCapture {
         if (running) { done(null, "A burst is already running."); return }
         if (glasses.state != XkGlasses.State.READY) { done(null, "Connect the glasses first."); return }
         val batt = glasses.battery
-        if (batt != null && batt < RoutePolicy.LOW_BATTERY && glasses.charging != true) {
+        if (batt != null && batt < Tuning.now[Knob.V15] && glasses.charging != true) {
             done(null, "The glasses' battery is at $batt%, so no burst; a single photo still works."); return
         }
         val n = prefs.burstCount

@@ -694,10 +694,12 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         val span = now - first[0]
         if (span < 2_500) return
         val shownFps = (texFrames - first[1]) * 1000.0 / span
-        if (shownFps < 25.0 && shownFps < decodedFps - 2.0) {
+        // 4.5.0: Fine-tuning L5 (25 fps by default; Never keeps it on).
+        val needFps = Tuning.now[Knob.L5]
+        if (needFps > 0 && shownFps < needFps && shownFps < decodedFps - 2.0) {
             a.prefs.liveSharpenLive = false
             applyLiveSharpen()
-            val msg = String.format(Locale.US, "Live sharpening turned off: the phone showed only %.0f of %.0f pictures a second with it (it needs 25).", shownFps, decodedFps)
+            val msg = String.format(Locale.US, "Live sharpening turned off: the phone showed only %.0f of %.0f pictures a second with it (it needs %d).", shownFps, decodedFps, needFps)
             a.glasses.addLog("Live view: $msg")
             a.toast(msg)
         }
@@ -849,7 +851,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
 
         val p = VideoPipeline(a.applicationContext, a.prefs.albumName)
         // 4.2 "Save that": keep the last 30 s while live view runs (Settings › Capture).
-        if (a.prefs.clipRing) p.clipRing = VideoClipRing(VideoClipRing.DEFAULT_SECONDS * 1000L, { it.arrivalNs }, { it.entry })
+        if (a.prefs.clipRing) p.clipRing = VideoClipRing(Tuning.now[Knob.L10] * 1000L, { it.arrivalNs }, { it.entry })
         pipeline = p
         p.onSize = { size -> layoutFrame(size); applyTransform() }
         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -1025,7 +1027,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         card.addView(ui.switchRow("Snapshots at 2× size", "Smoothly upscaled, for example 640×480 from 320×240",
             p.liveUpscale, R.drawable.ic_photo) { p.liveUpscale = it })
         // 4.0: the full enhancement for snapshots, and sharpening of the live picture itself.
-        card.addView(ui.switchRow("Enhance snapshots", "Denoised, Lanczos ${p.enhanceScale}× upscaled and sharpened (Settings › Pictures); replaces the two above",
+        card.addView(ui.switchRow("Enhance snapshots", "Snapshots only: denoised, Lanczos ${p.enhanceScale}× upscaled and sharpened; replaces the two above",
             p.enhancePhotos, R.drawable.ic_auto_awesome) { p.enhancePhotos = it })
         if (p.experiment(Experiment.RECORD_LIVE)) card.addView(ui.switchRow("Record with the phone's mic", "Adds sound from the phone to recordings (the glasses can't send sound while streaming)",
             p.liveRecordAudio, R.drawable.ic_mic) { on -> if (on) a.withMic { p.liveRecordAudio = true } else p.liveRecordAudio = false })
@@ -1254,11 +1256,11 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         if (p.received > 0 || jpegs > 0) {
             if (!linkDown) statusBox?.visibility = View.GONE
             if (!videoSeen) { videoSeen = true; renderMode() }
-        } else if (openedAt != 0L && !noPictureSaid && !linkDown && SystemClock.elapsedRealtime() - openedAt > NO_PICTURE_MS &&
+        } else if (openedAt != 0L && !noPictureSaid && !linkDown && SystemClock.elapsedRealtime() - openedAt > Tuning.ms(Knob.L2) &&
             !g.liveOpening && g.preview != XkGlasses.Preview.BUSY && g.state == XkGlasses.State.READY) {
             // 4.3.0: XkGlasses already opened it once more; say so plainly instead of testing commands.
             noPictureSaid = true
-            g.addLog("Live view: no picture ${NO_PICTURE_MS / 1000} s after opening")
+            g.addLog("Live view: no picture ${Tuning.ms(Knob.L2) / 1000} s after opening")
             showStatus("No picture from the glasses. Fold and unfold them, or close live view and open it again.", spinning = false)
         }
         if (!linkDown && p.received > 0 && now - p.lastAuAt < 1_000 && statusBox?.visibility == View.VISIBLE &&

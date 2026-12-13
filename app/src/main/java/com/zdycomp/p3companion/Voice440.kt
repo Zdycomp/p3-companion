@@ -109,6 +109,27 @@ object SttPlan {
     /** The transcription model: the newest Flash-Lite from discovery, else the chat Flash, else the built-in one. */
     fun model(sttAuto: String?, textAuto: String?): String = sttAuto ?: textAuto ?: AiWire.TRANSCRIBE_MODEL
 
+    /**
+     * 4.5.0: with Fine-tuning A4: Automatic (0) uses Gemini's own transcription model when discovery found one
+     * ([transcribeAuto]) and it hasn't failed in this run ([transcribeBroken]); then [model]. Flash-Lite (1) skips the
+     * transcription model; Same as answers (2) uses [answerModel].
+     */
+    fun model(choice: Int, transcribeAuto: String?, sttAuto: String?, textAuto: String?, answerModel: String, transcribeBroken: Boolean): String = when (choice) {
+        2 -> answerModel
+        1 -> model(sttAuto, textAuto)
+        else -> transcribeAuto?.takeIf { !transcribeBroken } ?: model(sttAuto, textAuto)
+    }
+
+    /** 4.5.0: a transcription model id (no prompt, no thinking, audioTranscriptionConfig). */
+    fun isTranscribeModel(model: String): Boolean = "transcribe" in model.lowercase(Locale.US)
+
+    /** 4.5.0: a transcription model that failed this way is skipped for the rest of the run (Flash-Lite writes it down). */
+    fun transcribeFailed(code: Int): Boolean = code == 400 || code == 403 || code == 404
+
+    /** 4.5.0: the app's command words, as custom vocabulary for the transcription model (it follows them better). */
+    val VOCABULARY = listOf("photo", "picture", "live view", "glasses", "battery", "Gemini", "Claude", "voice chat", "flashlight",
+        "timer", "alarm", "volume", "memo", "gallery", "selfie", "snapshot", "burst", "translate", "remember", "parked", "NovaSight")
+
     /** An answer cap that fits [audioMs] of speech (about 4 words a second, a few tokens each) with room to spare. */
     fun maxOutputTokens(audioMs: Long): Int = (64 + (audioMs.coerceAtLeast(0) / 1000) * 16).toInt().coerceIn(64, 400)
 
@@ -137,12 +158,12 @@ object SttPlan {
     fun after(text: String?): Next = if (!text.isNullOrBlank()) Next.USE_WORDS else Next.PHONE_RECOGNIZER
 
     /** Why the phone's recognizer took over, for the log: the app's own time limit is named as such (not Google's 408). */
-    fun why(run: GeminiStt.Run): String {
+    fun why(run: GeminiStt.Run, budgetMs: Long = BUDGET_MS): String {
         val e = run.error
         val code = (e as? AiException)?.httpCode ?: 0
         return when {
             run.outcomes.isEmpty() -> "no time left to ask Gemini"
-            code == GeminiStt.TIMEOUT_CODE -> "Gemini took over ${BUDGET_MS / 1000} s (the app's own time limit, not an error from Google)"
+            code == GeminiStt.TIMEOUT_CODE -> "Gemini took over ${Knob.A1.format(budgetMs.toInt())} (the app's own time limit, not an error from Google)"
             e != null -> "Gemini failed: " + (if (code != 0) "HTTP $code from Google, " else "") + (e.message ?: e.javaClass.simpleName)
             else -> "Gemini heard no words although the app heard speech"
         }
@@ -155,6 +176,8 @@ object SttPlan {
  */
 class ClaudeStream {
     private val tools = HashMap<Int, Pair<String, StringBuilder>>()
+    /** 4.5.0: message_start's usage (input, cache read and cache creation tokens), or null. */
+    var usage: Map<*, *>? = null; private set
 
     fun feed(data: String): List<AiWire.StreamEvent> {
         val d = data.trim()
@@ -163,6 +186,7 @@ class ClaudeStream {
         val out = ArrayList<AiWire.StreamEvent>()
         val index = (root["index"] as? Number)?.toInt() ?: -1
         when (root["type"]) {
+            "message_start" -> usage = (root["message"] as? Map<*, *>)?.get("usage") as? Map<*, *>
             "content_block_start" -> {
                 val b = root["content_block"] as? Map<*, *>
                 if (b?.get("type") == "tool_use") {
@@ -231,7 +255,8 @@ object ClaudeEffort {
         }
     }
 
-    fun forVoice(model: String): String? = if (supported(model)) VOICE else null
+    /** 4.5.0: Fine-tuning A6: 0 low (default), 1 medium, 2 the model's own default (none sent). */
+    fun forVoice(model: String, choice: Int = 0): String? = if (!supported(model)) null else when (choice) { 0 -> VOICE; 1 -> "medium"; else -> null }
 
     /** A 400 about effort or output_config: ask again without it (remembered for the run). */
     fun refused(code: Int, body: String?): Boolean =

@@ -52,8 +52,8 @@ object MicCooldown {
      * Whether it still rests: its [score] is at the skip mark, it failed at [failedAt] (0: not in this run), on the
      * current link (it became ready at [readySince], before the failure), less than [MS] ago.
      */
-    fun coolingDown(score: Int, failedAt: Long, readySince: Long, now: Long): Boolean =
-        score <= VoiceChoice.SKIP_AT && failedAt > 0 && readySince <= failedAt && now >= failedAt && now - failedAt < MS
+    fun coolingDown(score: Int, failedAt: Long, readySince: Long, now: Long, restMs: Long = MS): Boolean =
+        restMs > 0 && score <= VoiceChoice.SKIP_AT && failedAt > 0 && readySince <= failedAt && now >= failedAt && now - failedAt < restMs
 }
 
 /**
@@ -121,8 +121,8 @@ object ChatStall {
     /** No decoded sound this long while a turn listens: the stream stalled (the glasses send sound all the time). */
     const val MS = 4_000L
 
-    fun stalled(stopped: Boolean, linked: Boolean, lastPcmAt: Long, listenedSince: Long, now: Long): Boolean =
-        stopped || !linked || now - maxOf(lastPcmAt, listenedSince) > MS
+    fun stalled(stopped: Boolean, linked: Boolean, lastPcmAt: Long, listenedSince: Long, now: Long, stallMs: Long = MS): Boolean =
+        stopped || !linked || now - maxOf(lastPcmAt, listenedSince) > stallMs
 }
 
 /** GlassesEvents: the link dropped (connected or busy, then idle): "find my glasses" saves where they were last seen. */
@@ -142,8 +142,9 @@ object Compass {
  * button's 5760 or the rear button's C101 (4.4.0 ran the tap's action for both). The play/pause is held [holdMs] so a
  * C101 that comes after it still takes it back.
  */
-class BackgroundKeyFilter(private val voiceButton: VoiceButton, rearUsed: Boolean = true) {
-    private val rear = RearButtonFilter(rearUsed = rearUsed)
+class BackgroundKeyFilter(private val voiceButton: VoiceButton, rearUsed: Boolean = true,
+                          rear: RearButtonFilter = RearButtonFilter(rearUsed = rearUsed)) {
+    private val rear = rear
     val holdMs: Long get() = rear.holdMs
     val waiting: Boolean get() = rear.waiting
 

@@ -110,11 +110,12 @@ object DeviceCheck {
      * 4.4.1: how long a measured step waits for its evidence before it suggests FAIL with what it looked for (4.4.0
      * waited for ever, so a step that saw nothing had no verdict but Rick's).
      */
-    fun waitMs(a: Auto): Long = when (a) {
+    fun waitMs(a: Auto, baseMs: Long = 120_000L): Long = when (a) {
         Auto.NONE, Auto.SETUP_ONLY, Auto.KEYS, Auto.CLAUDE_LINK, Auto.VOICE_ROUTES, Auto.LIVE_FPS -> 0L
-        Auto.RECONNECT -> 180_000L
-        Auto.VOICE_CHAT -> 150_000L
-        else -> 120_000L
+        // 4.5.0: Fine-tuning G4 is the base; the reconnect gets 60 s more and voice chat 30 s more, as in 4.4.1.
+        Auto.RECONNECT -> baseMs + 60_000L
+        Auto.VOICE_CHAT -> baseMs + 30_000L
+        else -> baseMs
     }
 
     /** What a measured step looked for, for its FAIL line when nothing came. */
@@ -321,10 +322,10 @@ object DeviceCheck {
      * Bluetooth from before the open, so a slow start failed a healthy stream and sharpening's cost never showed);
      * [sharpen] says how sharpening really ran ([sharpenNote]).
      */
-    fun liveFps(fps: Double, sharpen: String): Result {
+    fun liveFps(fps: Double, sharpen: String, minFps: Double = MIN_FPS): Result {
         val how = if (sharpen.isEmpty()) "" else " $sharpen"
         return if (fps <= 0.0) Result("P10", Verdict.FAIL, "no live pictures shown$how", auto = true)
-        else if (fps < MIN_FPS) Result("P10", Verdict.FAIL, String.format(Locale.US, "%.1f fps shown%s (under 20)", fps, how), auto = true)
+        else if (fps < minFps) Result("P10", Verdict.FAIL, String.format(Locale.US, "%.1f fps shown%s (under %.0f)", fps, how, minFps), auto = true)
         else Result("P10", Verdict.PASS, String.format(Locale.US, "%.1f fps shown%s", fps, how), auto = true)
     }
 

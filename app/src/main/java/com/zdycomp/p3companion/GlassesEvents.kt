@@ -28,7 +28,6 @@ object GlassesEvents {
     const val CHANNEL_PHOTOS = "photos"
     const val CHANNEL_BATTERY = "battery"
     private const val NOTE_BATTERY = 21
-    private const val BATTERY_READ_MS = 10 * 60_000L
 
     @Volatile private var installed = false
     private lateinit var app: Context
@@ -57,7 +56,7 @@ object GlassesEvents {
             // 4.0: flashlight changes go to the connection log too.
             TorchController.get(app).log = { g.addLog(it) }
             g.addListener { onChanged() }
-            main.postDelayed(batteryRead, BATTERY_READ_MS)
+            main.postDelayed(batteryRead, Tuning.ms(Knob.C5))
             installed = true
         }
     }
@@ -81,7 +80,8 @@ object GlassesEvents {
     private fun onPhoto(uri: Uri, fromButton: Boolean) {
         if (prefs.vibrateOnPhoto) vibrate()
         // 4.0: a sharper "-enhanced" copy next to the photo (the original stays as the glasses sent it).
-        if (prefs.enhancePhotos) PhotoEnhancer.enhanceCopy(app, uri) { _, line ->
+        // 4.5.0: its own switch (Settings › Photos), off until the Device check proves it; live view's switch is for snapshots only.
+        if (prefs.enhanceEveryPhoto) PhotoEnhancer.enhanceCopy(app, uri) { _, line ->
             g.addLog(line)
             activity()?.refreshGalleryIfShown()
         }
@@ -165,7 +165,7 @@ object GlassesEvents {
     private val batteryRead = object : Runnable {
         override fun run() {
             if (prefs.lowBatteryAt > 0 && g.state == XkGlasses.State.READY && g.preview == XkGlasses.Preview.OFF) g.refresh()
-            main.postDelayed(this, BATTERY_READ_MS)
+            main.postDelayed(this, Tuning.ms(Knob.C5))
         }
     }
 }

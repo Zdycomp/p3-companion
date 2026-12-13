@@ -262,10 +262,14 @@ class Vad(
         fun clip() = Vad(endSilenceMs = 800, noSpeechMs = 8_000, maxMs = 15_000)
 
         /** 4.0: Gemini speech-to-text: starts on speech, ends after 900 ms of quiet, gives up after 8 s of nothing, at most 20 s. */
-        fun gemini() = Vad(endSilenceMs = GEMINI_END_MS, noSpeechMs = 8_000, maxMs = GEMINI_MAX_MS)
+        fun gemini(endMs: Int = GEMINI_END_MS, noSpeechMs: Int = 8_000, maxMs: Int = GEMINI_MAX_MS) =
+            Vad(endSilenceMs = endMs, noSpeechMs = noSpeechMs, maxMs = maxMs)
 
         /** 4.0: hold to talk: only the release (or 20 s) ends it, never a pause. */
-        fun hold() = Vad(endSilenceMs = Int.MAX_VALUE / 2, noSpeechMs = GEMINI_MAX_MS, maxMs = GEMINI_MAX_MS)
+        fun hold(maxMs: Int = GEMINI_MAX_MS) = Vad(endSilenceMs = Int.MAX_VALUE / 2, noSpeechMs = maxMs, maxMs = maxMs)
+
+        /** 4.5.0: the glasses' Opus packets kept for one question of [maxMs] (50 a second, plus 10 s of room). */
+        fun packetCap(maxMs: Int): Int = maxMs / 1000 * 50 + 500
 
         const val GEMINI_END_MS = 900
         const val GEMINI_MAX_MS = 20_000
@@ -591,7 +595,7 @@ class ClipRing(private val max: Int) {
  * dropped. A recognizer is made only when none exists and [cooldownMs] after the last one was
  * released; it listens only once at a time. Pure bookkeeping; [Speech] does the Android side.
  */
-class RecognizerGate(val cooldownMs: Long = 300) {
+class RecognizerGate(@Volatile var cooldownMs: Long = 300) {
     var exists = false; private set
     var listening = false; private set
     private var releasedAt = Long.MIN_VALUE / 4
@@ -685,7 +689,10 @@ class RateLimit(private val firstN: Int = 3, private val everyMs: Long = 10_000)
  * the meantime keeps the stream running and sends nothing), and an open right after a real close
  * waits until [windowMs] after it, so a screen rebuild or the live view test never churns the glasses.
  */
-class LiveDebounce(private val windowMs: Long = 1_500) {
+class LiveDebounce(private val window: () -> Long) {
+    constructor(windowMs: Long = 1_500) : this({ windowMs })
+    private val windowMs: Long get() = window()
+
     data class Open(val keepRunning: Boolean, val delayMs: Long)
 
     var closePending = false; private set

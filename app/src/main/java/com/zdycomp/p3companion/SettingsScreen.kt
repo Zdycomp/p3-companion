@@ -179,7 +179,7 @@ object SpecViews {
                 p.resetToDefaults()
                 a.recreate()
             }
-            SettingsSpec.Action.TEST_VOICE, SettingsSpec.Action.CONNECTION_LOG -> a.showDiagnostics()
+            SettingsSpec.Action.TEST_VOICE, SettingsSpec.Action.CONNECTION_LOG, SettingsSpec.Action.FINE_TUNING -> a.showDiagnostics()
         }
     }
 }

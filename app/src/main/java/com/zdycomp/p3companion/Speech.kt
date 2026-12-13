@@ -219,6 +219,7 @@ class Speech(context: Context, private val prefs: Prefs) {
         val svc = chain[index]
         // 3.7: one recognizer at a time, freshly made, 300 ms after the last one was destroyed.
         destroyRecognizer()
+        gate.cooldownMs = Tuning.ms(Knob.V9)
         val wait = gate.waitBeforeCreate(SystemClock.elapsedRealtime())
         if (wait > 0) {
             main.postDelayed({ attempt(chain, index, tag, token, lastFailure, onPartial, onResult, onError) }, wait)
@@ -343,10 +344,11 @@ class Speech(context: Context, private val prefs: Prefs) {
                 onError(errorText(error), error)
             }
         })
-        // A broken service may never answer at all: move on after 4 s without "ready".
+        // A broken service may never answer at all: move on after 4 s without "ready" (4.5.0: Fine-tuning V8).
+        val startWait = Tuning.ms(Knob.V8)
         main.postDelayed({
-            if (token == listenToken && myAttempt == attemptId && !ready && !finished) next(SpeechRecognizer.ERROR_CLIENT, "no answer in 4 s")
-        }, 4_000)
+            if (token == listenToken && myAttempt == attemptId && !ready && !finished) next(SpeechRecognizer.ERROR_CLIENT, "no answer in ${startWait / 1000} s")
+        }, startWait)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
@@ -358,8 +360,10 @@ class Speech(context: Context, private val prefs: Prefs) {
             if (networkFirst || feedWanted) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, app.packageName)
             // End the turn sooner after the person stops talking (engines that ignore these are fine).
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
+            // 4.5.0: Fine-tuning V7 (the possibly-complete pause is about 70% of it, as 500 is of 700).
+            val pause = Tuning.ms(Knob.V7)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, pause)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, pause * 5 / 7)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300L)
         }
         // 3.5: only the glasses' data-link mic is fed through a pipe; the phone's mic and the glasses'
@@ -631,7 +635,7 @@ class Speech(context: Context, private val prefs: Prefs) {
                         if (e != null) log?.invoke("Voice: Gemini's voice failed: HTTP ${e.httpCode}" + (e.detail?.let { ", $it" } ?: "") +
                             if (billing) " (billing)" else if (TtsBilling.isBusy(e.httpCode, e.message, e.detail)) " (busy: the phone's voice for this answer only)" else "")
                         // 4.4.1: busy (429/503): a short pause (the next 15 s of answers use the phone's voice), never a lock.
-                        if (e != null && TtsBilling.isBusy(e.httpCode, e.message, e.detail)) geminiFailedAt = TtsBilling.busyFailedAt(SystemClock.elapsedRealtime(), GEMINI_RETRY_MS)
+                        if (e != null && TtsBilling.isBusy(e.httpCode, e.message, e.detail)) geminiFailedAt = TtsBilling.busyFailedAt(SystemClock.elapsedRealtime(), Tuning.ms(Knob.S4), minOf(Tuning.ms(Knob.S4), TtsBilling.BUSY_PAUSE_MS))
                         if (billing) {
                             TtsBilling.blockedThisRun = true
                             prefs.geminiVoiceRefusedKey = TtsBilling.keyTag(key)
@@ -697,7 +701,7 @@ class Speech(context: Context, private val prefs: Prefs) {
     private fun geminiVoiceKey(): String? {
         if (!prefs.geminiVoiceOn) return null
         val key = prefs.aiKey(AiProvider.GEMINI) ?: return null
-        if (SystemClock.elapsedRealtime() - geminiFailedAt < GEMINI_RETRY_MS) return null
+        if (SystemClock.elapsedRealtime() - geminiFailedAt < Tuning.ms(Knob.S4)) return null
         // 4.3.0: refused for billing: never asked again with this key (Advanced › "Try Gemini's voice again").
         if (TtsBilling.blocked(TtsBilling.blockedThisRun, prefs.geminiVoiceRefusedKey, key)) return null
         if (!Net.online(app)) return null

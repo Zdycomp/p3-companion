@@ -131,7 +131,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     /** The Live view screen wants video: a 5710 = 00 from the glasses is answered by opening once more. */
     @Volatile private var keepPreview = false
     /** 3.5: closes wait 1.5 s (an open meanwhile keeps the stream), opens wait 1.5 s after a real close. */
-    private val liveDebounce = LiveDebounce(LIVE_DEBOUNCE_MS)
+    private val liveDebounce = LiveDebounce { Tuning.ms(Knob.L3) }
     @Volatile private var closeToken = 0
     /** 3.5: "dropped an unfinished picture" is logged 3 times, then once per 10 s with a count. */
     private val dropLog = RateLimit(3, 10_000)
@@ -628,7 +628,13 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 " spp=" + (device.uuids?.any { it.uuid == SPP }?.toString() ?: "unknown")
         )
         val report = mutableListOf<String>()
-        val order = attempts.sortedByDescending { it.id == prefs.linkMethod }
+        // 4.5.0: Fine-tuning C4 (one time limit for every method; 0 keeps each one's own) and C4S (skip sdp-insecure).
+        val limit = Tuning.ms(Knob.C4)
+        val order = attempts.filter { !(Tuning.on(Knob.C4S) && it.id == "sdp-insecure") }
+            .map { if (limit > 0) Attempt(it.id, limit, it.make) else it }
+            .sortedByDescending { it.id == prefs.linkMethod }
+        // 4.5.0: Fine-tuning B4 (ignore the voice button after the app's mic) and B4D (one press, one action), per connect.
+        voiceButton.appCauseMs = Tuning.ms(Knob.B4); voiceButton.debounceMs = Tuning.ms(Knob.B4D)
         var fast = 0
         var slow = 0
         try {
@@ -927,8 +933,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         if (!isBonded(addr)) return
         main.removeCallbacks(retry)
         val now = SystemClock.elapsedRealtime()
-        if (attempt == 0) { retryStart = now; runCatching { retryLock?.acquire(ACTIVE_RETRY_MS) } }
-        when (ReconnectCap.step(now, retryStart, recovery.settling, ACTIVE_RETRY_MS)) {
+        val cap = Tuning.ms(Knob.C1)
+        if (attempt == 0) { retryStart = now; runCatching { retryLock?.acquire(cap) } }
+        when (ReconnectCap.step(now, retryStart, recovery.settling, cap)) {
             // 4.4.1: the 3-minute cap is checked first, so links that keep dying within 5 s stop retrying too.
             ReconnectCap.Step.WAIT_FOR_WAKE -> {
                 attempt = 0
@@ -946,7 +953,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             }
             ReconnectCap.Step.BACKOFF -> {}
         }
-        val d = DropRecovery.backoffMs(attempt++)
+        val d = DropRecovery.backoffMs(attempt++, Tuning.now[Knob.C2])
         addLog("Trying again in ${d / 1000} s ($why)")
         changed()
         main.postDelayed(retry, d)
@@ -996,6 +1003,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         main.removeCallbacks(settleCheck)
         if (!recovery.settling || state != State.IDLE || !wantsLink || !prefs.autoReconnect) return
         val now = SystemClock.elapsedRealtime()
+        recovery.handsFreeMs = Tuning.ms(Knob.C3); recovery.settleExtraMs = Tuning.ms(Knob.C3E)
         val step = recovery.step(now)
         main.removeCallbacks(retry) // only the settle wait decides when, until its attempt starts
         if (step.phase != settlePhase) {
@@ -1480,7 +1488,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                         else "the camera is busy (${Xk.errorText(it)})."
                     )
                 }
-                val announce = awaitPush("7320", q, 12_000) ?: throw LinkException("the glasses didn't report a new photo.")
+                val announce = awaitPush("7320", q, Tuning.ms(Knob.L6)) ?: throw LinkException("the glasses didn't report a new photo.")
                 // 4.4.1: from here a 7320 is another photo (the glasses' button): it waits for this download
                 // (pendingAnnounce) instead of going into this waiter's queue, which nobody reads any more.
                 pushWaiters.remove("7320", q)
@@ -1574,8 +1582,11 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         try {
             for (i in 1..count) {
                 var tries = 0
+                // 4.5.0: Fine-tuning L7: Quick (3 s idle, 10 s cap, 1 retry), Normal (4/15/1), Patient (6/20/2).
+                val (idleMs, capMs, retriesAllowed) = when (Tuning.now[Knob.L7]) { 0 -> Triple(3_000L, 10_000L, 1); 2 -> Triple(6_000L, 20_000L, 2)
+                    else -> Triple(ELEMENT_IDLE_MS, ELEMENT_CAP_MS, ELEMENT_RETRIES) }
                 while (!asm.has(i)) {
-                    if (tries > ELEMENT_RETRIES) throw LinkException(asm.failReason ?: "part $i never arrived")
+                    if (tries > retriesAllowed) throw LinkException(asm.failReason ?: "part $i never arrived")
                     if (tries > 0) {
                         retries++
                         addLog("Retry part $i: ${asm.failReason ?: "no data"}")
@@ -1602,8 +1613,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                                 reply.errCode?.takeIf { it != 0 }?.let { throw LinkException("the glasses refused part $i (${Xk.errorText(it)})") }
                             }
                             val now = SystemClock.elapsedRealtime()
-                            if (now - maxOf(sentAt, lastMediaAt) > ELEMENT_IDLE_MS || now - sentAt > ELEMENT_CAP_MS) {
-                                asm.fail("no data for ${ELEMENT_IDLE_MS / 1000} s")
+                            if (now - maxOf(sentAt, lastMediaAt) > idleMs || now - sentAt > capMs) {
+                                asm.fail("no data for ${idleMs / 1000} s")
                                 break
                             }
                         }
@@ -1691,7 +1702,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         val d = liveDebounce.open(SystemClock.elapsedRealtime())
         if (d.keepRunning && link != null && (preview == Preview.ON || preview == Preview.OPENING)) {
             replayToSink = true
-            addLog("Live view: kept open (closed and opened again within ${LIVE_DEBOUNCE_MS} ms)")
+            addLog("Live view: kept open (closed and opened again within ${Tuning.ms(Knob.L3)} ms)")
             main.post { done(null) }
             return
         }
@@ -1758,12 +1769,12 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         if (afterOpen(q5710, data)) return BUSY_LINE
         if (waitForPicture(acceptedAt)) return msg
         if (!keepPreview || link == null) return null
-        addLog("Live view: no picture in ${NO_PICTURE_MS / 1000} s; closing [00] and opening once more")
+        addLog("Live view: no picture in ${Knob.L1.format(Tuning.now[Knob.L1])}; closing [00] and opening once more")
         runCatching { request("5720", prefs.previewAction, CLOSE_DATA, 2_000) }
         preview = Preview.OPENING
         liveDebounce.closedNow(SystemClock.elapsedRealtime())
         changed()
-        Thread.sleep(LIVE_DEBOUNCE_MS)
+        Thread.sleep(Tuning.ms(Knob.L3))
         if (!keepPreview || link == null) return null
         q5710.clear()
         link?.live?.reset()
@@ -1775,7 +1786,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
 
     /** Waits until [NO_PICTURE_MS] after [acceptedAt] for the first picture of this open; true when one came. */
     private fun waitForPicture(acceptedAt: Long): Boolean {
-        val end = acceptedAt + NO_PICTURE_MS
+        val end = acceptedAt + Tuning.ms(Knob.L1)
         while (true) {
             if (videoFrames > 0) return true
             if (!keepPreview || link == null) return false
@@ -1933,7 +1944,11 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     private val micFramers = ConcurrentHashMap<String, OpusFramer>()
 
     /** Plain lines on what the mic stream carried, for Test voice. */
-    fun micStreamReport(): String = "Opus packets: $micPackets" + (micSource?.let { " from $it" } ?: "") +
+    /** 4.5.0: the longest gap between two bursts of mic packets (sniff mode bunches them), ms. */
+    @Volatile private var micGapMax = 0L
+    @Volatile private var lastMicBytesAt = 0L
+
+    fun micStreamReport(): String = "Opus packets: $micPackets" + (if (micGapMax > 0) ", longest gap $micGapMax ms" else "") + (micSource?.let { " from $it" } ?: "") +
         if (micFramers.isEmpty()) "; no candidate data arrived" else "; looked in " + micFramers.entries.joinToString(", ") {
             "${it.key} (${it.value.packets} packets, ${it.value.skipped} B skipped)"
         }
@@ -1955,6 +1970,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         micFramers.clear()
         micSource = null
         micPackets = 0
+        micGapMax = 0; lastMicBytesAt = 0
         micStreaming = true
         micStartAt = SystemClock.elapsedRealtime()
         link?.parser?.onSkipRun = { run -> micBytes("unframed bytes", run) }
@@ -1968,7 +1984,10 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 code != null && code != 0 -> "the glasses refused the mic stream (${Xk.errorText(code)})"
                 else -> null
             }
-            if (msg != null) { if (micGate.stillCurrent(gen)) stopMicNow(sendStop = r != null) } else addLog("Glasses mic stream: 5750 accepted; looking for Opus packets")
+            if (msg != null) { if (micGate.stillCurrent(gen)) stopMicNow(sendStop = r != null) } else {
+                addLog("Glasses mic stream: 5750 accepted; looking for Opus packets")
+                keepAwake(gen)
+            }
             main.post { done(msg) }
         }
     }
@@ -2047,6 +2066,30 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
 
     private val micGate = MicStreamGate()
 
+    /**
+     * 4.5.0 (Fine-tuning C7): while the mic streams, a harmless battery read every few seconds. Android puts a Classic
+     * link into sniff mode after about 5 s with no write from the phone (the glasses' data doesn't count), and in sniff
+     * the mic's packets arrive in bunches 0.1-0.9 s late. A tick is skipped while another command waits for its answer.
+     */
+    private fun keepAwake(gen: Int) {
+        val every = Tuning.ms(Knob.C7)
+        if (every <= 0) return
+        main.postDelayed({
+            if (!KeepAwake.due(micStreaming, micGate.stillCurrent(gen), link != null)) return@postDelayed
+            if (KeepAwake.skip(pending.size)) { keepAwake(gen); return@postDelayed }
+            io.execute {
+                if (!micStreaming || !micGate.stillCurrent(gen)) return@execute
+                val t0 = SystemClock.elapsedRealtime()
+                val r = runCatching { request("1003", Xk.ACTION_READ, ByteArray(0), 1_500) }.getOrNull()
+                detail("Keep-awake read: " + (r?.let { "${SystemClock.elapsedRealtime() - t0} ms" } ?: "no answer"))
+            }
+            keepAwake(gen)
+        }, every)
+    }
+
+    /** 4.5.0: a line only Fine-tuning › Logging › Detailed keeps (every key, keep-awake read, packet gaps). */
+    fun detail(line: String) { if (Tuning.now[Knob.G3] >= 2) addLog(line) }
+
     private fun stopMicNow(sendStop: Boolean) {
         if (!micStreaming) return
         micStreaming = false
@@ -2076,6 +2119,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             addLog("Glasses mic stream: Opus packets found in $source")
         }
         micPackets += packets.size
+        val now = SystemClock.elapsedRealtime()
+        if (lastMicBytesAt > 0) micGapMax = maxOf(micGapMax, now - lastMicBytesAt)
+        lastMicBytesAt = now
         val sink = micSink ?: return
         packets.forEach { runCatching { sink(it) } }
     }
@@ -2110,7 +2156,9 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     fun addLog(line: String) {
         log.addLast(logTime.format(Date()) + "  " + line)
         logCount++
-        while (log.size > 400) log.removeFirst()
+        // 4.5.0: Fine-tuning › Logging sets how many lines are kept (400 by default; a 15-minute check needs about 1,500).
+        val keep = Tuning.now[Knob.G1].coerceAtLeast(400)
+        while (log.size > keep) log.removeFirst()
     }
 
     /** 4.3.0: how many lines were ever logged (the Device check reads what came after a mark). */
@@ -2127,6 +2175,8 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     fun logText(): String = buildString {
         appendLine("P3 Companion glasses log")
         appendLine(appVersionLine())
+        // 4.5.0: the fine-tuning in effect (only the rows changed from default), so a log can be tied to its values.
+        appendLine(Tuning.line(Tuning.now, Tuning.preset))
         appendLine("Device: ${deviceName ?: prefs.glassesName ?: "-"}  Model: ${model ?: "-"}  Firmware: ${firmware ?: "-"}")
         log.forEach { appendLine(it) }
     }
@@ -2187,7 +2237,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             state == State.CONNECTING -> "the glasses are still connecting"
             probing -> "the live view test is running"
             transferring -> "a photo is coming over Bluetooth"
-            (state == State.READY || state == State.BUSY) && readyForMs < AUDIO_SETTLE_MS -> "the glasses connected a moment ago"
+            (state == State.READY || state == State.BUSY) && readyForMs < Tuning.ms(Knob.B6) -> "the glasses connected a moment ago"
             else -> null
         }
 
@@ -2195,7 +2245,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         fun tapDelayFor(state: State, probing: Boolean, readyForMs: Long): Long? = when {
             probing -> null
             state == State.CONNECTING -> 500L
-            (state == State.READY || state == State.BUSY) && readyForMs < AUDIO_SETTLE_MS -> AUDIO_SETTLE_MS - readyForMs
+            (state == State.READY || state == State.BUSY) && readyForMs < Tuning.ms(Knob.B6) -> Tuning.ms(Knob.B6) - readyForMs
             else -> 0L
         }
 

@@ -227,7 +227,8 @@ class FeatureRunner(private val a: AppHost) {
         override fun run() {
             if (!lookOn) return
             val idle = SystemClock.elapsedRealtime() - maxOf(assistant.lastAskAt, lookStartedAt)
-            if (idle >= FeatureWire.LOOK_IDLE_MS) { stopLook("two minutes without a question"); say("Look with me ended.") }
+            val limit = Tuning.ms(Knob.L11)
+            if (idle >= limit) { stopLook("${Knob.L11.format(limit.toInt())} without a question"); say("Look with me ended.") }
             else main.postDelayed(this, 15_000)
         }
     }

@@ -41,6 +41,8 @@ object SettingsSpec {
         SETUP, GEMINI_KEY, CLAUDE_KEY, BUTTON_SHEET, ADVANCED, ABOUT,
         DEVICE_CHECK, TEST_VOICE, FULL_TEST, CONNECTION_LOG, SHARE_LOG, BT_FIXES,
         GEMINI_VOICE_TEST, GEMINI_VOICE_RETRY, AI_MODEL, TEST_KEYS, BACKUP, RESTORE, RESET,
+        /** 4.5.0: Settings › Advanced › Fine-tuning. */
+        FINE_TUNING,
     }
 
     /** What the screen does after a change. */
@@ -79,6 +81,9 @@ object SettingsSpec {
     const val OPEN_AFTER = "open_after"
     const val SELF_TIMER = "self_timer"
     const val LIVE_SCREEN_ON = "live_screen_on"
+    /** 4.5.0: the sharpened copy of every glasses photo, its own switch (off until the Device check proves it). */
+    const val ENHANCE_EVERY = "enhance_every"
+    const val FINE_TUNING = "fine_tuning"
     const val LOCK = "lock"
     const val RECENTS = "recents"
     const val THEME = "theme"
@@ -145,6 +150,8 @@ object SettingsSpec {
                 SettingRow.Choice(SELF_TIMER, "Self-timer", null, Prefs.TIMER_STEPS.map { SettingOption(it.toString(), if (it == 0) "Off" else "$it s") },
                     p.selfTimer.toString(), segmented = true),
                 SettingRow.Toggle(LIVE_SCREEN_ON, "Keep the screen on in live view", null, p.liveKeepScreenOn),
+                SettingRow.Toggle(ENHANCE_EVERY, "Save a sharpened copy of each photo", "A \"-enhanced\" copy next to every glasses photo; the original is kept",
+                    p.enhanceEveryPhoto),
             )),
             SettingGroup("Privacy", listOf(
                 SettingRow.Choice(LOCK, "Lock the app", "Asks for your fingerprint, face or screen lock",
@@ -175,6 +182,11 @@ object SettingsSpec {
                 SettingRow.Link("connection_log", "Connection log", null, Action.CONNECTION_LOG),
                 SettingRow.Link("share_log", "Share log", null, Action.SHARE_LOG),
                 SettingRow.Link("bt_fixes", "Bluetooth quick fixes", "Phone settings that help the link", Action.BT_FIXES),
+            )),
+            // 4.5.0: every wait and limit that decides a PASS on the glasses, with presets and a share code.
+            SettingGroup("Fine-tuning", listOf(
+                SettingRow.Link(FINE_TUNING, "Fine-tuning", FineTuningSpec.summary(p.tuning, p.tunePreset) +
+                    " · ${Knob.values().size} waits and limits in ${TuneGroup.values().size} groups", Action.FINE_TUNING),
             )),
             SettingGroup("Experiments", Experiment.values().map { e ->
                 SettingRow.Toggle(experimentId(e), e.label, e.detail + " Not proven on your glasses yet.", p.experiment(e))
@@ -250,6 +262,7 @@ object SettingsSpec {
             OPEN_AFTER -> p.openAfterCapture = bool(value)
             SELF_TIMER -> p.selfTimer = value.toIntOrNull() ?: return Effect.NONE
             LIVE_SCREEN_ON -> p.liveKeepScreenOn = bool(value)
+            ENHANCE_EVERY -> p.enhanceEveryPhoto = bool(value)
             LOCK -> p.lockChoice = value.toIntOrNull() ?: return Effect.NONE
             RECENTS -> { p.secureWindow = bool(value); return Effect.SECURE_WINDOW }
             THEME -> { p.theme = Prefs.Theme.values().firstOrNull { it.name == value } ?: return Effect.NONE; return Effect.RECREATE }

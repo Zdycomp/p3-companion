@@ -38,6 +38,9 @@ object RoutePolicy {
          * alone never keep it off any more: 4.4.0 left it off for good at -2, since nothing ever tried it again.
          */
         val sppCoolingDown: Boolean = false,
+        /** 4.5.0: Fine-tuning B6 (wait after connecting) and V15 (spare the glasses' battery below; 0 never). */
+        val settleMs: Long = SETTLE_MS,
+        val lowBatteryAt: Int = LOW_BATTERY,
     )
 
     class Decision(val order: List<MicRoute>, val why: String, val pauseLiveView: Boolean = false) {
@@ -58,8 +61,8 @@ object RoutePolicy {
         if (!i.useGlasses) return Decision(phone, "glasses audio is off in Settings")
         if (!i.linked) return Decision(phone, "the glasses aren't connected")
         if (i.streamWarm && i.sppUsable) return Decision(listOf(MicRoute.GLASSES_SPP, MicRoute.PHONE), "the glasses' mic stream is already running")
-        if (i.linkAgeMs < SETTLE_MS) return Decision(phone, "the link is under 3 s old")
-        if (i.battery != null && i.battery < LOW_BATTERY && !i.charging) return Decision(phone, "glasses battery ${i.battery}%: saving it")
+        if (i.linkAgeMs < i.settleMs) return Decision(phone, "the link is under ${(i.settleMs + 999) / 1000} s old")
+        if (i.battery != null && i.battery < i.lowBatteryAt && !i.charging) return Decision(phone, "glasses battery ${i.battery}%: saving it")
         if (i.photoTransfer) return Decision(phone, "a photo is coming over the link")
         // 4.4.1: the data-link mic is tried whatever its score (a failure falls to the phone within 6 s), except while
         // it cools down after two failures in a row; the score only orders it after call audio for one question.

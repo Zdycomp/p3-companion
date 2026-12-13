@@ -284,7 +284,7 @@ object HardwareKeys {
         claimNeeded = false
         keysLost = false
         clipOn = true
-        val t = runCatching { silentTrack(MediaKeys.CLAIM_MS, LOOP_RATE).first }.getOrElse { e ->
+        val t = runCatching { silentTrack(Tuning.now[Knob.B5], LOOP_RATE).first }.getOrElse { e ->
             clipOn = false
             log?.invoke("Headset keys: the claim clip didn't play (${e.javaClass.simpleName})")
             return
@@ -297,7 +297,7 @@ object HardwareKeys {
             clipOn = false
             ownStoppedAt = SystemClock.elapsedRealtime()
             appContext?.let { app -> main.postDelayed({ recheckMusic(app) }, LOOP_GRACE_MS + 200) }
-        }, MediaKeys.CLAIM_MS + 150L)
+        }, Tuning.now[Knob.B5] + 150L)
     }
 
     /**

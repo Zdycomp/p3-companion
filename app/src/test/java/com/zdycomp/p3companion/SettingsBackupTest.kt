@@ -82,7 +82,7 @@ class SettingsBackupTest {
 
     @Test fun rejectsOtherFilesAndNewerVersions() {
         expectBad("{\"format\":\"something\",\"version\":1,\"prefs\":{}}")
-        expectBad("{\"format\":\"p3c-settings\",\"version\":2,\"prefs\":{}}")
+        expectBad("{\"format\":\"p3c-settings\",\"version\":3,\"prefs\":{}}")
         expectBad("not json at all")
         expectBad("[1,2,3]")
         expectBad("{\"format\":\"p3c-settings\",\"version\":1}")

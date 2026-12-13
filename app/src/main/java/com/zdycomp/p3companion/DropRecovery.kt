@@ -124,8 +124,14 @@ class DropRecovery {
     /** True when the last ACL event says the glasses are connected (or no ACL event was seen yet). */
     private fun aclIsUp() = aclDownAt < 0 || aclUpAt > aclDownAt
 
+    /** 4.5.0: Fine-tuning C3 (wait for hands-free up to) and C3E (then wait); set by XkGlasses before each step. */
+    @Volatile var handsFreeMs = HANDS_FREE_MS
+    @Volatile var settleExtraMs = SETTLE_EXTRA_MS
+
     /** The next step while [settling]. */
     @Synchronized fun step(now: Long): Step {
+        val HANDS_FREE_MS = handsFreeMs
+        val SETTLE_EXTRA_MS = settleExtraMs
         if (!aclIsUp()) {
             val cap = settleSince + ACL_WAIT_MAX_MS
             return if (now >= cap) Step(Phase.GO, now, aclTimedOut = true) else Step(Phase.WAIT_ACL, cap)
@@ -146,6 +152,14 @@ class DropRecovery {
         /** The usual retry backoff (unchanged since 1.x): 2, 5, 10, 20, 40, then 60 s. */
         private val BACKOFF_MS = longArrayOf(2_000, 5_000, 10_000, 20_000, 40_000, 60_000)
         fun backoffMs(attempt: Int): Long = BACKOFF_MS[attempt.coerceIn(0, BACKOFF_MS.lastIndex)]
+
+        /** 4.5.0: Fine-tuning C2: Quick (1, 2, 3, 5, 10, 20 s), Normal (the usual), Gentle (5, 10, 30, 60, 120 s). */
+        private val QUICK_MS = longArrayOf(1_000, 2_000, 3_000, 5_000, 10_000, 20_000)
+        private val GENTLE_MS = longArrayOf(5_000, 10_000, 30_000, 60_000, 120_000)
+        fun backoffMs(attempt: Int, pace: Int): Long {
+            val t = when (pace) { 0 -> QUICK_MS; 2 -> GENTLE_MS; else -> BACKOFF_MS }
+            return t[attempt.coerceIn(0, t.lastIndex)]
+        }
 
         const val WAIT_TEXT = "The glasses dropped Bluetooth; reconnecting when they're ready"
 

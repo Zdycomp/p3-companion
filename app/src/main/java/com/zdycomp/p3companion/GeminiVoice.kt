@@ -21,8 +21,11 @@ object GeminiVoice {
 
     /** The speech models to use first, in order; any other "*-tts" model the key can use comes after. */
     val TTS_PREFERRED = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
-    /** Used until the model list has been read once (a long-standing speech model name). */
-    const val TTS_FALLBACK_MODEL = "gemini-2.5-flash-preview-tts"
+    /**
+     * Used until the model list has been read once. 4.5.0: gemini-2.5-flash-preview-tts shuts down Dec 18, 2026; its
+     * replacement is the current 3.8 Flash speech model (discovery still picks what the key really has).
+     */
+    const val TTS_FALLBACK_MODEL = "gemini-3.8-flash-tts"
 
     /** Gemini speech is 24 kHz mono 16-bit PCM unless the answer's MIME type says otherwise. */
     const val PCM_RATE = 24_000
@@ -262,6 +265,15 @@ object GeminiVoice {
     fun pickLite(models: List<Model>): String? = models.filter { m ->
         val id = m.id.lowercase(Locale.ROOT)
         id.startsWith("gemini-") && "flash-lite" in id && "generateContent" in m.methods && NOT_TEXT.none { it in id }
+    }.map { it.id }.sortedWith(bestFirst).firstOrNull()
+
+    /**
+     * 4.5.0: Gemini's own speech-to-text model (gemini-3.5-transcribe, or gemini-transcribe-1 under its older name): no
+     * thinking, audio in, words out. The streaming "-live" one is not used. Null when the key has none.
+     */
+    fun pickTranscribe(models: List<Model>): String? = models.filter { m ->
+        val id = m.id.lowercase(Locale.ROOT)
+        id.startsWith("gemini") && "transcribe" in id && "live" !in id && (m.methods.isEmpty() || "generateContent" in m.methods)
     }.map { it.id }.sortedWith(bestFirst).firstOrNull()
 
     /** gemini-3.8-flash-tts, then gemini-3.8-flash-lite-tts, then any other "*-tts" model (stable, full, newest first). */

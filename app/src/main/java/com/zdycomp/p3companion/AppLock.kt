@@ -41,7 +41,7 @@ object AppLock {
         if (prompting || changingConfigurations) return
         // A picker or share sheet the app opened gets extra time, so coming back from it doesn't lock;
         // if the person never comes back, the lock still returns after the grace period.
-        backgroundAt = SystemClock.elapsedRealtime() + if (expectingReturn) PICKER_GRACE_MS else 0L
+        backgroundAt = SystemClock.elapsedRealtime() + if (expectingReturn) Tuning.ms(Knob.C6) else 0L
     }
 
     private const val PICKER_GRACE_MS = 10 * 60_000L

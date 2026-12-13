@@ -8,7 +8,8 @@ package com.zdycomp.p3companion
 object SettingsBackup {
 
     const val FORMAT = "p3c-settings"
-    const val VERSION = 1
+    /** 4.5.0: version 2 adds the fine-tuning rows (tune.*); a version 1 file restores as before. */
+    const val VERSION = 2
 
     enum class Kind { BOOL, INT, FLOAT, STRING }
 
@@ -48,6 +49,9 @@ object SettingsBackup {
         *Experiment.values().map { it.key to Kind.BOOL }.filter { it.first != "clip_ring" && it.first != "live_burst" && it.first != "blur_faces" && it.first != "live_sharpen_live" }.toTypedArray(),
         // Privacy
         "app_lock" to Kind.BOOL, "lock_after" to Kind.INT, "secure_window" to Kind.BOOL, "hide_keys" to Kind.BOOL,
+        // 4.5.0 (version 2): Settings › Advanced › Fine-tuning, the preset it came from, and the photo copy switch
+        *Knob.values().filter { it.keyOverride == null }.map { it.key to Kind.INT }.toTypedArray(),
+        "tune.preset" to Kind.STRING, "enhance_every_photo" to Kind.BOOL,
     )
 
     /** Keys that are never written, even if someone adds them to the whitelist by mistake. */

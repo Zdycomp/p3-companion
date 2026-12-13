@@ -128,7 +128,11 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         SystemClock.elapsedRealtime() >= sttBackoffUntil && Net.online(app)
 
     /** 4.4.0: the model that writes down speech: the newest Flash-Lite found, else the chat Flash, else the built-in one. */
-    private fun sttModel(): String = SttPlan.model(prefs.geminiSttAuto, prefs.geminiTextAuto)
+    private fun sttModel(): String = SttPlan.model(Tuning.now[Knob.A4], prefs.geminiTranscribeAuto, prefs.geminiSttAuto, prefs.geminiTextAuto,
+        prefs.aiModel(AiProvider.GEMINI), transcribeBroken)
+
+    /** 4.5.0: Gemini's transcription model failed (refused or gone) in this run: Flash-Lite writes it down instead. */
+    @Volatile private var transcribeBroken = false
 
     /** 4.4.0: who answers this turn ([AiRoute]): Claude when its key is saved, else Gemini (Settings › Advanced › Answers from). */
     fun answerProvider(): AiProvider = prefs.aiProvider
@@ -211,7 +215,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         // 4.4.0: pooled connections open while the person talks: Gemini (it writes down the glasses' mic) and, when Claude
         // answers, Anthropic too. Connections idle over 10 s are never reused (a dropped one never answered in 4.3.0).
         val gem = prefs.aiKey(AiProvider.GEMINI) != null
-        if (gem || answerProvider() == AiProvider.CLAUDE) AiClient.warmUp(gemini = gem, claude = hasKey() && answerProvider() == AiProvider.CLAUDE)
+        if ((gem || answerProvider() == AiProvider.CLAUDE) && Tuning.on(Knob.A8)) AiClient.warmUp(gemini = gem, claude = hasKey() && answerProvider() == AiProvider.CLAUDE)
         routes = micPlan(session = false, forced = forcedRoute)
         forcedRoute = null
         glasses.addLog("Voice: mics to try: " + routes.joinToString(" → ") { it.label } + "; " +
@@ -313,7 +317,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     @Volatile private var sppFailedAt = 0L
 
     private fun sppCoolingDown(): Boolean = MicCooldown.coolingDown(prefs.micRouteScores[MicRoute.GLASSES_SPP] ?: 0, sppFailedAt,
-        glasses.readySince, SystemClock.elapsedRealtime())
+        glasses.readySince, SystemClock.elapsedRealtime(), Tuning.ms(Knob.V14))
 
     private fun useMic(r: MicRoute, note: String) {
         stamp(VoiceStamps.Stage.MIC)
@@ -411,7 +415,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 partial = "(starting the glasses' mic…)"
                 micStarting = true
                 changed()
-                val s = GlassesMicStream(glasses, VoicePlan.FIRST_SOUND_MS)
+                val s = GlassesMicStream(glasses, Tuning.ms(Knob.V1))
                 spp = s
                 s.start { err ->
                     micStarting = false
@@ -440,18 +444,22 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         changed()
         // 4.0: our own detector ends it 900 ms after the speech (at most 20 s), or only on release for hold to talk.
         // 4.1: through the voice chain (its newer detector) when that's on; the glasses' own packets are kept for Ogg.
-        val dsp = if (prefs.voiceChain) MicDsp(VoiceChain.Params.opus(), if (holding) VadPlus.hold() else VadPlus.gemini()) else null
-        val vad: SpeechDetector = dsp?.detector ?: if (holding) Vad.hold() else Vad.gemini()
+        // 4.5.0: Fine-tuning V2 (the pause that ends it), V4 (nothing said) and V6 (longest question).
+        val t = Tuning.now
+        val endMs = t[Knob.V2]; val noneMs = t[Knob.V4]; val maxMs = t[Knob.V6]
+        val dsp = if (prefs.voiceChain) MicDsp(VoiceChain.Params.opus(), if (holding) VadPlus.hold(maxMs) else VadPlus.gemini(endMs, noneMs, maxMs)) else null
+        val vad: SpeechDetector = dsp?.detector ?: if (holding) Vad.hold(maxMs) else Vad.gemini(endMs, noneMs, maxMs)
         var lastLevel = 0L
         val meter: (ShortArray) -> Unit = { pcm ->
             val now = SystemClock.elapsedRealtime()
             if (now - lastLevel >= 66) { lastLevel = now; val db = Level.of(pcm); main.post { if (my == turn) level(db) } }
         }
         val packets = ArrayList<ByteArray>()
-        val keep: (ByteArray) -> Unit = { p -> synchronized(packets) { if (packets.size < 1_500) packets += p } }
+        val cap = Vad.packetCap(maxMs)
+        val keep: (ByteArray) -> Unit = { p -> synchronized(packets) { if (packets.size < cap) packets += p } }
         s.addListener(meter)
         s.addPacketListener(keep)
-        clipEnd = s.captureClip(vad, limitMs = Vad.GEMINI_MAX_MS + 1_000L, dsp = dsp) { clip, how ->
+        clipEnd = s.captureClip(vad, limitMs = maxMs + 1_000L, dsp = dsp) { clip, how ->
             clipEnd = null
             s.removeListener(meter)
             s.removePacketListener(keep)
@@ -478,7 +486,12 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val key = prefs.aiKey(AiProvider.GEMINI) ?: run { phoneFallback(my, m, "no Gemini key to write down the glasses' audio"); return }
         // 4.4.1: the decoded clip goes as WAV when Gemini refused the Ogg (now or before: Prefs.geminiOggState) or gave
         // no words for it; with no packets at all the WAV is the only try.
-        val hasOgg = AudioUpload.useOgg(prefs.geminiOggState, !packets.isNullOrEmpty())
+        // 4.5.0: Fine-tuning A3: Automatic (what Gemini did before), Ogg Opus first, or WAV first.
+        val hasOgg = when (Tuning.now[Knob.A3]) {
+            1 -> !packets.isNullOrEmpty()
+            2 -> false
+            else -> AudioUpload.useOgg(prefs.geminiOggState, !packets.isNullOrEmpty())
+        }
         if (!hasOgg && clip.isEmpty()) { phoneFallback(my, m, "no audio from the glasses to send"); return }
         partial = "(Gemini is writing down what you said…)"
         changed()
@@ -496,14 +509,20 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 var res = runCatching { AiClient.transcribe(key, bytes, lang, model, mime, timeoutMs, audioMs) { stages += it } }
                 res.exceptionOrNull()?.let { e ->
                     val left = timeoutMs - (SystemClock.elapsedRealtime() - t)
-                    if (left >= GeminiStt.MIN_TRY_MS && AiClient.modelGone(e, prefs)) {
+                    val code = (e as? AiException)?.httpCode ?: 0
+                    // 4.5.0: Gemini's transcription model refused or gone: Flash-Lite for the rest of the run, at once.
+                    val brokeNow = SttPlan.isTranscribeModel(model) && SttPlan.transcribeFailed(code)
+                    if (brokeNow) { transcribeBroken = true; stages += "$model refused (HTTP $code): Flash-Lite writes it down from now on" }
+                    if (left >= GeminiStt.minTry(Tuning.ms(Knob.A1)) && (brokeNow || AiClient.modelGone(e, prefs))) {
                         model = sttModel()
                         res = runCatching { AiClient.transcribe(key, bytes, lang, model, mime, left, audioMs) { stages += it } }
                     }
                 }
                 return res
             }
-            val run = GeminiStt.run(hasOgg, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) }, totalMs = SttPlan.BUDGET_MS, allowWav = false) { f, ms -> send(f, ms) }
+            val budget = Tuning.ms(Knob.A1)
+            val run = GeminiStt.run(hasOgg, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) }, totalMs = budget, allowWav = false,
+                retryDelayMs = Tuning.ms(Knob.A2), minTryMs = GeminiStt.minTry(budget)) { f, ms -> send(f, ms) }
             val ms = SystemClock.elapsedRealtime() - t0
             main.post {
                 // What Gemini did with the Ogg is remembered either way (a refusal sends WAV first from now on).
@@ -517,7 +536,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 if (run.text == null && err is AiException && err.message?.startsWith("No internet") == true) sttBackoffUntil = SystemClock.elapsedRealtime() + 60_000
                 when (SttPlan.after(run.text)) {
                     SttPlan.Next.USE_WORDS -> { stamp(VoiceStamps.Stage.TRANSCRIPT); stamps.path = "Gemini transcript (${run.format?.label ?: "audio"})"; geminiHeard(my, m, r, run.text, null) }
-                    SttPlan.Next.PHONE_RECOGNIZER -> phoneFallback(my, m, SttPlan.why(run))
+                    SttPlan.Next.PHONE_RECOGNIZER -> phoneFallback(my, m, SttPlan.why(run, budget))
                 }
             }
         }
@@ -608,7 +627,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                     PhoneFirst.partialCommand(runCatching { VoiceCommands.match(text, runner.state()) }.getOrNull())) {
                     val check = Runnable { if (my == turn && phase == Phase.LISTENING && partial == text) { stamp(VoiceStamps.Stage.END); speech.finishListening() } }
                     partialMatch = check
-                    main.postDelayed(check, PhoneFirst.STABLE_MS)
+                    // 4.5.0: Fine-tuning V10; 0 waits for the end of speech.
+                    if (Tuning.now[Knob.V10] > 0) main.postDelayed(check, Tuning.ms(Knob.V10)) else partialMatch = null
                 }
             },
             onResult = { text ->
@@ -640,7 +660,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 val ss = session
                 if (ss != null && m == Mode.CHAT && pendingConfirm == null) {
                     ss.misses++
-                    if (ss.misses >= VoicePlan.CHAT_MISSES_TO_END) { endVoiceChat("nothing heard ${ss.misses} times in a row"); return@listen }
+                    if (ss.misses >= Tuning.now[Knob.V12]) { endVoiceChat("nothing heard ${ss.misses} times in a row"); return@listen }
                     endTurn(); return@listen
                 }
                 if (pendingConfirm != null) {
@@ -718,9 +738,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
      */
     private inner class ChatSession(val route: MicRoute, val why: String) {
         var stream: GlassesMicStream? = null
-        val dsp = MicDsp(VoiceChain.Params.opus(), VadPlus.chat())
-        val gate = EchoGate(prefs.echoDelayMs)
-        @Volatile var barge = BargeIn(withReference = false)
+        val dsp = MicDsp(VoiceChain.Params.opus(), chatVad())
+        val gate = EchoGate(prefs.echoDelayMs, Tuning.ms(Knob.V19))
+        @Volatile var barge = BargeIn.tuned(Tuning.now[Knob.V18], Tuning.ms(Knob.V19))
         val lock = Object()
         var capturing = false
         var capTurn = 0
@@ -783,6 +803,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         streamWarm = warm,
         pauseLiveViewToListen = false,
         sppCoolingDown = sppCoolingDown(),
+        settleMs = Tuning.ms(Knob.B6),
+        lowBatteryAt = Tuning.now[Knob.V15],
     ))
 
     /** Starts or ends hands-free voice chat. */
@@ -802,7 +824,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         // 4.4.0: the same mics as a single question (the glasses' data-link mic as Ogg Opus, then the phone); 4.3.0
         // had its own order that put the silent call audio first and sent WAV.
         val gem = prefs.aiKey(AiProvider.GEMINI) != null
-        AiClient.warmUp(gemini = gem, claude = hasKey() && answerProvider() == AiProvider.CLAUDE)
+        if (Tuning.on(Knob.A8)) AiClient.warmUp(gemini = gem, claude = hasKey() && answerProvider() == AiProvider.CLAUDE)
         val order = micPlan(session = true)
         glasses.addLog("Voice chat: mics in order: " + order.joinToString(" → ") { it.label } + "; " +
             AiRoute.line(prefs.answersFrom, gem, prefs.aiKey(AiProvider.CLAUDE) != null))
@@ -825,7 +847,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             MicRoute.GLASSES_SPP -> {
                 val ss = ChatSession(r, why)
                 session = ss
-                val s = GlassesMicStream(glasses, VoicePlan.FIRST_SOUND_MS)
+                val s = GlassesMicStream(glasses, Tuning.ms(Knob.V1))
                 ss.stream = s
                 s.addListener { pcm -> sessionPcm(ss, pcm) }
                 s.addPacketListener { p -> sessionPacket(ss, p) }
@@ -881,7 +903,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val ss = session ?: return
         if (phase != Phase.IDLE) return
         val now = SystemClock.elapsedRealtime()
-        if (now - ss.lastHeardAt > SESSION_IDLE_MS) { endVoiceChat("a minute without a question"); return }
+        val idle = Tuning.ms(Knob.V11)
+        if (now - ss.lastHeardAt > idle) { endVoiceChat("${Knob.V11.format(idle.toInt())} without a question"); return }
         if (ss.stream?.isStopped == true) { endVoiceChat("the glasses' mic stream stopped"); return }
         // The policy again: live view opened or the battery ran low mid-chat moves it off the glasses' mic.
         if (ss.route != MicRoute.PHONE) {
@@ -904,7 +927,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         changed()
         when (ss.route) {
             MicRoute.GLASSES_SPP -> synchronized(ss.lock) {
-                ss.dsp.newTurn(if (barge) VadPlus(endMs = 800, noSpeechMs = 12_000, maxMs = Vad.GEMINI_MAX_MS, startInSpeech = true) else VadPlus.chat())
+                ss.dsp.newTurn(chatVad(startInSpeech = barge))
                 val pre = ss.preRoll.snapshot()
                 if (ss.pcm.size < pre.size) ss.pcm = ShortArray(MicCapture.RATE * 4)
                 System.arraycopy(pre, 0, ss.pcm, 0, pre.size)
@@ -936,7 +959,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 if (session !== ss || my != turn || phase != Phase.LISTENING) return
                 val s = ss.stream
                 val linked = glasses.state == XkGlasses.State.READY || glasses.state == XkGlasses.State.BUSY
-                if (!ChatStall.stalled(s == null || s.isStopped, linked, s?.lastPcmAt ?: 0L, since, SystemClock.elapsedRealtime())) {
+                if (!ChatStall.stalled(s == null || s.isStopped, linked, s?.lastPcmAt ?: 0L, since, SystemClock.elapsedRealtime(), Tuning.ms(Knob.V13))) {
                     main.postDelayed(this, 1_000); return
                 }
                 val why = if (!linked) "the glasses' link dropped" else "the glasses' mic stream went silent"
@@ -967,7 +990,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         synchronized(ss.lock) {
             ss.prePackets.addLast(p)
             while (ss.prePackets.size > 15) ss.prePackets.removeFirst()
-            if (ss.capturing && ss.gate.isOpen(SystemClock.elapsedRealtime()) && ss.packets.size < 1_500) ss.packets += p
+            if (ss.capturing && ss.gate.isOpen(SystemClock.elapsedRealtime()) && ss.packets.size < Vad.packetCap(Tuning.now[Knob.V6])) ss.packets += p
         }
     }
 
@@ -978,7 +1001,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val speaking = phase == Phase.SPEAKING
         if (speaking != ss.wasSpeaking) {
             ss.wasSpeaking = speaking
-            if (speaking) { ss.gate.playbackStarted(now); ss.barge = BargeIn(withReference = false) }
+            if (speaking) { ss.gate.playbackStarted(now); ss.barge = BargeIn.tuned(Tuning.now[Knob.V18], Tuning.ms(Knob.V19)) }
             else ss.gate.playbackEnded(now)
         }
         val open = ss.gate.isOpen(now)
@@ -1216,7 +1239,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val speakIt = m != Mode.CHAT || prefs.speakChatAnswers
         val t0 = speech.resultAt.takeIf { it > 0 && SystemClock.elapsedRealtime() - it < 5_000 } ?: SystemClock.elapsedRealtime()
         val buf = StringBuilder()
-        val splitter = SentenceSplitter()
+        val splitter = SentenceSplitter(Tuning.now[Knob.S3])
         var shown: Line? = null
         var firstTextAt = 0L
         var speaking = false
@@ -1266,10 +1289,10 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             // 4.3.0: voice turns ask for no thinking ([Thinking]): 0.5-2 s sooner to the first word.
             fun once(useModel: String): AiClient.Answer =
                 if (tools) AiClient.askWithTools(key, useModel, system, turns, onCall = { main.post { onCall() } }, image = frame,
-                    functions = functions, fast = true, provider = provider) { piece -> main.post { onPiece(piece) } }
+                    functions = functions, fast = true, provider = provider, limitMs = Tuning.ms(Knob.A10)) { piece -> main.post { onPiece(piece) } }
                 else AiClient.Answer(AiClient.askStreaming(provider, key, useModel, system, turns, image = frame, search = search,
                     onSources = { sites -> main.post { WebAnswers.sourcesLine(sites)?.let { if (my == turn) add(lines, Who.NOTE, it) } } },
-                    fast = true,
+                    fast = true, limitMs = Tuning.ms(Knob.A10),
                 ) { piece -> main.post { onPiece(piece) } }, emptyList())
             if (provider == AiProvider.GEMINI) runCatching { AiClient.refreshGeminiModels(prefs) }
             var result = runCatching { once(if (provider == AiProvider.GEMINI) prefs.aiModel(provider) else model) }
@@ -1289,7 +1312,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                     result.isFailure -> "failed: ${result.exceptionOrNull()?.message}"
                     calls.isNotEmpty() -> "chose ${calls.joinToString { it.name }}"
                     else -> "answered"
-                } + " in $askMs ms" + (if (tools) ", with the app's ${functions.size} functions" else if (search) ", with Google Search" else ""))
+                } + " in $askMs ms" + (if (tools) ", with the app's ${functions.size} functions" else if (search) ", with Google Search" else "") +
+                    (if (provider == AiProvider.CLAUDE) AiClient.lastClaudeCache?.let { "; $it" } ?: "" else ""))
                 if (calls.isNotEmpty()) { onCall(); handleCalls(my, text, calls, shown, onHistory, provider); return@post }
                 result.map { it.text }.onSuccess { reply ->
                     show(reply)
@@ -1610,7 +1634,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             }
         }
         glasses.addListener(watcher)
-        main.postDelayed(timeout, 60_000)
+        main.postDelayed(timeout, Tuning.ms(Knob.A11))
         glasses.takePhoto()
     }
 
@@ -1635,7 +1659,11 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         const val SPP_NEEDS_GEMINI = "the glasses' data-link mic needs a Gemini key (Claude doesn't take audio)"
 
 
-        /** 4.1: voice chat ends after this long with no question. */
+        /** 4.5.0: a voice-chat turn's end-of-speech detector from Fine-tuning (V3 pause, V5 nothing said, V6 longest). */
+        fun chatVad(startInSpeech: Boolean = false): VadPlus =
+            VadPlus.chat(Tuning.now[Knob.V3], Tuning.now[Knob.V5], Tuning.now[Knob.V6], startInSpeech)
+
+        /** 4.1: voice chat ends after this long with no question (4.5.0: Fine-tuning V11). */
         const val SESSION_IDLE_MS = 60_000L
         /** 4.1: the pause before voice chat listens again (the echo gate covers the reply's tail itself). */
         const val SESSION_GAP_MS = 150L

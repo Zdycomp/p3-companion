@@ -24,12 +24,26 @@ object AiClient {
 
     private const val TIMEOUT_MS = 60_000
 
-    /** 4.3.0: Gemini models that refused a thinkingConfig in this run; they're asked without one. */
-    private val noThinking = java.util.Collections.synchronizedSet(HashSet<String>())
+    /**
+     * 4.3.0: Gemini models that refused a thinkingConfig in this run. 4.5.0: what they get instead ([Thinking.fallback]:
+     * "low" after a refused "minimal", then nothing), by model id.
+     */
+    private val thinkingAfterRefusal = java.util.concurrent.ConcurrentHashMap<String, Map<String, Any?>>()
+    private val NONE = emptyMap<String, Any?>()
 
-    /** The thinking setting to send for [model] ([Thinking.config]), unless it refused one before. */
+    /** The thinking setting to send for [model] ([Thinking.config], Fine-tuning A5), or what it takes after a refusal. */
     fun thinkingFor(model: String): Map<String, Any?>? =
-        if (model.lowercase() in noThinking) null else Thinking.config(model)
+        thinkingAfterRefusal[model.lowercase()]?.let { if (it === NONE || it.isEmpty()) null else it } ?: Thinking.config(model, Tuning.now[Knob.A5])
+
+    /** A model refused [sent]: what it gets from now on (this run). */
+    private fun refusedThinking(model: String, sent: Map<String, Any?>?): Map<String, Any?>? {
+        val next = Thinking.fallback(sent)
+        thinkingAfterRefusal[model.lowercase()] = next ?: NONE
+        return next
+    }
+
+    /** 4.5.0: the last Claude stream's prompt-cache counts ("cache read 3120 tokens"), for the AI log line. */
+    @Volatile var lastClaudeCache: String? = null
 
     @Volatile private var warmedAt = 0L
     @Volatile private var claudeWarmedAt = 0L
@@ -52,7 +66,7 @@ object AiClient {
         fun forRequest(name: String): SSLSocketFactory? {
             val h = host(name)
             synchronized(h) {
-                if (h.factory == null || h.clock.renew(System.currentTimeMillis())) h.factory = fresh()
+                if (h.factory == null || h.clock.renew(System.currentTimeMillis(), Tuning.ms(Knob.A7))) h.factory = fresh()
                 return h.factory
             }
         }
@@ -60,7 +74,7 @@ object AiClient {
         /** Whether the next request to [name] would go out on a pooled connection (one that may have been dropped). */
         fun wouldReuse(name: String): Boolean {
             val h = hosts[name] ?: return false
-            synchronized(h) { return h.factory != null && !h.clock.isStale(System.currentTimeMillis()) }
+            synchronized(h) { return h.factory != null && !h.clock.isStale(System.currentTimeMillis(), Tuning.ms(Knob.A7)) }
         }
 
         fun rotate(name: String) { val h = host(name); synchronized(h) { h.factory = fresh(); h.clock.used(System.currentTimeMillis()) } }
@@ -81,8 +95,9 @@ object AiClient {
     fun warmUp(gemini: Boolean = true, claude: Boolean = false) {
         val now = System.currentTimeMillis()
         val urls = ArrayList<String>()
-        if (gemini && KeepAlive.warmDue(warmedAt, now)) { warmedAt = now; urls += KeepAlive.WARM_URL }
-        if (claude && KeepAlive.warmDue(claudeWarmedAt, now)) { claudeWarmedAt = now; urls += KeepAlive.CLAUDE_WARM_URL }
+        val every = Tuning.ms(Knob.A7)
+        if (gemini && KeepAlive.warmDue(warmedAt, now, every)) { warmedAt = now; urls += KeepAlive.WARM_URL }
+        if (claude && KeepAlive.warmDue(claudeWarmedAt, now, every)) { claudeWarmedAt = now; urls += KeepAlive.CLAUDE_WARM_URL }
         for (u in urls) warmers.execute {
             var conn: HttpsURLConnection? = null
             var clean = false
@@ -110,7 +125,11 @@ object AiClient {
     private val noEffort = java.util.Collections.synchronizedSet(HashSet<String>())
 
     /** The effort to send a Claude voice turn on [model], unless it refused one before. */
-    fun effortFor(model: String): String? = if (model.lowercase() in noEffort) null else ClaudeEffort.forVoice(model)
+    fun effortFor(model: String): String? = if (model.lowercase() in noEffort) null else ClaudeEffort.forVoice(model, Tuning.now[Knob.A6])
+
+    /** 4.5.0: Claude's caching (A13) and thinking (A12) for a voice turn; thinking off only with an effort sent (high or below). */
+    private fun claudeOpts(o: AiOptions, gemini: Boolean): AiOptions = if (gemini) o else
+        o.copy(claudeCache = Tuning.on(Knob.A13), claudeThinkingOff = Tuning.now[Knob.A12] == 1 && o.effort != null)
 
     /** Closes [conn] for good only when it can't be reused ([KeepAlive.reusable]); otherwise it goes back to the pool. */
     private fun done(conn: HttpsURLConnection?, reusable: Boolean) {
@@ -128,14 +147,16 @@ object AiClient {
         turns: List<AiTurn>,
         imageJpeg: ByteArray? = null,
         fast: Boolean = false,
+        /** 4.5.0: a hard limit for the whole request (0: none). */
+        limitMs: Long = 0,
     ): String {
         val thinking = if (fast && provider == AiProvider.GEMINI) thinkingFor(model) else null
         val effort = if (fast && provider == AiProvider.CLAUDE) effortFor(model) else null
         val req = AiWire.build(provider, apiKey, model, system, turns, imageJpeg, opts = AiOptions(thinking = thinking, effort = effort))
-        var (code, body) = post(req, provider, apiKey)
+        var (code, body) = post(req, provider, apiKey, limitMs)
         if ((thinking != null && Thinking.refused(code, body)) || (effort != null && ClaudeEffort.refused(code, body))) {
-            if (thinking != null) noThinking += model.lowercase() else noEffort += model.lowercase()
-            val again = post(AiWire.build(provider, apiKey, model, system, turns, imageJpeg), provider, apiKey)
+            val next = if (thinking != null) refusedThinking(model, thinking) else { noEffort += model.lowercase(); null }
+            val again = post(AiWire.build(provider, apiKey, model, system, turns, imageJpeg, opts = AiOptions(thinking = next)), provider, apiKey, limitMs)
             code = again.first; body = again.second
         }
         if (code !in 200..299) throw AiException(AiWire.errorMessage(provider, code, body, apiKey), code, AiWire.errorDetail(body, apiKey))
@@ -153,29 +174,32 @@ object AiClient {
     fun askWithTools(
         apiKey: String, model: String, system: String, turns: List<AiTurn>,
         onCall: (FnCall) -> Unit = {}, image: ByteArray? = null, functions: List<Map<String, Any?>>? = null,
-        audio: Pair<ByteArray, String>? = null, fast: Boolean = true, provider: AiProvider = AiProvider.GEMINI, onText: (String) -> Unit,
+        audio: Pair<ByteArray, String>? = null, fast: Boolean = true, provider: AiProvider = AiProvider.GEMINI,
+        /** 4.5.0: Fine-tuning A10: give up when nothing new came for this long (0: no limit). */
+        limitMs: Long = 0, onText: (String) -> Unit,
     ): Answer {
         val calls = ArrayList<FnCall>()
         var got = false
         val gemini = provider == AiProvider.GEMINI
-        var opts = AiOptions(functions = functions, thinking = if (fast && gemini) thinkingFor(model) else null, audio = if (gemini) audio else null,
-            effort = if (fast && !gemini) effortFor(model) else null)
+        var opts = claudeOpts(AiOptions(functions = functions, thinking = if (fast && gemini) thinkingFor(model) else null, audio = if (gemini) audio else null,
+            effort = if (fast && !gemini) effortFor(model) else null), gemini)
         return try {
             val text = try {
-                stream(provider, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }, image = image, opts = opts) { got = true; onText(it) }
+                stream(provider, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }, image = image, opts = opts, limitMs = limitMs) { got = true; onText(it) }
             } catch (e: StreamUnsupported) {
                 // 4.3.0: a model that refuses the thinking (4.4.0: or effort) setting is asked once more without it, and remembered.
                 if (got || calls.isNotEmpty()) throw e
-                if (opts.thinking != null && e.thinkingRefused) { noThinking += model.lowercase(); opts = opts.copy(thinking = null) }
-                else if (opts.effort != null && e.effortRefused) { noEffort += model.lowercase(); opts = opts.copy(effort = null) }
+                if (opts.thinking != null && e.thinkingRefused) opts = opts.copy(thinking = refusedThinking(model, opts.thinking))
+                else if (opts.claudeThinkingOff && e.thinkingRefused) opts = opts.copy(claudeThinkingOff = false)
+                else if (opts.effort != null && e.effortRefused) { noEffort += model.lowercase(); opts = opts.copy(effort = null, claudeThinkingOff = false) }
                 else throw e
-                stream(provider, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }, image = image, opts = opts) { got = true; onText(it) }
+                stream(provider, apiKey, model, system, turns, tools = true, onCall = { calls += it; onCall(it) }, image = image, opts = opts, limitMs = limitMs) { got = true; onText(it) }
             }
             Answer(text, calls)
         } catch (e: StreamUnsupported) {
             if (got || calls.isNotEmpty()) throw AiException(AiWire.redact("${provider.label} stopped in the middle of the answer.", apiKey))
-            val req = AiWire.build(provider, apiKey, model, system, turns, image, tools = true, opts = opts.copy(thinking = null, effort = null))
-            val (code, body) = post(req, provider, apiKey)
+            val req = AiWire.build(provider, apiKey, model, system, turns, image, tools = true, opts = opts.copy(thinking = null, effort = null, claudeThinkingOff = false))
+            val (code, body) = post(req, provider, apiKey, limitMs)
             if (code !in 200..299) throw AiException(AiWire.errorMessage(provider, code, body, apiKey), code, AiWire.errorDetail(body, apiKey))
             val found = if (gemini) AiWire.parseGeminiCalls(body) else AiWire.parseClaudeCalls(body)
             val text = when {
@@ -211,7 +235,8 @@ object AiClient {
     fun refreshGeminiModels(prefs: Prefs, force: Boolean = false): String? {
         val key = prefs.aiKey(AiProvider.GEMINI) ?: return null
         val now = System.currentTimeMillis()
-        if (!force && prefs.geminiTextAuto != null && prefs.geminiSttAuto != null && now - prefs.geminiModelsAt < MODELS_EVERY_MS) return prefs.geminiModelsReport
+        if (!force && prefs.geminiTextAuto != null && prefs.geminiSttAuto != null && prefs.geminiTranscribeKnown &&
+            now - prefs.geminiModelsAt < MODELS_EVERY_MS) return prefs.geminiModelsReport
         return try {
             val models = listModels(key)
             val text = GeminiVoice.pickText(models)
@@ -221,8 +246,11 @@ object AiClient {
             if (text != null) prefs.geminiTextAuto = text
             if (stt != null) prefs.geminiSttAuto = stt
             if (tts != null) prefs.geminiTtsAuto = tts
+            // 4.5.0: Gemini's own transcription model, tried first for the glasses' mic (Flash-Lite after it).
+            val tr = GeminiVoice.pickTranscribe(models)
+            prefs.geminiTranscribeAuto = tr
             prefs.geminiModelsAt = now
-            val line = "${models.size} models: chat ${text ?: "no Flash model found"}, writing down speech ${stt ?: "built-in"}, voice ${tts ?: "no speech model found"}"
+            val line = "${models.size} models: chat ${text ?: "no Flash model found"}, writing down speech ${tr?.let { "$it, then " } ?: ""}${stt ?: "built-in"}, voice ${tts ?: "no speech model found"}"
             prefs.geminiModelsReport = line
             line
         } catch (e: AiException) {
@@ -335,16 +363,17 @@ object AiClient {
      * was read, and the finish reason and token counts ("STOP, 9 out, 0 thinking"), so a stall shows where it is.
      */
     fun transcribe(apiKey: String, wav: ByteArray, languageName: String, model: String = AiWire.TRANSCRIBE_MODEL, mime: String = "audio/wav",
-                   timeoutMs: Long = 0, audioMs: Long = 0, stages: ((String) -> Unit)? = null): String? {
-        // 4.3.0: no thinking for transcription (0.3-1.5 s less on models that think by default).
-        val thinking = thinkingFor(model)
+                   timeoutMs: Long = 0, audioMs: Long = 0, vocabulary: List<String> = SttPlan.VOCABULARY, stages: ((String) -> Unit)? = null): String? {
+        // 4.3.0: no thinking for transcription (0.3-1.5 s less on models that think by default). 4.5.0: always the lowest
+        // level the model takes, whatever Fine-tuning A5 says for answers.
+        val thinking = thinkingAfterRefusal[model.lowercase()]?.let { if (it.isEmpty()) null else it } ?: Thinking.config(model)
         // 4.4.1: room for the model's thinking on top of the words when thinking can't be turned off ("MAX_TOKENS, 0 out").
         val cap = SttPlan.transcriptCap(audioMs, thinking)
         val t0 = System.currentTimeMillis()
         val timing = Timing()
         val notes = ArrayList<String>()
         fun left(): Long = if (timeoutMs > 0) timeoutMs - (System.currentTimeMillis() - t0) else 0L
-        val req = AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, thinking, cap)
+        val req = AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, thinking, cap, vocabulary)
         var (code, body) = try {
             postHedged(req, apiKey, timeoutMs, timing, notes)
         } catch (e: AiException) {
@@ -352,10 +381,10 @@ object AiClient {
             throw e
         }
         if (thinking != null && Thinking.refused(code, body)) {
-            noThinking += model.lowercase()
+            val next = refusedThinking(model, thinking)
             val rest = left()
             if (timeoutMs > 0 && rest <= 0) throw tooSlow(AiProvider.GEMINI, timeoutMs)
-            val again = post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, null, SttPlan.transcriptCap(audioMs, null)),
+            val again = post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, next, SttPlan.transcriptCap(audioMs, next), vocabulary),
                 AiProvider.GEMINI, apiKey, rest, timing)
             code = again.first; body = again.second
         }
@@ -375,7 +404,7 @@ object AiClient {
      */
     private fun postHedged(req: AiHttpRequest, apiKey: String, timeoutMs: Long, timing: Timing, notes: MutableList<String>): Pair<Int, String> {
         val host = runCatching { URL(req.url).host }.getOrDefault("")
-        val guard = KeepAlive.headerGuardMs(timeoutMs)
+        val guard = KeepAlive.headerGuardMs(timeoutMs, Tuning.ms(Knob.A9))
         if (guard <= 0 || !Pool.wouldReuse(host)) return post(req, AiProvider.GEMINI, apiKey, timeoutMs, timing)
         val t0 = System.currentTimeMillis()
         val results = java.util.concurrent.LinkedBlockingQueue<Pair<Int, Result<Pair<Int, String>>>>()
@@ -446,6 +475,8 @@ object AiClient {
         search: Boolean = false,
         onSources: ((List<String>) -> Unit)? = null,
         fast: Boolean = false,
+        /** 4.5.0: Fine-tuning A10 ([askWithTools]). */
+        limitMs: Long = 0,
         onText: (String) -> Unit,
     ): String {
         var got = false
@@ -454,17 +485,18 @@ object AiClient {
         return try {
             try {
                 stream(provider, apiKey, model, system, turns, image = image, search = search && provider == AiProvider.GEMINI, onSources = onSources,
-                    opts = AiOptions(thinking = thinking, effort = effort)) { got = true; onText(it) }
+                    opts = claudeOpts(AiOptions(thinking = thinking, effort = effort), provider == AiProvider.GEMINI), limitMs = limitMs) { got = true; onText(it) }
             } catch (e: StreamUnsupported) {
                 if (got) throw e
-                if (thinking != null && e.thinkingRefused) noThinking += model.lowercase()
-                else if (effort != null && e.effortRefused) noEffort += model.lowercase()
+                val next = if (thinking != null && e.thinkingRefused) refusedThinking(model, thinking)
+                else if (effort != null && e.effortRefused) { noEffort += model.lowercase(); null }
                 else throw e
-                stream(provider, apiKey, model, system, turns, image = image, search = search && provider == AiProvider.GEMINI, onSources = onSources) { got = true; onText(it) }
+                stream(provider, apiKey, model, system, turns, image = image, search = search && provider == AiProvider.GEMINI, onSources = onSources,
+                    opts = AiOptions(thinking = next), limitMs = limitMs) { got = true; onText(it) }
             }
         } catch (e: StreamUnsupported) {
             if (got) throw AiException(AiWire.redact("${provider.label} stopped in the middle of the answer.", apiKey))
-            val whole = ask(provider, apiKey, model, system, turns, image)
+            val whole = ask(provider, apiKey, model, system, turns, image, limitMs = limitMs)
             onText(whole)
             whole
         }
@@ -482,15 +514,26 @@ object AiClient {
         search: Boolean = false,
         onSources: ((List<String>) -> Unit)? = null,
         opts: AiOptions = AiOptions(),
+        limitMs: Long = 0,
         onText: (String) -> Unit,
     ): String {
         val req = AiWire.buildStream(provider, apiKey, model, system, turns, tools, image, search, opts)
         val sites = LinkedHashSet<String>()
         var conn: HttpsURLConnection? = null
         var reusable = false
+        // 4.5.0: Fine-tuning A10: nothing new (no headers, no words, no call) for [limitMs]: the connection is closed and
+        // the turn says so, instead of a minute of silence on a dead mobile connection.
+        val lastNews = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        var guard: java.util.concurrent.ScheduledFuture<*>? = null
         try {
-            conn = open(req)
+            conn = open(req) { c ->
+                if (limitMs > 0) guard = watchdogs.scheduleAtFixedRate({
+                    if (!stalled.get() && System.currentTimeMillis() - lastNews.get() > limitMs) { stalled.set(true); runCatching { c.disconnect() } }
+                }, 250, 250, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
             val code = conn.responseCode
+            lastNews.set(System.currentTimeMillis())
             if (code !in 200..299) {
                 val body = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
                 reusable = true
@@ -516,10 +559,10 @@ object AiClient {
                 events++
                 if (search) runCatching { (Json.parse(data.trim()) as? Map<*, *>)?.let { sites += WebAnswers.sources(it) } }
                 for (ev in (claude?.feed(data) ?: AiWire.parseStreamData(provider, data))) when (ev) {
-                    is AiWire.StreamEvent.Text -> { sb.append(ev.text); onText(ev.text) }
+                    is AiWire.StreamEvent.Text -> { lastNews.set(System.currentTimeMillis()); sb.append(ev.text); onText(ev.text) }
                     is AiWire.StreamEvent.Stop -> stop = ev.reason
                     is AiWire.StreamEvent.Failed -> throw AiException(AiWire.redact(ev.message, apiKey))
-                    is AiWire.StreamEvent.Call -> { calls++; onCall?.invoke(ev.call) }
+                    is AiWire.StreamEvent.Call -> { lastNews.set(System.currentTimeMillis()); calls++; onCall?.invoke(ev.call) }
                 }
             }
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
@@ -531,6 +574,7 @@ object AiClient {
             reusable = true
             Pool.used(conn.url.host)
             sse.flush()?.let { handle(it) }
+            if (claude != null) lastClaudeCache = AiWire.claudeCacheNote(claude.usage)
             if (events == 0) throw StreamUnsupported("no events")
             if (sites.isNotEmpty()) onSources?.invoke(sites.toList())
             val text = sb.toString().trim()
@@ -542,9 +586,12 @@ object AiClient {
             throw e
         } catch (e: IOException) {
             reusable = false
+            if (stalled.get()) throw AiException("${provider.label} sent nothing for ${(limitMs + 999) / 1000} s, so the app gave up " +
+                "(Fine-tuning › AI › Give up on an answer after).", GeminiStt.TIMEOUT_CODE)
             throw netError(e, provider, apiKey)
         } finally {
-            done(conn, reusable)
+            guard?.cancel(false)
+            done(conn, reusable && !stalled.get())
         }
     }
 

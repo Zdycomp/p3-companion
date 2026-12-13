@@ -584,7 +584,7 @@ class MainActivity : Activity(), AppHost {
         }
         glasses.onBattery = { level, charging, was ->
             if (was != null && was != charging) snack(if (charging) "Glasses charging ($level%)." else "Glasses off the charger ($level%).")
-            else if (!charging && level < RoutePolicy.LOW_BATTERY && assistant.voiceChatOn) snack("Glasses battery $level%: voice chat moves to the phone's mic.")
+            else if (!charging && level < Tuning.now[Knob.V15] && assistant.voiceChatOn) snack("Glasses battery $level%: voice chat moves to the phone's mic.")
         }
         // 4.2.1: a Gemini feature used with no key: the AI setup button, and the prompt spoken once (4.2.2: set while on screen).
         assistant.onNeedKey = { voice -> keyNudge(voice) }
@@ -636,7 +636,8 @@ class MainActivity : Activity(), AppHost {
                 val bgMain = Handler(Looper.getMainLooper())
                 // 4.4.1: the rear button's C101 and the voice button's 5760 still arrive in the background; a play/pause
                 // that is the same press as either is dropped there too (4.4.0 ran the tap's action for both).
-                val filter = BackgroundKeyFilter(gl.voiceButton)
+                val filter = BackgroundKeyFilter(gl.voiceButton, rear = Tuning.now.let { t ->
+                    RearButtonFilter(t.ms(Knob.B2), t.ms(Knob.B1), true, t.ms(Knob.B2M)) })
                 val run = { g: Gesture ->
                     if (g != Gesture.REAR_BUTTON || GestureMap.actionFor(Prefs(app).gestureMap, g) != HwAction.NOTHING) backgroundKeyGesture(app, fr.get(), g)
                 }
@@ -726,7 +727,10 @@ class MainActivity : Activity(), AppHost {
 
     private fun rear(): RearButtonFilter {
         val used = GestureMap.actionFor(prefs.gestureMap, Gesture.REAR_BUTTON) != HwAction.NOTHING
-        return rearFilter?.takeIf { rearFilterUsed == used } ?: RearButtonFilter(rearUsed = used).also { rearFilter = it; rearFilterUsed = used }
+        // 4.5.0: Fine-tuning B1 (wait to tell a tap from the rear button), B2 (rear window), B2M (one tap within).
+        val t = Tuning.now
+        return rearFilter?.takeIf { rearFilterUsed == used && it.holdMs == t.ms(Knob.B1) && it.windowMs == t.ms(Knob.B2) && it.mergeMs == t.ms(Knob.B2M) }
+            ?: RearButtonFilter(t.ms(Knob.B2), t.ms(Knob.B1), used, t.ms(Knob.B2M)).also { rearFilter = it; rearFilterUsed = used }
     }
 
     /** 4.2.1: a media key turned into a gesture: play/pause that came with the rear button's C101 is dropped. */
@@ -740,7 +744,7 @@ class MainActivity : Activity(), AppHost {
         // 4.3.0 (plan §2.6): a tap that starts a voice turn from idle runs at once, not 350 ms later; a rear-button C101
         // right after it cancels that turn without a trace ([RearButtonFilter.cancelTap]).
         val speculative = g == Gesture.MEDIA_PLAY_PAUSE && GestureMap.actionFor(prefs.gestureMap, g) == HwAction.VOICE_TURN &&
-            assistant.phase == Assistant.Phase.IDLE && !assistant.voiceChatOn && !recorder.recording && prefs.tapToTalk
+            assistant.phase == Assistant.Phase.IDLE && !assistant.voiceChatOn && !recorder.recording && prefs.tapToTalk && Tuning.on(Knob.B3)
         f.key(g, SystemClock.elapsedRealtime(), speculative).forEach { onGesture(it) }
         if (f.waiting) { main.removeCallbacks(pollRear); main.postDelayed(pollRear, f.holdMs + 20) }
     }

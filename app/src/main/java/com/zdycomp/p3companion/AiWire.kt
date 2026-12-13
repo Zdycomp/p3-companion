@@ -10,7 +10,9 @@ import java.util.Locale
  */
 
 enum class AiProvider(val label: String, val defaultModel: String) {
-    GEMINI("Google Gemini", "gemini-2.5-flash"),
+    // 4.5.0: gemini-2.5-flash is now answered by 3.5 Flash-Lite (Google, Dec 1, 2026); the built-in default (used only
+    // until the model list is read) is that model by its own name. Discovery picks the newest Flash for this key.
+    GEMINI("Google Gemini", "gemini-3.5-flash-lite"),
     // 4.4.0: Claude answers voice turns now, so the default is the fast current Haiku; a model saved in AI setup wins.
     CLAUDE("Anthropic Claude", "claude-haiku-5-5"),
 }
@@ -34,6 +36,10 @@ data class AiOptions(
     val audio: Pair<ByteArray, String>? = null,
     /** 4.4.0: Claude's output_config.effort for voice turns ([ClaudeEffort]); null sends none. */
     val effort: String? = null,
+    /** 4.5.0: Claude prompt caching on the tools and the system prompt (Fine-tuning A13). */
+    val claudeCache: Boolean = false,
+    /** 4.5.0: Claude thinking off (Fine-tuning A12); only sent with an effort of high or below. */
+    val claudeThinkingOff: Boolean = false,
 )
 
 /**
@@ -44,19 +50,45 @@ data class AiOptions(
 object Thinking {
     private val VERSION = Regex("^gemini-(\\d+)(?:\\.(\\d+))?")
 
-    /** The generationConfig.thinkingConfig for [model], or null to send none (models that don't think, or unknown). */
-    fun config(model: String): Map<String, Any?>? {
+    /** 4.5.0: Fine-tuning A5: the lowest level each model takes (default), "low", or the model's own default (null). */
+    const val LOWEST = 0
+    const val LOW = 1
+    const val MODEL_DEFAULT = 2
+
+    /**
+     * The generationConfig.thinkingConfig for [model], or null to send none (models that don't think, or unknown).
+     * 4.5.0 (Google's thinking docs, Dec 2026): what each model accepts, so the first request is never refused:
+     * - "minimal" only on 3.x Flash-Lite and 3.0-3.6 Flash; 3.7+ Flash, every 3.x Pro and all of Gemini 4 take "low" at least;
+     * - thinkingBudget only on ids that really are 2.5: 2.5 Flash-Lite (0) and 2.5 Pro (128). gemini-2.5-flash itself is
+     *   answered by 3.5 Flash-Lite since Dec 1, 2026, where thinkingLevel replaces the budget, so it gets "minimal";
+     * - never both fields (always 400), never a budget to a 3+ id (intermittent 400s).
+     * [choice] [LOW] sends "low" (a 2.5 budget of 1024); [MODEL_DEFAULT] sends nothing.
+     */
+    fun config(model: String, choice: Int = LOWEST): Map<String, Any?>? {
         val m = model.trim().lowercase(Locale.US).removePrefix("models/")
+        if ("transcribe" in m) return null // the transcription models don't think at all
         val v = VERSION.find(m) ?: return null
         val major = v.groupValues[1].toIntOrNull() ?: return null
         val minor = v.groupValues[2].toIntOrNull() ?: 0
         val pro = "-pro" in m
-        return when {
-            major < 2 || (major == 2 && minor < 5) -> null
-            major == 2 -> mapOf("thinkingBudget" to if (pro) 128 else 0)
-            else -> mapOf("thinkingLevel" to if (pro) "low" else "minimal")
+        val lite = "lite" in m
+        if (major < 2 || (major == 2 && minor < 5) || choice == MODEL_DEFAULT) return null
+        if (major == 2) {
+            val routed = !pro && !lite // 2.5 Flash, now 3.5 Flash-Lite
+            if (routed) return mapOf("thinkingLevel" to if (choice == LOW) "low" else "minimal")
+            return mapOf("thinkingBudget" to if (choice == LOW) 1_024 else if (pro) 128 else 0)
         }
+        if (choice == LOW) return mapOf("thinkingLevel" to "low")
+        val minimal = major == 3 && !pro && (lite || minor <= 6)
+        return mapOf("thinkingLevel" to if (minimal) "minimal" else "low")
     }
+
+    /**
+     * 4.5.0: what to send after a 400 that names thinking: "low" when a lower level was refused (a newer model than this
+     * table knows), else nothing (the model's default).
+     */
+    fun fallback(sent: Map<String, Any?>?): Map<String, Any?>? =
+        if (sent != null && sent["thinkingLevel"] != null && sent["thinkingLevel"] != "low") mapOf("thinkingLevel" to "low") else null
 
     /** A 400 that says the thinking setting isn't accepted: ask again without it. */
     fun refused(code: Int, body: String?): Boolean =
@@ -75,7 +107,7 @@ object KeepAlive {
      */
     const val WARM_EVERY_MS = 10_000L // = STALE_MS
 
-    fun warmDue(lastAt: Long, now: Long): Boolean = lastAt == 0L || now - lastAt >= WARM_EVERY_MS || now < lastAt
+    fun warmDue(lastAt: Long, now: Long, everyMs: Long = WARM_EVERY_MS): Boolean = lastAt == 0L || now - lastAt >= everyMs || now < lastAt
 
     /** The cheap GET that opens a connection to Gemini (no key sent; the answer is read and thrown away). */
     const val WARM_URL = "https://generativelanguage.googleapis.com/"
@@ -87,7 +119,7 @@ object KeepAlive {
      */
     const val STALE_MS = 10_000L
 
-    fun stale(lastIoAt: Long, now: Long): Boolean = lastIoAt == 0L || now - lastIoAt > STALE_MS || now < lastIoAt
+    fun stale(lastIoAt: Long, now: Long, staleMs: Long = STALE_MS): Boolean = lastIoAt == 0L || now - lastIoAt > staleMs || now < lastIoAt
 
     /**
      * 4.4.1: one host's idle clock ([AiClient]'s pool keeps one per host). It is stamped when a request starts on a
@@ -98,9 +130,9 @@ object KeepAlive {
         @Volatile var lastIoAt = 0L
             private set
 
-        @Synchronized fun isStale(now: Long): Boolean = stale(lastIoAt, now)
+        @Synchronized fun isStale(now: Long, staleMs: Long = STALE_MS): Boolean = stale(lastIoAt, now, staleMs)
 
-        @Synchronized fun renew(now: Long): Boolean { val r = stale(lastIoAt, now); lastIoAt = now; return r }
+        @Synchronized fun renew(now: Long, staleMs: Long = STALE_MS): Boolean { val r = stale(lastIoAt, now, staleMs); lastIoAt = now; return r }
 
         @Synchronized fun used(now: Long) { if (now > lastIoAt) lastIoAt = now }
     }
@@ -116,7 +148,7 @@ object KeepAlive {
     /** The second request is only sent with at least this much of the time limit left. */
     const val HEDGE_MIN_LEFT_MS = 1_500L
 
-    fun headerGuardMs(timeoutMs: Long): Long = if (timeoutMs >= GUARD_NEEDS_MS) GUARD_MS else 0L
+    fun headerGuardMs(timeoutMs: Long, guardMs: Long = GUARD_MS): Long = if (guardMs > 0 && timeoutMs >= GUARD_NEEDS_MS) guardMs else 0L
 
     /** Whether to send the second request now: the upload ended at [sentAt], no headers yet, [guardMs] since ([nowAt]: same clock). */
     fun hedgeNow(sentAt: Long, headersAt: Long, nowAt: Long, guardMs: Long): Boolean =
@@ -328,7 +360,8 @@ object AiWire {
                     add("Content-Type" to "application/json")
                     if (claudeFallbackSupported(m)) add("anthropic-beta" to CLAUDE_FALLBACK_BETA)
                 },
-                claudeBody(m, system, turns, imageJpeg, tools = if (tools) claudeTools(opts.functions ?: GEMINI_FUNCTIONS) else null, effort = opts.effort),
+                claudeBody(m, system, turns, imageJpeg, tools = if (tools) claudeTools(opts.functions ?: GEMINI_FUNCTIONS) else null, effort = opts.effort,
+                    cache = opts.claudeCache, thinkingOff = opts.claudeThinkingOff),
             )
         }
     }
@@ -357,9 +390,24 @@ object AiWire {
      * sent only to 2.x models: Gemini 3 models are meant to run at their default temperature and can loop below it.
      */
     fun geminiTranscribe(apiKey: String, wav: ByteArray, languageName: String, model: String = TRANSCRIBE_MODEL, mime: String = "audio/wav",
-                         thinking: Map<String, Any?>? = Thinking.config(model), maxTokens: Int = SttPlan.maxOutputTokens(0)): AiHttpRequest {
+                         thinking: Map<String, Any?>? = Thinking.config(model), maxTokens: Int = SttPlan.maxOutputTokens(0),
+                         vocabulary: List<String> = SttPlan.VOCABULARY): AiHttpRequest {
         val key = apiKey.trim()
         if (key.isEmpty()) throw AiException("Add your ${AiProvider.GEMINI.label} key first.")
+        // 4.5.0: Gemini's own transcription model takes the audio alone, with the language and the app's command words as
+        // custom vocabulary in generationConfig.audioTranscriptionConfig; no prompt, no thinking, no token cap.
+        if (SttPlan.isTranscribeModel(model)) return AiHttpRequest(
+            GEMINI_BASE + cleanModel(model, AiProvider.GEMINI) + ":generateContent",
+            listOf("x-goog-api-key" to key, "Content-Type" to "application/json"),
+            Json.write(mapOf(
+                "contents" to listOf(mapOf("role" to "user", "parts" to listOf(mapOf("inline_data" to mapOf("mime_type" to mime, "data" to b64(wav)))))),
+                "generationConfig" to mapOf("audioTranscriptionConfig" to linkedMapOf<String, Any?>(
+                    "languageCodes" to listOf(Languages.byName(languageName).tag),
+                    "customVocabulary" to vocabulary.take(1000),
+                    "mode" to "VERBATIM",
+                )),
+            )),
+        )
         val body = Json.write(
             mapOf(
                 "contents" to listOf(
@@ -454,7 +502,7 @@ object AiWire {
      * answers in words, exactly like Gemini's function calling. [effort] is output_config.effort ([ClaudeEffort]).
      */
     fun claudeBody(model: String, system: String, turns: List<AiTurn>, imageJpeg: ByteArray?, stream: Boolean = false,
-                   tools: List<Map<String, Any?>>? = null, effort: String? = null): String {
+                   tools: List<Map<String, Any?>>? = null, effort: String? = null, cache: Boolean = false, thinkingOff: Boolean = false): String {
         val conv = normalize(turns)
         val messages = conv.mapIndexed { i, t ->
             val content: Any = if (imageJpeg != null && i == conv.lastIndex) {
@@ -471,14 +519,26 @@ object AiWire {
         val body = linkedMapOf<String, Any?>(
             "model" to model,
             "max_tokens" to 4096,
-            "system" to system,
+            // 4.5.0: with caching, the system prompt is a block marked for the cache (tools → system is the cached prefix).
+            "system" to if (cache) listOf(mapOf("type" to "text", "text" to system, "cache_control" to CACHE)) else system,
             "messages" to messages,
         )
-        if (!tools.isNullOrEmpty()) body["tools"] = tools
+        if (!tools.isNullOrEmpty()) body["tools"] = if (cache) tools.dropLast(1) + (tools.last() + ("cache_control" to CACHE)) else tools
         if (effort != null) body["output_config"] = mapOf("effort" to effort)
+        if (thinkingOff) body["thinking"] = mapOf("type" to "disabled")
         if (claudeFallbackSupported(model)) body["fallbacks"] = "default"
         if (stream) body["stream"] = true
         return Json.write(body)
+    }
+
+    /** 4.5.0: Anthropic's 5-minute prompt cache marker. */
+    val CACHE: Map<String, Any?> = mapOf("type" to "ephemeral")
+
+    /** 4.5.0: the cache counts in a Claude usage object ("cache read 3120 tokens"), for the AI log line, or null. */
+    fun claudeCacheNote(usage: Map<*, *>?): String? {
+        val read = (usage?.get("cache_read_input_tokens") as? Number)?.toLong() ?: return null
+        val made = (usage["cache_creation_input_tokens"] as? Number)?.toLong() ?: 0L
+        return "cache read $read tokens" + if (made > 0) ", cached $made" else ""
     }
 
     /** 4.4.0: the app's function declarations (Gemini's shape) as Claude tools: name, description, input_schema. */
@@ -531,7 +591,8 @@ object AiWire {
             AiProvider.GEMINI -> base.copy(url = GEMINI_BASE + m + ":streamGenerateContent?alt=sse", headers = headers,
                 body = if (search) FeatureWire.searchBody(system, turns, opts.thinking) else base.body)
             AiProvider.CLAUDE -> base.copy(headers = headers, body = claudeBody(m, system, turns, image, stream = true,
-                tools = if (tools && !search) claudeTools(opts.functions ?: GEMINI_FUNCTIONS) else null, effort = opts.effort))
+                tools = if (tools && !search) claudeTools(opts.functions ?: GEMINI_FUNCTIONS) else null, effort = opts.effort,
+                cache = opts.claudeCache, thinkingOff = opts.claudeThinkingOff))
         }
     }
 

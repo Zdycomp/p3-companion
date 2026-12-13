@@ -90,7 +90,7 @@ object GuidedSteps {
  * change with no 5750 from the app in the last [appCauseMs] is the button. One press may also send a media key:
  * whichever comes first runs, the other within [debounceMs] is dropped. Thread-safe.
  */
-class VoiceButton(val appCauseMs: Long = 5_000, val debounceMs: Long = 1_000) {
+class VoiceButton(@Volatile var appCauseMs: Long = 5_000, @Volatile var debounceMs: Long = 1_000) {
     enum class Verdict(val note: String) {
         GESTURE("the glasses' voice button"),
         APP_CAUSED("from the app's own 5750"),
@@ -169,11 +169,15 @@ object GeminiStt {
         }
     }
 
+    /** 4.5.0: the shortest try worth starting for a [budgetMs] turn: a third of it, at least 1 s (2 s at the 6 s default). */
+    fun minTry(budgetMs: Long): Long = maxOf(1_000L, budgetMs / 3)
+
     /** The next try after [done] (format and outcome, in order), [elapsedMs] into the turn; null: stop. */
-    fun next(hasOgg: Boolean, done: List<Pair<Format, Outcome>>, elapsedMs: Long, totalMs: Long = TOTAL_MS, allowWav: Boolean = true): Try? {
+    fun next(hasOgg: Boolean, done: List<Pair<Format, Outcome>>, elapsedMs: Long, totalMs: Long = TOTAL_MS, allowWav: Boolean = true,
+             retryDelayMs: Long = RETRY_DELAY_MS, minTryMs: Long = MIN_TRY_MS): Try? {
         fun t(f: Format, delay: Long): Try? {
             val left = totalMs - elapsedMs - delay
-            return if (left < MIN_TRY_MS) null else Try(f, delay, left)
+            return if (left < minTryMs) null else Try(f, delay, left)
         }
         if (done.isEmpty()) return t(if (hasOgg) Format.OGG else Format.WAV, 0)
         val (fmt, out) = done.last()
@@ -183,8 +187,8 @@ object GeminiStt {
         // that Gemini refused or gave no words for is sent once as WAV (the decoded clip), inside the same time limit
         // (4.4.0 dropped that, so one refusal sent every glasses turn to the phone); a timeout gets no second try.
         if (!allowWav) return when {
-            out == Outcome.BUSY && fmt == Format.OGG && oggTries < 2 -> t(Format.OGG, RETRY_DELAY_MS)
-            out == Outcome.BUSY && fmt == Format.WAV && !hasOgg && wavTries < 2 -> t(Format.WAV, RETRY_DELAY_MS)
+            out == Outcome.BUSY && fmt == Format.OGG && oggTries < 2 -> t(Format.OGG, retryDelayMs)
+            out == Outcome.BUSY && fmt == Format.WAV && !hasOgg && wavTries < 2 -> t(Format.WAV, retryDelayMs)
             (out == Outcome.REFUSED || out == Outcome.NOTHING) && fmt == Format.OGG && wavTries == 0 -> t(Format.WAV, 0)
             else -> null
         }
@@ -192,9 +196,9 @@ object GeminiStt {
             Outcome.WORDS, Outcome.FAILED -> null
             Outcome.NOTHING, Outcome.REFUSED, Outcome.TIMEOUT -> if (fmt == Format.OGG && wavTries == 0) t(Format.WAV, 0) else null
             Outcome.BUSY -> when {
-                fmt == Format.OGG && oggTries < 2 -> t(Format.OGG, RETRY_DELAY_MS)
-                fmt == Format.OGG && wavTries == 0 -> t(Format.WAV, RETRY_DELAY_MS)
-                fmt == Format.WAV && !hasOgg && wavTries < 2 -> t(Format.WAV, RETRY_DELAY_MS)
+                fmt == Format.OGG && oggTries < 2 -> t(Format.OGG, retryDelayMs)
+                fmt == Format.OGG && wavTries == 0 -> t(Format.WAV, retryDelayMs)
+                fmt == Format.WAV && !hasOgg && wavTries < 2 -> t(Format.WAV, retryDelayMs)
                 else -> null
             }
         }
@@ -214,6 +218,7 @@ object GeminiStt {
      */
     fun run(hasOgg: Boolean, clock: () -> Long, sleep: (Long) -> Unit, totalMs: Long = TOTAL_MS,
             refusal: (Int, String?) -> Boolean = AudioUpload::isFormatRefusal, allowWav: Boolean = true,
+            retryDelayMs: Long = RETRY_DELAY_MS, minTryMs: Long = MIN_TRY_MS,
             send: (Format, Long) -> Result<String?>): Run {
         val t0 = clock()
         val done = ArrayList<Pair<Format, Outcome>>()
@@ -221,7 +226,7 @@ object GeminiStt {
         var last: Result<String?>? = null
         var lastFmt: Format? = null
         while (true) {
-            val next = next(hasOgg, done, clock() - t0, totalMs, allowWav) ?: break
+            val next = next(hasOgg, done, clock() - t0, totalMs, allowWav, retryDelayMs, minTryMs) ?: break
             if (next.delayMs > 0) sleep(next.delayMs)
             val s = clock()
             val r = send(next.format, next.timeoutMs)
@@ -279,7 +284,7 @@ object TtsBilling {
     const val BUSY_PAUSE_MS = 15_000L
 
     /** The failure time to keep after a busy answer so that a [retryMs] pause ends [BUSY_PAUSE_MS] from [now]. */
-    fun busyFailedAt(now: Long, retryMs: Long): Long = now - retryMs + BUSY_PAUSE_MS
+    fun busyFailedAt(now: Long, retryMs: Long, pauseMs: Long = BUSY_PAUSE_MS): Long = now - retryMs + pauseMs
 
     /**
      * 4.3.0: a short fingerprint of the key that was refused (the first 12 hex digits of its SHA-256), kept instead of

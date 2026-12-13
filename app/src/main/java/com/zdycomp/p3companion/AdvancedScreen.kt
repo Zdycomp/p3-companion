@@ -25,10 +25,20 @@ class AdvancedScreen(private val a: MainActivity) : Screen {
     private var logView: TextView? = null
     private var showLog = false
     private var visible = false
+    /** 4.5.0: Fine-tuning shows in place of Advanced (its back arrow comes back here). */
+    private var tuningOpen = false
+
+    override fun onBack(): Boolean {
+        if (!tuningOpen) return false
+        tuningOpen = false
+        a.refresh()
+        return true
+    }
 
     override fun build(): View {
         val ui = a.ui
         visible = true
+        if (tuningOpen) return FineTuningView(a) { tuningOpen = false; a.refresh() }.build()
         val col = ui.page()
 
         // The last Device check, if there is one.
@@ -46,9 +56,15 @@ class AdvancedScreen(private val a: MainActivity) : Screen {
             when (action) {
                 SettingsSpec.Action.TEST_VOICE -> { if (!running) a.withMic { voiceTest() }; true }
                 SettingsSpec.Action.CONNECTION_LOG -> { showLog = !showLog; a.refresh(); true }
+                SettingsSpec.Action.FINE_TUNING -> { tuningOpen = true; a.refresh(); true }
                 else -> false
             }
         }
+
+        // 4.5.0: the assistant options (tap to talk, the glasses' mic, voice commands, hold to talk, pitch, Gemini's
+        // speech model, quick photo questions) had no row in 4.4.1; they're here again.
+        col.addView(ui.sectionLabel("Assistant options"))
+        col.addView(AiSetup.optionsGroup(a))
 
         if (running || testText != null) {
             val results = ui.card()
@@ -93,7 +109,7 @@ class AdvancedScreen(private val a: MainActivity) : Screen {
     }
 
     private fun logText(): String {
-        val lines = a.glasses.logLines(80)
+        val lines = a.glasses.logLines(Tuning.now[Knob.G2].takeIf { it > 0 } ?: Int.MAX_VALUE)
         return if (lines.isEmpty()) "Nothing yet." else redact(lines.joinToString("\n"))
     }
 

@@ -331,11 +331,13 @@ class VadPlus(
 
     companion object {
         /** Gemini speech-to-text: ends 900 ms after the speech, gives up after 8 s, at most 20 s. */
-        fun gemini() = VadPlus(endMs = Vad.GEMINI_END_MS, noSpeechMs = 8_000, maxMs = Vad.GEMINI_MAX_MS)
-        /** Voice chat turns: 800 ms of quiet ends the turn (MATH §2.6). */
-        fun chat() = VadPlus(endMs = 800, noSpeechMs = 12_000, maxMs = Vad.GEMINI_MAX_MS)
+        fun gemini(endMs: Int = Vad.GEMINI_END_MS, noSpeechMs: Int = 8_000, maxMs: Int = Vad.GEMINI_MAX_MS) =
+            VadPlus(endMs = endMs, noSpeechMs = noSpeechMs, maxMs = maxMs)
+        /** Voice chat turns: 800 ms of quiet ends the turn (MATH §2.6). 4.5.0: Fine-tuning V3, V5, V6. */
+        fun chat(endMs: Int = 800, noSpeechMs: Int = 12_000, maxMs: Int = Vad.GEMINI_MAX_MS, startInSpeech: Boolean = false) =
+            VadPlus(endMs = endMs, noSpeechMs = noSpeechMs, maxMs = maxMs, startInSpeech = startInSpeech)
         /** Hold to talk: only the release (or 20 s) ends it. */
-        fun hold() = VadPlus(endMs = Int.MAX_VALUE / 2, noSpeechMs = Vad.GEMINI_MAX_MS, maxMs = Vad.GEMINI_MAX_MS)
+        fun hold(maxMs: Int = Vad.GEMINI_MAX_MS) = VadPlus(endMs = Int.MAX_VALUE / 2, noSpeechMs = maxMs, maxMs = maxMs)
     }
 }
 

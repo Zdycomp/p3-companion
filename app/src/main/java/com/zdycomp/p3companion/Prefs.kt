@@ -29,7 +29,14 @@ enum class Experiment(val key: String, val label: String, val detail: String) {
 class Prefs internal constructor(private val sp: SharedPreferences) {
 
     constructor(context: Context) :
-        this(context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE))
+        this(context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)) {
+        live = true
+        // 4.5.0: the first Prefs of the process loads the fine-tuning values every hot path reads (Tuning.now).
+        if (!Tuning.loaded) { publishTuning(); Tuning.loaded = true }
+    }
+
+    /** 4.5.0: the app's own settings (not a test's): changes to tuning reach [Tuning.now]. */
+    private var live = false
 
     enum class Theme { SYSTEM, DARK, LIGHT }
     /** 4.3.0: Settings › Voice and assistant › Microphone. */
@@ -212,6 +219,14 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     var geminiSttAuto: String?
         get() = sp.getString("gemini_stt_auto", null)?.takeIf { it.isNotBlank() }
         set(v) = sp.edit().putString("gemini_stt_auto", v?.let { AiWire.cleanModel(it, AiProvider.GEMINI) }).apply()
+
+    /** 4.5.0: Gemini's transcription model found in the model list; "" when the list had none, null before it was read. */
+    var geminiTranscribeAuto: String?
+        get() = sp.getString("gemini_transcribe_auto", null)?.takeIf { it.isNotBlank() }
+        set(v) = sp.edit().putString("gemini_transcribe_auto", v?.let { AiWire.cleanModel(it, AiProvider.GEMINI) } ?: "").apply()
+
+    /** Whether the model list was read since 4.5.0 (it then says whether a transcription model exists). */
+    val geminiTranscribeKnown: Boolean get() = sp.contains("gemini_transcribe_auto")
 
     /** The speech (TTS) model found in the model list, or null before it was read. */
     var geminiTtsAuto: String?
@@ -620,6 +635,57 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     fun experiment(e: Experiment): Boolean = sp.getBoolean(e.key, false)
     fun setExperiment(e: Experiment, on: Boolean) = sp.edit().putBoolean(e.key, on).apply()
 
+    // ---------- 4.5.0: Settings › Advanced › Fine-tuning ----------
+
+    /** Every fine-tuning value saved (missing = its default), clamped. */
+    val tuning: TuningValues
+        get() = TuningValues(Knob.values().mapNotNull { k ->
+            runCatching { if (sp.contains(k.key)) k to sp.getInt(k.key, k.default) else null }.getOrNull()
+        }.toMap())
+
+    /** The preset last chosen (the base of "Custom (from Fast)"), or null. */
+    var tunePreset: Tuning.Preset?
+        get() = sp.getString("tune.preset", null)?.let { n -> Tuning.Preset.values().firstOrNull { it.name == n } }
+        set(v) = sp.edit().putString("tune.preset", v?.name).apply()
+
+    /** One row, clamped into range; the default value removes the saved one. */
+    fun setTune(k: Knob, v: Int) {
+        val c = k.clamp(v)
+        val e = sp.edit()
+        if (c == k.default) e.remove(k.key) else e.putInt(k.key, c)
+        e.apply()
+        publishTuning()
+    }
+
+    /** Every row at once (a preset, a pasted code): rows not in [v] go back to their default. */
+    fun applyTuning(v: TuningValues, preset: Tuning.Preset?) {
+        val e = sp.edit()
+        Knob.values().forEach { k -> if (v[k] == k.default) e.remove(k.key) else e.putInt(k.key, v[k]) }
+        e.putString("tune.preset", preset?.name)
+        e.apply()
+        publishTuning()
+    }
+
+    /** "Reset this group" ([group]) or "Reset all tuning" (null). */
+    fun resetTuning(group: TuneGroup? = null) {
+        val e = sp.edit()
+        Knob.values().filter { group == null || it.group == group }.forEach { e.remove(it.key) }
+        if (group == null) e.remove("tune.preset")
+        e.apply()
+        publishTuning()
+    }
+
+    private fun publishTuning() {
+        if (!live) return
+        Tuning.now = tuning
+        Tuning.preset = Tuning.presetOf(Tuning.now) ?: tunePreset
+    }
+
+    /** 4.5.0: "Save a sharpened copy of each photo" (Settings › Photos), its own switch; off until the Device check proves it. */
+    var enhanceEveryPhoto: Boolean
+        get() = sp.getBoolean("enhance_every_photo", false)
+        set(v) = sp.edit().putBoolean("enhance_every_photo", v).apply()
+
     fun snapshot(): Map<String, Any?> = sp.all.toMap()
 
     /**
@@ -639,6 +705,9 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
                         val provider = AiProvider.valueOf(k.removePrefix("ai_model_"))
                         setAiModel(provider, v as String)
                     }
+                    // 4.5.0: tuning rows go through their clamp (a value out of range in a file is pulled into range).
+                    Knob.values().any { it.key == k } -> setTune(Knob.values().first { it.key == k }, (v as Number).toInt())
+                    k == "tune.preset" -> tunePreset = Tuning.Preset.values().firstOrNull { it.name == v as String }
                     k == "photo_presets" -> {
                         sp.edit().putString(k, v as String).apply()
                         photoPresets = photoPresets // re-validate
@@ -654,6 +723,7 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
             }.isSuccess
             if (ok) n++
         }
+        publishTuning()
         return n
     }
 
@@ -673,6 +743,7 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
             is String -> e.putString(k, v)
         }
         e.apply()
+        publishTuning()
     }
 
     private inline fun <reified T : Enum<T>> enumOr(name: String?, fallback: T): T =

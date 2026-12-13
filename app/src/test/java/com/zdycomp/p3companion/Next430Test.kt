@@ -86,7 +86,7 @@ class Next430Test {
 
     @Test fun thinkingIsOffForVoiceTurns() {
         assertNull(Thinking.config("gemini-2.0-flash"))
-        assertEquals(mapOf("thinkingBudget" to 0), Thinking.config("gemini-2.5-flash"))
+        assertEquals(mapOf("thinkingLevel" to "minimal"), Thinking.config("gemini-2.5-flash")) // 4.5.0: routed to 3.5 Flash-Lite
         assertEquals(mapOf("thinkingBudget" to 128), Thinking.config("models/gemini-2.5-pro"))
         assertEquals(mapOf("thinkingLevel" to "minimal"), Thinking.config("gemini-3.5-flash"))
         assertEquals(mapOf("thinkingLevel" to "low"), Thinking.config("gemini-3-pro-preview"))
@@ -94,7 +94,7 @@ class Next430Test {
         assertTrue(Thinking.refused(400, "Invalid thinking_config: thinking is not supported"))
         assertFalse(Thinking.refused(400, "bad image"))
         assertFalse(Thinking.refused(500, "thinking"))
-        val body = Json.write(Json.parse(AiWire.geminiBody("S", listOf(AiTurn(true, "hi")), null, thinking = Thinking.config("gemini-2.5-flash"))) as Map<*, *>)
+        val body = Json.write(Json.parse(AiWire.geminiBody("S", listOf(AiTurn(true, "hi")), null, thinking = Thinking.config("gemini-2.5-flash-lite"))) as Map<*, *>)
         assertTrue(body.contains("\"thinkingBudget\":0"))
     }
 
@@ -183,9 +183,9 @@ class Next430Test {
         val groups = SettingsSpec.main(p, env())
         assertEquals(listOf("Glasses", "Glasses buttons", "Voice and assistant", "Photos and live view", "Privacy", "Appearance", "Advanced", "About"),
             groups.map { it.title })
-        assertEquals(28, SettingsSpec.count(groups))
+        assertEquals(29, SettingsSpec.count(groups))
         // Android 11: no wallpaper colors row.
-        assertEquals(27, SettingsSpec.count(SettingsSpec.main(p, env(dynamic = false))))
+        assertEquals(28, SettingsSpec.count(SettingsSpec.main(p, env(dynamic = false))))
         val ids = groups.flatMap { it.rows }.map { it.id }
         assertEquals(ids.size, ids.toSet().size)
         val theme = groups.flatMap { it.rows }.first { it.id == SettingsSpec.THEME } as SettingRow.Choice
