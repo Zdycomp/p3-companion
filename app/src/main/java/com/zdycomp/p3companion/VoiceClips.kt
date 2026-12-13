@@ -37,6 +37,19 @@ object VoiceClips {
         return runCatching { File(dir(context), name).apply { writeBytes(Wav.pcm16(last, MicCapture.RATE)) } }.getOrNull()
     }
 
+    /** 4.5.0: the last question's own Opus packets from the glasses, as the Ogg Opus Gemini gets (for the K1 key test). */
+    const val OGG = "glasses-last-question.ogg"
+
+    /** Saves [packets] (at most 8 s) as [OGG]; nothing when there are none. */
+    fun savePackets(context: Context, packets: List<ByteArray>): File? {
+        if (packets.isEmpty()) return null
+        val last = packets.takeLast(400)
+        return runCatching { File(dir(context), OGG).apply { writeBytes(OggOpus.build(last)) } }.getOrNull()
+    }
+
+    /** The last question's Ogg Opus, or null when the glasses' mic hasn't been used yet. */
+    fun lastOgg(context: Context): ByteArray? = runCatching { File(dir(context), OGG).takeIf { it.isFile && it.length() > 100 }?.readBytes() }.getOrNull()
+
     /** The saved clips, data link first. */
     fun saved(context: Context): List<File> = listOf(SPP, SCO).map { File(dir(context), it) }.filter { it.isFile && it.length() > Wav.HEADER }
 

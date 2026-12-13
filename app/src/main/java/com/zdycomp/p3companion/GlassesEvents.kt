@@ -145,6 +145,21 @@ object GlassesEvents {
         }
         if (level <= at && armed) {
             armed = false
+            postLow(level, test = false)
+        }
+    }
+
+    /**
+     * 4.5.0: the Device check's P16 posts the alert once through the same channel, marked "(test)", and logs it, so the
+     * alert itself is proven without waiting for a real low battery.
+     */
+    fun testLowBatteryAlert(): Boolean {
+        if (!installed) return false
+        return postLow(g.battery ?: prefs.lowBatteryAt, test = true)
+    }
+
+    private fun postLow(level: Int, test: Boolean): Boolean {
+        run {
             val open = PendingIntent.getActivity(
                 app, NOTE_BATTERY, Intent(app, MainActivity::class.java).setAction(MainActivity.ACTION_GLASSES)
                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -152,12 +167,15 @@ object GlassesEvents {
             )
             val note = Notification.Builder(app, CHANNEL_BATTERY)
                 .setSmallIcon(R.drawable.ic_battery)
-                .setContentTitle("Glasses battery low: $level%")
+                .setContentTitle("Glasses battery low: $level%" + if (test) " (test)" else "")
                 .setContentText("Charge your glasses soon.")
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
-            runCatching { app.getSystemService(NotificationManager::class.java)?.notify(NOTE_BATTERY, note) }
+            val nm = app.getSystemService(NotificationManager::class.java)
+            val ok = runCatching { nm?.notify(NOTE_BATTERY, note) }.isSuccess && nm?.areNotificationsEnabled() == true
+            g.addLog("Low battery alert: " + (if (ok) "posted" else "couldn't be posted (notifications are off for the app)") + if (test) " (test)" else " at $level%")
+            return ok
         }
     }
 

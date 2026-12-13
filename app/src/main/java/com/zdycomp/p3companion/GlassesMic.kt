@@ -257,33 +257,98 @@ class OpusPcm(private val onPcm: (ShortArray) -> Unit, private val log: (String)
 }
 
 /**
- * 3.5: the glasses' own mic over the Bluetooth data link (node 5750, Opus), no call audio needed.
- * [start] turns the stream on and reports (main thread) once decoded sound arrives, or why not within
- * [firstAudioMs]. Listeners get 16 kHz mono PCM on the decoder thread. One use per instance.
+ * 4.5.0: what a voice turn listens to while it records itself: the glasses' data-link mic ([GlassesMicStream]) or,
+ * opt-in, the glasses' call audio ([ScoMicStream]). Listeners get 16 kHz mono PCM on the stream's own thread; [start]
+ * reports (main thread) once real sound arrives, or why not. A stream started early (kept ready between questions, or
+ * on the key press) is handed to the turn that needs it with [takeOver].
  */
-class GlassesMicStream(private val glasses: XkGlasses, private val firstAudioMs: Long = 4_500) {
-    private val main = Handler(Looper.getMainLooper())
+abstract class MicStream {
+    protected val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<(ShortArray) -> Unit>()
-    private val decoder = OpusPcm({ pcm -> onPcm(pcm) }, { glasses.addLog(it) })
-    @Volatile private var gotAudio = false
-    @Volatile private var stopped = false
-    private var reported = false
-    private var startedAt = 0L
+    private val packetListeners = CopyOnWriteArrayList<(ByteArray) -> Unit>()
+    @Volatile protected var gotAudio = false
+    @Volatile protected var stopped = false
+    protected var reported = false
+    protected var startedAt = 0L
 
-    /** 3.7: the last 8 s the glasses' mic sent, for "Play back what the glasses heard". */
+    /** 3.7: the last 8 s the mic sent, for "Play back what the glasses heard". */
     val ring = ClipRing(MicCapture.RATE * 8)
 
-    fun addListener(l: (ShortArray) -> Unit) { listeners += l }
+    /** 4.4.1: when the last decoded sound came (elapsedRealtime), so a voice-chat turn can tell a stalled stream. */
+    @Volatile var lastPcmAt = 0L
+        private set
 
-    /** 4.1: the glasses' own 40-byte Opus packets as they arrive (reader thread; must not block), for Ogg upload. */
-    private val packetListeners = CopyOnWriteArrayList<(ByteArray) -> Unit>()
+    /** The mic's own compressed packets, when it has any (the data link's 40-byte Opus packets, for Ogg upload). */
+    open val hasPackets: Boolean get() = false
+
+    fun addListener(l: (ShortArray) -> Unit) { listeners += l }
+    fun removeListener(l: (ShortArray) -> Unit) { listeners -= l }
     fun addPacketListener(l: (ByteArray) -> Unit) { packetListeners += l }
     fun removePacketListener(l: (ByteArray) -> Unit) { packetListeners -= l }
 
-    private fun onPacket(packet: ByteArray) {
+    protected fun packet(p: ByteArray) { packetListeners.forEach { runCatching { it(p) } } }
+
+    /** Decoded sound (any thread). */
+    protected fun pcm(pcm: ShortArray) {
         if (stopped) return
-        decoder.offer(packet)
-        packetListeners.forEach { runCatching { it(packet) } }
+        lastPcmAt = android.os.SystemClock.elapsedRealtime()
+        if (!gotAudio && isSound(pcm)) { gotAudio = true; main.post { firstSound() } }
+        ring.add(pcm)
+        listeners.forEach { runCatching { it(pcm) } }
+    }
+
+    /** Whether [pcm] is real sound (the call audio sends exact zeros until the glasses' mic is really up). */
+    protected open fun isSound(pcm: ShortArray): Boolean = true
+
+    private var onReady: ((String?) -> Unit)? = null
+    private var outcomeSet = false
+    private var outcome: String? = null
+
+    protected fun deliver(err: String?) {
+        outcomeSet = true
+        outcome = err
+        val d = onReady
+        onReady = null
+        d?.invoke(err)
+    }
+
+    protected open fun firstSoundLine(ms: Long): String = "Glasses mic stream: sound after $ms ms"
+
+    private fun firstSound() {
+        if (reported) return
+        reported = true
+        glassesLog(firstSoundLine(android.os.SystemClock.elapsedRealtime() - startedAt))
+        deliver(null)
+    }
+
+    protected abstract fun glassesLog(line: String)
+
+    /** Turns the mic on; [done] (main thread) once sound arrives, or the reason it didn't. One use per instance. */
+    fun start(done: (String?) -> Unit) {
+        startedAt = android.os.SystemClock.elapsedRealtime()
+        onReady = done
+        begin()
+    }
+
+    protected abstract fun begin()
+
+    /**
+     * 4.5.0 (main thread): a turn takes over a stream started earlier: [done] gets the start's outcome now if it's
+     * known, else when it comes. The earlier owner's listeners are dropped.
+     */
+    fun takeOver(done: (String?) -> Unit) {
+        listeners.clear(); packetListeners.clear()
+        if (outcomeSet) done(outcome) else onReady = done
+    }
+
+    /** 4.5.0: sound has arrived and the stream still runs. */
+    val live: Boolean get() = gotAudio && !stopped
+
+    protected fun fail(err: String) {
+        if (reported) return
+        reported = true
+        stop()
+        deliver(err)
     }
 
     /**
@@ -318,7 +383,6 @@ class GlassesMicStream(private val glasses: XkGlasses, private val firstAudioMs:
         // Ends it now (a tap): what was recorded so far is used.
         return { main.post { end(if (vad.heardSpeech) Vad.State.ENDED_AFTER_SPEECH else Vad.State.ENDED_NO_SPEECH) } }
     }
-    fun removeListener(l: (ShortArray) -> Unit) { listeners -= l }
 
     /** A pipe for the recognizer fed from this stream, detached when it's stopped. */
     fun newPipe(onEnd: (Vad.State) -> Unit): PcmPipe {
@@ -329,47 +393,7 @@ class GlassesMicStream(private val glasses: XkGlasses, private val firstAudioMs:
         return pipe
     }
 
-    fun start(done: (String?) -> Unit) {
-        startedAt = android.os.SystemClock.elapsedRealtime()
-        checkFirst = {
-            if (!reported) {
-                reported = true
-                glasses.addLog("Glasses mic stream: sound after ${android.os.SystemClock.elapsedRealtime() - startedAt} ms (${decoder.outFormat} decoded)")
-                done(null)
-            }
-        }
-        if (!decoder.start()) { finish(done, "this phone has no Opus decoder"); return }
-        glasses.startMicStream({ packet -> onPacket(packet) }) { err ->
-            if (err != null) { finish(done, err); return@startMicStream }
-            main.postDelayed({
-                if (!reported) finish(done, "no mic sound arrived within ${firstAudioMs / 1000.0} s (" + glasses.micStreamReport() + ")")
-            }, firstAudioMs)
-        }
-    }
-
-    private var checkFirst: (() -> Unit)? = null
-
-    /** 4.4.1: when the last decoded sound came (elapsedRealtime), so a voice-chat turn can tell a stalled stream. */
-    @Volatile var lastPcmAt = 0L
-        private set
-
-    private fun onPcm(pcm: ShortArray) {
-        if (stopped) return
-        lastPcmAt = android.os.SystemClock.elapsedRealtime()
-        if (!gotAudio) { gotAudio = true; main.post { checkFirst?.invoke() } }
-        ring.add(pcm)
-        listeners.forEach { runCatching { it(pcm) } }
-    }
-
-    private fun finish(done: (String?) -> Unit, err: String) {
-        if (reported) return
-        reported = true
-        stop()
-        done(err)
-    }
-
-    fun report(): String = glasses.micStreamReport() + "; decoded %.1f s".format(java.util.Locale.US, decoder.samplesOut / MicCapture.RATE.toDouble()) +
-        (if (decoder.errors > 0) ", ${decoder.errors} decode error(s)" else "")
+    abstract fun report(): String
 
     /** True once [stop] ran (or the start failed). */
     val isStopped: Boolean get() = stopped
@@ -379,6 +403,46 @@ class GlassesMicStream(private val glasses: XkGlasses, private val firstAudioMs:
         stopped = true
         listeners.clear()
         packetListeners.clear()
+        end()
+    }
+
+    protected abstract fun end()
+}
+
+/**
+ * 3.5: the glasses' own mic over the Bluetooth data link (node 5750, Opus), no call audio needed.
+ * [start] turns the stream on and reports (main thread) once decoded sound arrives, or why not within
+ * [firstAudioMs]. Listeners get 16 kHz mono PCM on the decoder thread. One use per instance.
+ */
+class GlassesMicStream(private val glasses: XkGlasses, private val firstAudioMs: Long = 4_500) : MicStream() {
+    private val decoder = OpusPcm({ pcm -> pcm(pcm) }, { glasses.addLog(it) })
+
+    override val hasPackets: Boolean get() = true
+
+    override fun glassesLog(line: String) = glasses.addLog(line)
+
+    override fun firstSoundLine(ms: Long): String = "Glasses mic stream: sound after $ms ms (${decoder.outFormat} decoded)"
+
+    private fun onPacket(p: ByteArray) {
+        if (stopped) return
+        decoder.offer(p)
+        packet(p)
+    }
+
+    override fun begin() {
+        if (!decoder.start()) { fail("this phone has no Opus decoder"); return }
+        glasses.startMicStream({ packet -> onPacket(packet) }) { err ->
+            if (err != null) { fail(err); return@startMicStream }
+            main.postDelayed({
+                if (!reported) fail("no mic sound arrived within ${firstAudioMs / 1000.0} s (" + glasses.micStreamReport() + ")")
+            }, firstAudioMs)
+        }
+    }
+
+    override fun report(): String = glasses.micStreamReport() + "; decoded %.1f s".format(java.util.Locale.US, decoder.samplesOut / MicCapture.RATE.toDouble()) +
+        (if (decoder.errors > 0) ", ${decoder.errors} decode error(s)" else "")
+
+    override fun end() {
         glasses.stopMicStream()
         decoder.stop()
     }

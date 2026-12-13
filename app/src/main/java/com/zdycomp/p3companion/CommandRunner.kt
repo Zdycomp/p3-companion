@@ -248,6 +248,7 @@ class CommandRunner(private val a: AppHost) {
     private fun photoIn(secs: Int): Reply {
         cancelPending()
         return Reply("Photo in $secs seconds.", after = {
+            glasses.addLog("Self-timer: $secs s (voice)")
             val r = Runnable {
                 timerPhoto = null
                 if (glasses.state == XkGlasses.State.READY) glasses.takePhoto() else a.toast("The glasses weren't ready for the photo.")

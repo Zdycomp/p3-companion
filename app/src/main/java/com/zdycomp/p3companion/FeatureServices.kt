@@ -220,10 +220,15 @@ object FaceTools {
         (0 until n).mapNotNull { i -> faces[i]?.takeIf { it.confidence() >= 0.3f }?.let { it.getMidPoint(pt); Triple(pt.x, pt.y, it.eyesDistance()) } }
     }.getOrDefault(emptyList())
 
+    /** 4.5.0: how many faces the last [blur] pixelated (the Device check's P14 reads the log line). */
+    @Volatile var lastBlurred = 0
+
     /** A copy of [jpeg] with faces pixelated; the same bytes when none is found. */
     fun blur(jpeg: ByteArray): ByteArray = runCatching {
+        lastBlurred = 0
         val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return jpeg
         val faces = find(bmp)
+        lastBlurred = faces.size
         if (faces.isEmpty()) return jpeg
         val w = bmp.width; val h = bmp.height
         val px = IntArray(w * h)
@@ -270,10 +275,11 @@ object FindTone {
         p.findToneVolume = -1
     }
 
-    fun start(seconds: Int = 60, context: Context? = null) {
+    /** 4.5.0: starts the tone; returns what happened, for the log ("playing at media volume 15 of 15"), or why it didn't. */
+    fun start(seconds: Int = 60, context: Context? = null): String {
         stop()
         context?.let { restoreSaved(it) }
-        tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, ToneGenerator.MAX_VOLUME) }.getOrNull() ?: return
+        tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, ToneGenerator.MAX_VOLUME) }.getOrNull() ?: return "the tone couldn't start (no tone generator)"
         context?.applicationContext?.getSystemService(AudioManager::class.java)?.let { m ->
             runCatching {
                 volumeBefore = m.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -285,6 +291,7 @@ object FindTone {
         }
         until = SystemClock.elapsedRealtime() + seconds * 1000L
         main.post(beat)
+        return am?.let { "playing at media volume ${it.getStreamVolume(AudioManager.STREAM_MUSIC)} of ${it.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}" } ?: "playing"
     }
 
     fun stop() {

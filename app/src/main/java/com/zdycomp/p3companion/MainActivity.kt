@@ -102,7 +102,13 @@ class MainActivity : Activity(), AppHost {
         // 4.2 bystander privacy: faces blurred before a photo goes to the AI, unless the question is about a person.
         // 4.2.2: the app-wide assistant keeps only the application context (it used to keep this activity).
         val app = applicationContext
-        assistant.photoFilter = { jpeg, q -> if (Prefs(app).blurFaces && !FacePolicy.aboutPerson(q)) FaceTools.blur(jpeg) else jpeg }
+        // 4.5.0: every blur is logged ("Blur: N face(s) blurred before sending"), so the Device check's P14 can measure it.
+        assistant.photoFilter = { jpeg, q ->
+            if (Prefs(app).blurFaces && !FacePolicy.aboutPerson(q)) FaceTools.blur(jpeg).also { glasses.addLog("Blur: ${FaceTools.lastBlurred} face(s) blurred before sending") }
+            else jpeg
+        }
+        // 4.5.0 (Fine-tuning L12): "what am I looking at" uses the live picture when live view is open.
+        assistant.liveFrameSource = { liveFrameJpeg() }
         FeatureNotify.channels(this)
 
         setUpWindow()
@@ -498,7 +504,7 @@ class MainActivity : Activity(), AppHost {
         if (current != SCREEN_FULL_TEST) fullTestFrom = current.takeIf { it >= 0 } ?: SCREEN_DIAGNOSTICS
         show(SCREEN_FULL_TEST)
     }
-    fun showLiveView() = show(SCREEN_LIVE)
+    fun showLiveView() { assistant.stopParked(); show(SCREEN_LIVE) }
     fun showAbout() = show(SCREEN_ABOUT)
     /** 3.6: Live view's full screen: no status, navigation or app bars, landscape. */
     var liveFullscreen = false
@@ -745,6 +751,10 @@ class MainActivity : Activity(), AppHost {
         // right after it cancels that turn without a trace ([RearButtonFilter.cancelTap]).
         val speculative = g == Gesture.MEDIA_PLAY_PAUSE && GestureMap.actionFor(prefs.gestureMap, g) == HwAction.VOICE_TURN &&
             assistant.phase == Assistant.Phase.IDLE && !assistant.voiceChatOn && !recorder.recording && prefs.tapToTalk && Tuning.on(Knob.B3)
+        // 4.5.0 (Fine-tuning V24): no speculative start, but a question will follow: the glasses' mic starts on the key.
+        if (!speculative && g == Gesture.MEDIA_PLAY_PAUSE && GestureMap.actionFor(prefs.gestureMap, g) == HwAction.VOICE_TURN &&
+            assistant.phase == Assistant.Phase.IDLE && !assistant.voiceChatOn && prefs.tapToTalk) assistant.startMicOnKey()
+        glasses.detail("Key: ${g.label}" + if (speculative) " (listening at once)" else "")
         f.key(g, SystemClock.elapsedRealtime(), speculative).forEach { onGesture(it) }
         if (f.waiting) { main.removeCallbacks(pollRear); main.postDelayed(pollRear, f.holdMs + 20) }
     }
@@ -770,8 +780,11 @@ class MainActivity : Activity(), AppHost {
             HwAction.SHARP_SNAPSHOT -> if (current == SCREEN_LIVE) liveView()?.sharpSnapshot() else snack("Open live view for a sharp snapshot.")
             HwAction.LIVE_VIEW -> if (current == SCREEN_LIVE) goBack() else whenConnected("open live view") { showLiveView() }
             // 4.2.1: while an answer is being spoken this stops it; otherwise it says the last answer again.
-            HwAction.REPEAT_LAST -> if (assistant.phase == Assistant.Phase.SPEAKING) { if (assistant.voiceChatOn) assistant.tapWhileBusy() else assistant.stop() }
-                else assistant.lastAiLine()?.let { assistant.say(it) } ?: snack("Nothing to repeat yet.")
+            // 4.5.0: what the rear button did is logged, so the Device check's P4 can tell a stop and a repeat apart.
+            HwAction.REPEAT_LAST -> if (assistant.phase == Assistant.Phase.SPEAKING) {
+                if (assistant.voiceChatOn) assistant.tapWhileBusy() else assistant.stop()
+                glasses.addLog("Rear button: stopped the answer" + if (assistant.phase == Assistant.Phase.SPEAKING) " (still speaking)" else "")
+            } else assistant.lastAiLine()?.let { assistant.sayAsAnswer(it); glasses.addLog("Rear button: repeated the answer") } ?: snack("Nothing to repeat yet.")
             HwAction.VOLUME_UP -> snack(HardwareKeys.stepVolume(this, up = true))
             HwAction.VOLUME_DOWN -> snack(HardwareKeys.stepVolume(this, up = false))
             HwAction.FLASHLIGHT -> snack(TorchController.get(this).toggle())
@@ -923,9 +936,12 @@ class MainActivity : Activity(), AppHost {
 
     private fun unlock() {
         if (AppLock.prompting) return
+        // 4.5.0: the Device check's P16 measures these two lines.
+        glasses.addLog("App lock: asked")
         AppLock.prompt(this) { ok, message ->
             when (ok) {
                 true -> {
+                    glasses.addLog("App lock: unlocked")
                     lockCover?.let { overlay.removeView(it) }
                     lockCover = null
                     pendingAction?.let { a -> pendingAction = null; runAction(a) }

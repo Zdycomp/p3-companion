@@ -1408,7 +1408,11 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
                 bmp.recycle()
                 size
             }
-            a.runOnUiThread { a.toast(result.fold({ "Snapshot saved ($it)." }, { "Couldn't save the snapshot." })) }
+            a.runOnUiThread {
+                // 4.5.0: logged, so the Device check's P10 can count it.
+                a.glasses.addLog(result.fold({ "Live view: snapshot saved ($it)" }, { "Live view: snapshot failed (${it.message})" }))
+                a.toast(result.fold({ "Snapshot saved ($it)." }, { "Couldn't save the snapshot." }))
+            }
         }.start()
     }
 

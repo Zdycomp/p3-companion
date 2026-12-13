@@ -174,7 +174,16 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     private var micNote: String? = null
 
     /** A short silence first when the call link was let go a moment ago, so the headset can switch. */
-    private fun leadIn(): Long = if (!throughCallNow() && SystemClock.elapsedRealtime() - route.releasedAt < 1_200) 350 else 0
+    private fun leadIn(): Long {
+        val now = SystemClock.elapsedRealtime()
+        if (!throughCallNow() && now - route.releasedAt < 1_200) return 350
+        // 4.5.0 (Fine-tuning S2): a few seconds without app audio lets the Bluetooth media link sleep, and waking it can cut
+        // the first word: silence first, only then.
+        return SpeechPlan.leadIn(now, lastAudioAt, Tuning.ms(Knob.S2))
+    }
+
+    /** 4.5.0: when the app last played speech (start or end), for the cold-link lead-in. */
+    @Volatile private var lastAudioAt = 0L
 
     private fun replyTag() = Languages.byName(prefs.replyLanguage).tag
 
@@ -183,7 +192,65 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     private var routes: List<MicRoute> = emptyList()
     private var routeNow: MicRoute? = null
     private var routeIndex = 0
-    private var spp: GlassesMicStream? = null
+    private var spp: MicStream? = null
+
+    // ---- 4.5.0: a glasses' mic kept ready between questions (Fine-tuning V17) or started on the key press (V24) ----
+    private var parked: MicStream? = null
+    private var parkToken = 0
+
+    /** Keeps [s] running for [ms] for the next question; with nobody taking it, it stops. */
+    private fun park(s: MicStream, ms: Long, why: String) {
+        stopParked()
+        if (s.isStopped || ms <= 0) { s.stop(); return }
+        parked = s
+        val t = ++parkToken
+        glasses.addLog("Voice: the glasses' mic stays ready for ${ms / 1000} s ($why)")
+        main.postDelayed({ if (t == parkToken && parked === s) { parked = null; s.stop(); glasses.addLog("Voice: the ready glasses' mic was closed (unused)") } }, ms)
+    }
+
+    private fun takeParked(): MicStream? {
+        val s = parked ?: return null
+        parked = null
+        parkToken++
+        return s.takeIf { !it.isStopped }
+    }
+
+    /** Stops a ready mic (live view opens, the glasses drop, Stop). */
+    fun stopParked() {
+        val s = parked ?: return
+        parked = null
+        parkToken++
+        s.stop()
+    }
+
+    /**
+     * 4.5.0 (Fine-tuning V24): the tap's key arrived and a question will follow (unless the rear-button check cancels it):
+     * the glasses' data-link mic starts now, so its 3.5-4.5 s start-up runs during that check.
+     */
+    fun startMicOnKey() {
+        if (!Tuning.on(Knob.V24) || phase != Phase.IDLE || session != null || parked != null || spp != null) return
+        if (micPlan(session = false, log = false).firstOrNull() != MicRoute.GLASSES_SPP) return
+        val s = GlassesMicStream(glasses, Tuning.ms(Knob.V1))
+        s.start { }
+        glasses.addLog("Voice: glasses' mic started on the key press")
+        park(s, Tuning.ms(Knob.V1) + 3_000L, "started on the key press")
+    }
+
+    /** 4.5.0: the mic stream for a glasses route: the opt-in call audio, or the data link. */
+    private fun newStream(r: MicRoute): MicStream =
+        if (r == MicRoute.GLASSES_SCO) ScoMicStream(app, route, glasses, Tuning.ms(Knob.V22), Tuning.ms(Knob.V23))
+        else GlassesMicStream(glasses, Tuning.ms(Knob.V1))
+
+    /** 4.5.0 (Fine-tuning V20): a short tone when the glasses' mic is live; the recording starts after it. */
+    private fun micBeep(): Long {
+        if (!Tuning.on(Knob.V20)) return 0L
+        runCatching {
+            val t = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 60)
+            t.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 120)
+            main.postDelayed({ runCatching { t.release() } }, 400)
+        }
+        return 250L
+    }
 
     private fun startTurn(m: Mode, hold: Boolean = false) {
         // 4.1: during hands-free voice chat the mic button (or a tap) controls the turn.
@@ -234,7 +301,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val gem = prefs.aiKey(AiProvider.GEMINI) != null
         val d = if (ready) routeDecision(session) else null
         val policyPhone = d?.order == listOf(MicRoute.PHONE) && !live
-        val order = VoicePlan.micOrder(ready, prefs.useGlassesAudio, gem, prefs.micChoice, policyPhone, forced, live)
+        if (live) stopParked()
+        val order = VoicePlan.micOrder(ready, prefs.useGlassesAudio, gem, prefs.micChoice, policyPhone, forced, live, callAudio = Tuning.now[Knob.V21] == 1)
         if (log && order.first() == MicRoute.PHONE && ready) glasses.addLog("Voice mic: the phone's mic (" +
             VoicePlan.phoneWhy(ready, prefs.useGlassesAudio, gem, prefs.micChoice, live, d?.why) + ")")
         return order
@@ -399,32 +467,39 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         routeNow = r
         routeIndex = i
         when (r) {
-            // 4.4.0: call audio (SCO) was silent on every try (RMS -120/-94 dBFS): never used; the phone listens instead.
-            MicRoute.PHONE, MicRoute.GLASSES_SCO -> {
+            MicRoute.PHONE -> {
                 stopSpp()
+                stopParked()
                 throughGlasses = false
                 // The phone's recognizer (partials on): it worked in every log.
                 useMic(MicRoute.PHONE, "phone (the phone's speech recognizer, partial results on)")
                 listenNow(my, m, null)
             }
-            MicRoute.GLASSES_SPP -> {
+            // 4.4.0: the data link; 4.5.0: or, opt-in (Fine-tuning), the glasses' call audio with the research's recipe.
+            MicRoute.GLASSES_SPP, MicRoute.GLASSES_SCO -> {
                 stopSpp()
                 if (sppMode() == VoiceChoice.SppMode.NONE) { routeFailed(my, m, i, r, SPP_NEEDS_GEMINI); return }
                 // 4.4.0: the stream starts at the tap; the glasses send their first sound 3.5-4.5 s later (4.3.0 log), so
                 // the screen says "starting" until it arrives and only then "listening".
-                partial = "(starting the glasses' mic…)"
-                micStarting = true
+                val ready = if (r == MicRoute.GLASSES_SPP) takeParked() else { stopParked(); null }
+                partial = if (ready?.live == true) null else "(starting the glasses' mic…)"
+                micStarting = ready?.live != true
                 changed()
-                val s = GlassesMicStream(glasses, Tuning.ms(Knob.V1))
+                val s = ready ?: newStream(r)
                 spp = s
-                s.start { err ->
+                val cb: (String?) -> Unit = { err ->
                     micStarting = false
-                    if (my != turn || spp !== s) { s.stop(); return@start }
-                    if (err != null) { stopSpp(); routeFailed(my, m, i, r, err); return@start }
-                    throughGlasses = true
-                    useMic(r, "glasses over the data link (Opus; Gemini writes it down)")
-                    listenGemini(my, m, s)
+                    if (my != turn || spp !== s) { if (spp !== s) s.stop() }
+                    else if (err != null) { stopSpp(); routeFailed(my, m, i, r, err) }
+                    else {
+                        throughGlasses = true
+                        useMic(r, if (r == MicRoute.GLASSES_SCO) "glasses over call audio (experimental; Gemini writes it down as WAV)"
+                            else "glasses over the data link (Opus; Gemini writes it down)" + if (ready != null) ", already open" else "")
+                        val wait = micBeep()
+                        if (wait > 0) main.postDelayed({ if (my == turn && spp === s) listenGemini(my, m, s, r) }, wait) else listenGemini(my, m, s, r)
+                    }
                 }
+                if (ready != null) s.takeOver(cb) else s.start(cb)
             }
         }
     }
@@ -434,8 +509,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
      * end-of-speech detector (800 ms of quiet, at most 15 s), sent to Gemini as a WAV, the words used
      * like a recognizer's. Nothing heard: like "no match"; Gemini failing: the next mic.
      */
-    private fun listenGemini(my: Int, m: Mode, s: GlassesMicStream) {
-        val key = prefs.aiKey(AiProvider.GEMINI) ?: run { stopSpp(); routeFailed(my, m, routeIndex, MicRoute.GLASSES_SPP, SPP_NEEDS_GEMINI); return }
+    private fun listenGemini(my: Int, m: Mode, s: MicStream, r: MicRoute = MicRoute.GLASSES_SPP) {
+        val key = prefs.aiKey(AiProvider.GEMINI) ?: run { stopSpp(); routeFailed(my, m, routeIndex, r, SPP_NEEDS_GEMINI); return }
         val langName = when (m) {
             Mode.CHAT -> prefs.replyLanguage
             else -> prefs.translateFrom
@@ -465,12 +540,17 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             s.removePacketListener(keep)
             if (my != turn || spp !== s) return@captureClip
             VoiceClips.save(app, VoiceClips.SPP, s.ring.snapshot())
-            stopSpp()
+            // 4.5.0: the glasses' own packets of this turn, for the Device check's Ogg Opus key test (K1).
+            if (s.hasPackets) synchronized(packets) { VoiceClips.savePackets(app, packets.toList()) }
+            // 4.5.0 (Fine-tuning V17): the data-link mic stays ready for the next question instead of stopping.
+            val keepMs = Tuning.ms(Knob.V17)
+            if (keepMs > 0 && r == MicRoute.GLASSES_SPP && !holding) { clipEnd = null; spp = null; park(s, keepMs, "kept ready between questions") } else stopSpp()
             level(-120.0)
-            glasses.addLog("Voice mic: glasses data link, %.1f s, peak %.0f dBFS, ended: %s".format(Locale.US, clip.size / MicCapture.RATE.toDouble(), vad.peakDb, how.name.lowercase(Locale.US)))
-            if (how == Vad.State.ENDED_NO_SPEECH) { geminiHeard(my, m, MicRoute.GLASSES_SPP, null, null); return@captureClip }
-            val pk = synchronized(packets) { OggOpus.trim(packets.toList(), vad.speechStartMs, vad.speechEndMs) }
-            transcribeClip(my, m, MicRoute.GLASSES_SPP, Vad.trim(clip, MicCapture.RATE, vad.speechStartMs, vad.speechEndMs), langName, pk)
+            glasses.addLog("Voice mic: %s, %.1f s, peak %.0f dBFS, ended: %s".format(Locale.US, if (r == MicRoute.GLASSES_SCO) "glasses call audio" else "glasses data link",
+                clip.size / MicCapture.RATE.toDouble(), vad.peakDb, how.name.lowercase(Locale.US)))
+            if (how == Vad.State.ENDED_NO_SPEECH) { geminiHeard(my, m, r, null, null); return@captureClip }
+            val pk = if (s.hasPackets) synchronized(packets) { OggOpus.trim(packets.toList(), vad.speechStartMs, vad.speechEndMs) } else null
+            transcribeClip(my, m, r, Vad.trim(clip, MicCapture.RATE, vad.speechStartMs, vad.speechEndMs), langName, pk)
         }
     }
 
@@ -596,11 +676,13 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     /** Let go between two listens: what was heard while holding is the question. */
     private fun holdReleased(my: Int, m: Mode) {
         val all = HoldText.join(holdParts, null)
+        val parts = holdParts.size
         holdParts.clear()
         listeningLive = false
         if (all.isEmpty()) { add(log(m), Who.ERROR, Speech.errorText(SpeechRecognizer.ERROR_NO_MATCH)); endTurn(); return }
         stamp(VoiceStamps.Stage.END); stamp(VoiceStamps.Stage.TRANSCRIPT)
         stamps.path = "phone recognizer (hold to talk)"
+        glasses.addLog("Voice: hold to talk: $parts part(s) joined across pauses")
         heard(my, m, all)
     }
 
@@ -638,6 +720,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 if (holdGoesOn(my, m, feed, text)) return@listen
                 listeningLive = false
                 val words = HoldText.join(holdParts, text).ifEmpty { text }
+                if (prefs.holdToTalk) glasses.addLog("Voice: hold to talk: ${holdParts.size + if (text.isNotBlank()) 1 else 0} part(s) joined across pauses")
                 holdParts.clear()
                 stamp(VoiceStamps.Stage.END); stamp(VoiceStamps.Stage.TRANSCRIPT)
                 stamps.path = "phone recognizer"
@@ -737,7 +820,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
      * echo gate keeps it out of the next question, and speaking clearly louder (or a tap) interrupts it.
      */
     private inner class ChatSession(val route: MicRoute, val why: String) {
-        var stream: GlassesMicStream? = null
+        var stream: MicStream? = null
         val dsp = MicDsp(VoiceChain.Params.opus(), chatVad())
         val gate = EchoGate(prefs.echoDelayMs, Tuning.ms(Knob.V19))
         @Volatile var barge = BargeIn.tuned(Tuning.now[Knob.V18], Tuning.ms(Knob.V19))
@@ -814,7 +897,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
      * 4.1: starts hands-free voice chat on the mic the route policy picks (glasses data-link stream →
      * call audio → phone).
      */
-    fun startVoiceChat() {
+    fun startVoiceChat(forced: MicRoute? = null) {
         if (session != null) return
         if (phase != Phase.IDLE) stop()
         if (!speech.recognitionAvailable() && prefs.aiKey(AiProvider.GEMINI) == null) {
@@ -825,10 +908,10 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         // had its own order that put the silent call audio first and sent WAV.
         val gem = prefs.aiKey(AiProvider.GEMINI) != null
         if (Tuning.on(Knob.A8)) AiClient.warmUp(gemini = gem, claude = hasKey() && answerProvider() == AiProvider.CLAUDE)
-        val order = micPlan(session = true)
+        val order = micPlan(session = true, forced = forced)
         glasses.addLog("Voice chat: mics in order: " + order.joinToString(" → ") { it.label } + "; " +
             AiRoute.line(prefs.answersFrom, gem, prefs.aiKey(AiProvider.CLAUDE) != null))
-        tryStartSession(order, 0, if (order.first() == MicRoute.GLASSES_SPP) "the glasses' mic" else "the phone's mic")
+        tryStartSession(order, 0, if (VoicePlan.streamed(order.first())) "the glasses' mic" else "the phone's mic")
     }
 
     private fun tryStartSession(order: List<MicRoute>, i: Int, why: String) {
@@ -841,13 +924,16 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             scoreRoute(r, false)
             session = null
             partial = null
-            tryStartSession(order, i + 1, "the phone's mic (the glasses' mic didn't start: $reason)")
+            tryStartSession(order, i + 1, (if (VoicePlan.streamed(order.getOrNull(i + 1))) "the glasses' data-link mic" else "the phone's mic") +
+                " (the ${r.label} didn't start: $reason)")
         }
         when (r) {
-            MicRoute.GLASSES_SPP -> {
+            MicRoute.GLASSES_SPP, MicRoute.GLASSES_SCO -> {
                 val ss = ChatSession(r, why)
                 session = ss
-                val s = GlassesMicStream(glasses, Tuning.ms(Knob.V1))
+                // 4.5.0: a mic kept ready (or started on the key) is the chat's stream; call audio holds its route all chat.
+                val ready = if (r == MicRoute.GLASSES_SPP) takeParked() else { stopParked(); null }
+                val s = ready ?: newStream(r)
                 ss.stream = s
                 s.addListener { pcm -> sessionPcm(ss, pcm) }
                 s.addPacketListener { p -> sessionPacket(ss, p) }
@@ -858,9 +944,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                     micStarting = false
                     if (session !== ss) s.stop()
                     else if (err != null) { s.stop(); next(err) }
-                    else sessionReady(ss)
+                    else { val w = micBeep(); if (w > 0) main.postDelayed({ sessionReady(ss) }, w) else sessionReady(ss) }
                 }
-                s.start(cb)
+                if (ready != null) { s.takeOver(cb); s.addListener { pcm -> sessionPcm(ss, pcm) }; s.addPacketListener { p -> sessionPacket(ss, p) } } else s.start(cb)
             }
             else -> sessionReady(ChatSession(MicRoute.PHONE, why).also { session = it })
         }
@@ -926,7 +1012,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         listeningLive = false
         changed()
         when (ss.route) {
-            MicRoute.GLASSES_SPP -> synchronized(ss.lock) {
+            MicRoute.GLASSES_SPP, MicRoute.GLASSES_SCO -> synchronized(ss.lock) {
                 ss.dsp.newTurn(chatVad(startInSpeech = barge))
                 val pre = ss.preRoll.snapshot()
                 if (ss.pcm.size < pre.size) ss.pcm = ShortArray(MicCapture.RATE * 4)
@@ -939,7 +1025,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 ss.capturing = true
                 ss.bargePosted = false
             }.also { watchStall(ss, my) }
-            MicRoute.PHONE, MicRoute.GLASSES_SCO -> {
+            MicRoute.PHONE -> {
                 // 4.4.0: voice chat on the phone: its recognizer, turn after turn (no recording sent as WAV).
                 routeNow = MicRoute.PHONE
                 micInUse = MicRoute.PHONE.label
@@ -1049,7 +1135,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         if (floorDb > -119) { ss.noiseDb = floorDb; lastNoiseDb = floorDb }
         glasses.addLog("Voice chat: turn %d, %.1f s on the %s, floor %.0f dBFS, ended: %s".format(Locale.US, ss.turnsDone + 1,
             pcm.size / MicCapture.RATE.toDouble(), ss.route.label, floorDb, state.name.lowercase(Locale.US)))
-        if (ss.route == MicRoute.GLASSES_SPP) VoiceClips.save(app, VoiceClips.SPP, ss.stream?.ring?.snapshot() ?: pcm)
+        if (VoicePlan.streamed(ss.route)) VoiceClips.save(app, VoiceClips.SPP, ss.stream?.ring?.snapshot() ?: pcm)
         if (state == Vad.State.ENDED_NO_SPEECH) {
             phase = Phase.IDLE; partial = null; changed()
             main.removeCallbacks(sessionNext); main.postDelayed(sessionNext, SESSION_GAP_MS)
@@ -1070,7 +1156,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         when (phase) {
             Phase.LISTENING -> {
                 // Send now: what was heard so far is the turn (the phone's recognizer: end the listen now).
-                if (ss.route != MicRoute.GLASSES_SPP || listeningLive) { speech.finishListening(); return }
+                if (!VoicePlan.streamed(ss.route) || listeningLive) { speech.finishListening(); return }
                 var done: (() -> Unit)? = null
                 synchronized(ss.lock) {
                     if (ss.capturing) {
@@ -1109,7 +1195,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         phase = Phase.IDLE
         partial = null
         main.removeCallbacks(sessionNext)
-        sessionListen(barge = byVoice && ss.route == MicRoute.GLASSES_SPP)
+        sessionListen(barge = byVoice && VoicePlan.streamed(ss.route))
     }
 
     // ---------------- voice commands ----------------
@@ -1145,6 +1231,8 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     private fun commandSay(my: Int, id: String, text: String?, languageTag: String? = null, after: (() -> Unit)? = null) {
         val label = VoiceCommands.rule(id)?.helpLabel ?: id
         add(chat, Who.NOTE, "Command: $label" + (text?.let { " → $it" } ?: ""))
+        // 4.5.0: what the command said (the Device check's P12-P14 read it: "412", a distance, a timer).
+        glasses.addLog("Voice: command $id said: " + (text?.let { "\"${it.take(120)}\"" } ?: "nothing"))
         val t0 = speech.resultAt
         if (text == null) {
             logTiming("command $id handled in ${SystemClock.elapsedRealtime() - t0} ms (nothing to say)")
@@ -1162,6 +1250,24 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             after?.invoke()
         }
     }
+
+    /**
+     * 4.5.0: the Device check's P4 and P5: speaks [text] as an answer (it's what "repeat" says again). During voice chat
+     * the listening turn is dropped and the chat listens again afterwards, so talking over it is a real barge-in.
+     */
+    fun sayAsAnswer(text: String) {
+        if (phase != Phase.IDLE) { if (session != null) dropChatTurn() else stop() }
+        val my = ++turn
+        mode = Mode.CHAT
+        phase = Phase.SPEAKING
+        add(chat, Who.AI, text)
+        changed()
+        tune()
+        speech.speak(text, replyTag(), throughCall = false, leadInMs = leadIn()) { if (my == turn) endTurn() }
+    }
+
+    /** 4.5.0: the voice chat's mic, in plain words, or null when voice chat is off. */
+    val voiceChatRoute: MicRoute? get() = session?.route
 
     /** Says something outside a voice turn (a battery level that arrived a moment later). */
     fun say(text: String) {
@@ -1401,9 +1507,13 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val key = prefs.aiKey(provider) ?: ""
         val model = prefs.aiModel(provider)
         val system = AiWire.translationPrompt(prefs.replyLanguage, language)
+        val t0 = SystemClock.elapsedRealtime()
         io.execute {
-            val result = runCatching { AiClient.ask(provider, key, model, system, listOf(AiTurn(true, phrase))) }
+            val result = runCatching { AiClient.ask(provider, key, model, system, listOf(AiTurn(true, phrase)), limitMs = Tuning.ms(Knob.A10)) }
             main.post {
+                // 4.5.0: one AI line for a translation too (the Device check's P7 reads it).
+                glasses.addLog("AI: ${provider.label} ($model) " + (result.exceptionOrNull()?.let { "failed: ${it.message}" } ?: "answered") +
+                    " in ${SystemClock.elapsedRealtime() - t0} ms (a translation into $language)")
                 if (my != turn) return@post
                 result.onSuccess { reply ->
                     add(chat, Who.AI, reply)
@@ -1469,6 +1579,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     private fun tune() {
         speech.rate = prefs.ttsRate
         speech.pitch = prefs.ttsPitch
+        lastAudioAt = SystemClock.elapsedRealtime()
     }
 
     /**
@@ -1480,6 +1591,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         probeFailed("stopped")
         endVoiceChat("stopped")
         stopSpp()
+        stopParked()
         pendingConfirm = null
         if (cancelFeatures) commands?.cancelPending()
         speech.cancelListening()
@@ -1490,6 +1602,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
     }
 
     private fun endTurn() {
+        if (phase == Phase.SPEAKING) lastAudioAt = SystemClock.elapsedRealtime()
         stopSpp()
         probeFailed(lastVoiceError ?: "nothing was heard")
         phase = Phase.IDLE
@@ -1497,7 +1610,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         // 4.1: hands-free voice chat listens again by itself.
         session?.let { ss ->
             main.removeCallbacks(sessionNext)
-            main.postDelayed(sessionNext, if (ss.route == MicRoute.GLASSES_SPP) SESSION_GAP_MS else ss.gate.tailMs)
+            main.postDelayed(sessionNext, if (VoicePlan.streamed(ss.route)) SESSION_GAP_MS else ss.gate.tailMs)
         }
         changed()
     }
@@ -1528,8 +1641,18 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
 
     // ---------------- photos ----------------
 
+    /** 4.5.0: the live picture (JPEG) while live view is on screen, or null; set by the activity. */
+    @Volatile var liveFrameSource: (() -> ByteArray?)? = null
+
     /** [voice]: asked by a voice command, so the answer is read aloud and kept in the chat. */
-    fun askPhoto(uri: Uri, question: String, voice: Boolean = false) {
+    fun askPhoto(uri: Uri, question: String, voice: Boolean = false, source: String = "gallery") =
+        askPhotoWith(uri, null, question, voice, source)
+
+    /**
+     * 4.5.0: a question about [uri] or about [jpeg] (the live picture). One "AI: … answered in N ms (a photo question;
+     * photo: glasses / live frame / gallery; faces blurred: n)" line per answer, so the Device check can measure it.
+     */
+    private fun askPhotoWith(uri: Uri?, jpegIn: ByteArray?, question: String, voice: Boolean, source: String) {
         if (photoBusy) return
         val q = question.trim()
         if (q.isEmpty()) { photoError = "Type a question or pick one of the buttons."; changed(); return }
@@ -1539,22 +1662,28 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         val key = prefs.aiKey(provider) ?: ""
         val model = prefs.aiModel(provider)
         val system = AiWire.systemPrompt(prefs.replyLanguage, spoken = false)
-        photoUri = uri
+        if (uri != null) photoUri = uri
         photoQuestion = q
         photoAnswer = null
         photoError = null
         photoBusy = true
         photoStatus = "Preparing the photo…"
         changed()
+        val t0 = SystemClock.elapsedRealtime()
         io.execute {
+            var blurred = 0
             val result = runCatching {
-                val raw = ImagePrep.jpegForAi(app.contentResolver, uri, 1280)
+                val raw = jpegIn ?: ImagePrep.jpegForAi(app.contentResolver, uri!!, 1280)
                 // 4.2: faces blurred before sending, when that setting is on and the question isn't about a person.
+                FaceTools.lastBlurred = 0
                 val jpeg = photoFilter?.let { f -> runCatching { f(raw, q) }.getOrDefault(raw) } ?: raw
+                blurred = FaceTools.lastBlurred
                 main.post { if (my == photoTurn) { photoStatus = "Asking ${provider.label}…"; changed() } }
-                AiClient.ask(provider, key, model, system, listOf(AiTurn(true, q)), jpeg)
+                AiClient.ask(provider, key, model, system, listOf(AiTurn(true, q)), jpeg, limitMs = Tuning.ms(Knob.A11))
             }
             main.post {
+                glasses.addLog("AI: ${provider.label} ($model) " + (result.exceptionOrNull()?.let { "failed: ${it.message}" } ?: "answered") +
+                    " in ${SystemClock.elapsedRealtime() - t0} ms (a photo question; photo: $source; faces blurred: $blurred)")
                 if (my != photoTurn) return@post
                 photoBusy = false
                 photoStatus = null
@@ -1585,6 +1714,12 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
             else "Connect the glasses on the Glasses tab first."
             changed(); if (voice) say(photoError!!); return
         }
+        // 4.5.0 (Fine-tuning L12): with live view open, the live picture answers at once (no 6 s photo).
+        if (Tuning.now[Knob.L12] == 0) runCatching { liveFrameSource?.invoke() }.getOrNull()?.let { jpeg ->
+            glasses.addLog("Voice: the live picture is used for \"${question.take(40)}\" (live view is open)")
+            askPhotoWith(null, jpeg, question, voice, "live frame")
+            return
+        }
         val my = ++photoTurn
         val before = glasses.lastPhoto
         var sawBusy = false
@@ -1613,7 +1748,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 glasses.removeListener(watcher)
                 main.removeCallbacks(timeout)
                 photoBusy = false
-                askPhoto(now, question, voice)
+                askPhoto(now, question, voice, source = "glasses")
                 return@Listener
             }
             when (glasses.state) {

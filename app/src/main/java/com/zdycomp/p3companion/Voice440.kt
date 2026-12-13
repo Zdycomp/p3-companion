@@ -66,11 +66,18 @@ object VoicePlan {
      * link). [forced]: the Device check's choice.
      */
     fun micOrder(glassesReady: Boolean, useGlasses: Boolean, geminiKey: Boolean, choice: Prefs.MicChoice, phoneOnly: Boolean,
-                 forced: MicRoute? = null, liveView: Boolean = false): List<MicRoute> {
+                 forced: MicRoute? = null, liveView: Boolean = false, callAudio: Boolean = false): List<MicRoute> {
         val glassesOk = glassesReady && useGlasses && geminiKey && !liveView
-        if (forced != null) return if (forced == MicRoute.GLASSES_SPP && glassesOk) listOf(MicRoute.GLASSES_SPP, MicRoute.PHONE) else listOf(MicRoute.PHONE)
+        // 4.5.0: Fine-tuning's opt-in call audio goes first; the data-link mic and the phone stay behind it.
+        val glassesFirst = if (callAudio) listOf(MicRoute.GLASSES_SCO, MicRoute.GLASSES_SPP, MicRoute.PHONE) else listOf(MicRoute.GLASSES_SPP, MicRoute.PHONE)
+        if (forced != null) return when {
+            // Call audio only ever when Fine-tuning chose it (default: never, as in 4.4.x).
+            forced == MicRoute.GLASSES_SCO && glassesOk && callAudio -> listOf(MicRoute.GLASSES_SCO, MicRoute.PHONE)
+            forced == MicRoute.GLASSES_SPP && glassesOk -> listOf(MicRoute.GLASSES_SPP, MicRoute.PHONE)
+            else -> listOf(MicRoute.PHONE)
+        }
         if (choice == Prefs.MicChoice.PHONE) return listOf(MicRoute.PHONE)
-        if (glassesOk && (!phoneOnly || choice == Prefs.MicChoice.GLASSES)) return listOf(MicRoute.GLASSES_SPP, MicRoute.PHONE)
+        if (glassesOk && (!phoneOnly || choice == Prefs.MicChoice.GLASSES)) return glassesFirst
         return listOf(MicRoute.PHONE)
     }
 
@@ -90,7 +97,10 @@ object VoicePlan {
     /** How voice chat listens on [route]: the glasses' warm Opus stream (Gemini writes it down) or the phone's recognizer, turn after turn. */
     enum class ChatMode { GLASSES_STREAM, PHONE_RECOGNIZER }
 
-    fun chatMode(route: MicRoute): ChatMode = if (route == MicRoute.GLASSES_SPP) ChatMode.GLASSES_STREAM else ChatMode.PHONE_RECOGNIZER
+    fun chatMode(route: MicRoute): ChatMode = if (streamed(route)) ChatMode.GLASSES_STREAM else ChatMode.PHONE_RECOGNIZER
+
+    /** 4.5.0: a route the app records itself (the data link, or the opt-in call audio) rather than the phone's recognizer. */
+    fun streamed(route: MicRoute?): Boolean = route == MicRoute.GLASSES_SPP || route == MicRoute.GLASSES_SCO
 
     /** Voice chat on the phone's recognizer ends after this many turns in a row with nothing heard. */
     const val CHAT_MISSES_TO_END = 3
@@ -275,6 +285,8 @@ object KeyTest {
     const val CLAUDE_TOOLS = "Claude app functions"
     const val GEMINI_TEXT = "Gemini text"
     const val GEMINI_AUDIO = "Gemini transcription"
+    /** 4.5.0: the same with Ogg Opus, the format every glasses voice turn sends. */
+    const val GEMINI_OGG = "Gemini transcription (Ogg Opus)"
 
     /** The tool question: Claude should call open_screen(name=gallery). */
     const val TOOL_QUESTION = "Open the gallery."

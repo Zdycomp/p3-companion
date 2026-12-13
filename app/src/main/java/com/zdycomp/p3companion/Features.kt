@@ -307,7 +307,11 @@ class FeatureRunner(private val a: AppHost) {
     private fun findGlasses(): CommandRunner.Reply {
         // 4.2.1: the E13C-5 refuses the glasses' own find command (5110 / 5120 answer status 04), so it's never sent here:
         // a loud repeating tone on media audio (A2DP, the glasses' speakers) does the ringing.
-        if (connected()) return reply("Playing a loud tone through the glasses for a minute. Tap them or say stop when you find them.", after = { glasses.addLog(DeviceCheck.LOG_TONE + " for a minute"); FindTone.start(60, ctx) })
+        if (connected()) return reply("Playing a loud tone through the glasses for a minute. Tap them or say stop when you find them.", after = {
+            // 4.5.0: logged after the tone really started (4.4.1 logged it first, so a failed tone still passed P15).
+            val how = FindTone.start(60, ctx)
+            glasses.addLog(if (how.startsWith("playing")) DeviceCheck.LOG_TONE + " for a minute, $how" else "Find my glasses: $how")
+        })
         val seen = memory.latest(MemoryKind.GLASSES_SEEN) ?: return reply("They aren't connected, and I don't know where they were last seen.")
         val mins = (now() - seen.at) / 60_000
         val ago = when { mins < 2 -> "just now"; mins < 90 -> "$mins minutes ago"; else -> "${mins / 60} hours ago" }

@@ -63,6 +63,7 @@ class PhotoTileService : TileService() {
         super.onClick()
         val g = glasses()
         if (g.state == XkGlasses.State.READY) {
+            g.addLog("Photo: from the Quick Settings tile")
             g.takePhoto()
             update()
             return

@@ -135,8 +135,8 @@ class Next430Test {
 
     @Test fun deviceCheckPlanSkipsAndReport() {
         // 4.4.0: the keys and Rick's three items first.
-        assertEquals(listOf("K1", "V1", "V2", "V3") + (1..17).map { "P$it" }, DeviceCheck.STEPS.map { it.id })
-        assertEquals(21, DeviceCheck.plan(emptyMap()).size)
+        assertEquals(listOf("K1", "V1", "V2", "V3", "H1") + (1..17).map { "P$it" }, DeviceCheck.STEPS.map { it.id })
+        assertEquals(22, DeviceCheck.plan(emptyMap()).size)
         val p17 = DeviceCheck.STEPS.last()
         val reason = DeviceCheck.skipReason(p17, connected = true, geminiVoiceReady = false, claudeKey = false)
         assertTrue(reason!!.startsWith("not set up"))
@@ -149,7 +149,7 @@ class Next430Test {
         val once = DeviceCheck.afterRun(emptyMap(), listOf(skipped, noLink))
         assertEquals(mapOf("P17" to 1), once)
         val twice = DeviceCheck.afterRun(once, listOf(skipped))
-        assertEquals(20, DeviceCheck.plan(twice).size)
+        assertEquals(21, DeviceCheck.plan(twice).size)
         assertEquals(1, DeviceCheck.leftOut(twice).size)
         assertEquals(emptyMap<String, Int>(), DeviceCheck.afterRun(twice, listOf(DeviceCheck.Result("P17", DeviceCheck.Verdict.PASS, "ok"))))
         // Evidence from the log.

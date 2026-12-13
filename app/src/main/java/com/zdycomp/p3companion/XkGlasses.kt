@@ -1244,7 +1244,11 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     @Volatile var onShutter: (() -> Unit)? = null
     /** Main thread: a photo was saved; the flag is true for photos taken with the glasses' own button. */
     @Volatile var onPhotoSaved: ((Uri, Boolean) -> Unit)? = null
-    private fun photoSaved(uri: Uri, fromButton: Boolean) { onPhotoSaved?.let { cb -> main.post { cb(uri, fromButton) } } }
+    private fun photoSaved(uri: Uri, fromButton: Boolean) {
+        // 4.5.0: the Device check's P8 counts the glasses' own button apart from the app's photos.
+        if (fromButton) addLog("Photo: from the glasses' photo button")
+        onPhotoSaved?.let { cb -> main.post { cb(uri, fromButton) } }
+    }
 
     // ---------------- media ----------------
 

@@ -134,7 +134,7 @@ object AiSetup {
         lastKeyTest = "Testing both keys…"
         a.refresh()
         Thread {
-            val checks = runCatching { KeyTestRun.run(a.prefs) { line -> a.runOnUiThread { a.glasses.addLog(line) } } }.getOrElse { emptyList() }
+            val checks = runCatching { KeyTestRun.run(a.prefs, { line -> a.runOnUiThread { a.glasses.addLog(line) } }, VoiceClips.lastOgg(a)) }.getOrElse { emptyList() }
             val text = KeyTest.summary(checks)
             a.runOnUiThread {
                 keyTestRunning = false

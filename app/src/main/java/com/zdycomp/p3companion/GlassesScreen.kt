@@ -270,6 +270,7 @@ class GlassesScreen(private val a: MainActivity) : Screen {
         val secs = a.prefs.selfTimer
         if (secs <= 0) { g.takePhoto(); return }
         countdown = secs
+        g.addLog("Self-timer: $secs s (Home shutter)")
         // 4.2.2: a system sound (sonification), so it isn't taken for another app's music (that handed the glasses' keys away).
         beeper = runCatching { ToneGenerator(AudioManager.STREAM_SYSTEM, 70) }.getOrNull()
         showCount()

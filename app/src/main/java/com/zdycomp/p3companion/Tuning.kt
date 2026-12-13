@@ -338,3 +338,13 @@ object KeepAwake {
     /** The ticks of an [streamMs] stream at [everyMs] (0: off). */
     fun ticks(streamMs: Long, everyMs: Long): List<Long> = if (everyMs <= 0) emptyList() else (1..(streamMs / everyMs)).map { it * everyMs }
 }
+
+/** 4.5.0: the silence before an answer (Fine-tuning S2), as a pure rule. */
+object SpeechPlan {
+    /** After this long with no app audio the Bluetooth media link may be asleep ("cold"). */
+    const val COLD_AFTER_MS = 3_000L
+
+    /** [preRollMs] of silence when nothing played for [COLD_AFTER_MS] (or ever), else none. */
+    fun leadIn(now: Long, lastAudioAt: Long, preRollMs: Long): Long =
+        if (preRollMs > 0 && (lastAudioAt <= 0L || now - lastAudioAt >= COLD_AFTER_MS)) preRollMs else 0L
+}
