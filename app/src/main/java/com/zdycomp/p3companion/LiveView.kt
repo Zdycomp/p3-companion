@@ -87,6 +87,15 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
 
     private var codec: MediaCodec? = null
     private var surface: Surface? = null
+    /**
+     * 4.6.0: decoded pictures as YUV for the sharpened live view ([LiveSharpener]) instead of a Surface. Decoder thread
+     * only; [setCpu] and [setSurface] switch between the two (one producer at a time).
+     */
+    private var cpu: ((YuvFrame) -> Unit)? = null
+    private var cpuMisses = 0
+    private var fullRange = false
+    /** 4.6.0: the decoder gave no YUV picture several times running (main thread): the screen goes back to the Surface. */
+    var onCpuFailed: ((String) -> Unit)? = null
     private var sps: ByteArray? = null
     private var pps: ByteArray? = null
     private val info = MediaCodec.BufferInfo()
@@ -148,9 +157,19 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
      * last key picture; with none kept while video flows, the 2 s wait for a key picture starts.
      */
     fun setSurface(s: Surface?) = dec.post {
-        releaseCodec(); surface = s; needKey = true
+        releaseCodec(); surface = s; if (s != null) cpu = null; needKey = true
         if (s != null) {
             // A new decoder needs the key picture again, even when the old Surface already showed these units.
+            val held = sinceEntry.snapshot()
+            if (held.isNotEmpty() && held.size <= SinceEntry.MAX_REPLAY) { fedSeq = held.first().first - 1; held.forEach { (seq, au) -> decode(au, seq) } }
+            else if (received > 0) resync()
+        }
+    }
+
+    /** 4.6.0: pictures go to [sink] as YUV (null: back to no output). Starts from the units since the last key picture. */
+    fun setCpu(sink: ((YuvFrame) -> Unit)?) = dec.post {
+        releaseCodec(); cpu = sink; if (sink != null) surface = null; needKey = true; cpuMisses = 0
+        if (sink != null) {
             val held = sinceEntry.snapshot()
             if (held.isNotEmpty() && held.size <= SinceEntry.MAX_REPLAY) { fedSeq = held.first().first - 1; held.forEach { (seq, au) -> decode(au, seq) } }
             else if (received > 0) resync()
@@ -175,7 +194,9 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
         }
         au.pps?.let { pps = it }
         // 4.4.1: no Surface yet: the unit stays in [sinceEntry] for the Surface to start from.
-        val s = surface ?: return
+        val s = surface
+        val sink = cpu
+        if (s == null && sink == null) return
         fedSeq = seq
         val sp = sps ?: return
         val pp = pps ?: return
@@ -195,6 +216,8 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setInteger(MediaFormat.KEY_OPERATING_RATE, 60)
                 }
+                // 4.6.0: for the sharpened live view, YUV pictures in memory (any decoder must offer this flexible format).
+                if (s == null) f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
                 try {
                     c.configure(f, s, null, 0)
                 } catch (e: Exception) {
@@ -248,10 +271,23 @@ class VideoPipeline(private val ctx: Context, private val album: String) {
                 if (pending >= 0) { c.releaseOutputBuffer(pending, false); lateDropped++ }
                 pending = o
                 pendingPts = info.presentationTimeUs
-            } else if (o != MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && o != MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) break
+            } else if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                fullRange = runCatching { c.outputFormat.getInteger(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL }.getOrDefault(false)
+            } else if (o != MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) break
         }
         if (pending >= 0) {
-            c.releaseOutputBuffer(pending, true)
+            val sink = cpu
+            if (sink != null) {
+                // 4.6.0: copy the picture out (honouring strides and the crop) and give the buffer straight back.
+                val frame = runCatching { c.getOutputImage(pending)?.let { YuvFrame.of(it, fullRange) } }.getOrNull()
+                c.releaseOutputBuffer(pending, false)
+                if (frame == null) {
+                    if (++cpuMisses == 5) Handler(Looper.getMainLooper()).post { onCpuFailed?.invoke("the phone's decoder gave no picture in memory") }
+                    return
+                }
+                cpuMisses = 0
+                sink(frame)
+            } else c.releaseOutputBuffer(pending, true)
             shown++
             val now = SystemClock.elapsedRealtimeNanos()
             lastRenderAt = SystemClock.elapsedRealtime()
@@ -652,57 +688,51 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         }
     }
 
-    // 4.0: live sharpening on the GPU (a 3×3 kernel at the video's own pixel size), kept only while the
-    // phone still shows at least 25 pictures a second with it.
     @Volatile private var texFrames = 0L
-    private val texSamples = ArrayDeque<LongArray>()
-    private var sharpenOn = false
 
-    /** 4.4.1 (Device check P10): pictures the screen showed, and whether live sharpening runs now. */
-    val shownPictures: Long get() = texFrames
-    val sharpening: Boolean get() = sharpenOn
-    private var sharpenSince = 0L
-    private var sharpenStep = 1f
+    // 4.6.0: the sharpened live view: the decoder hands YUV pictures to [LiveSharpener], which sharpens each on its own
+    // thread, and [ClearLiveView] draws it with the bicubic shader. Off (Fine-tuning) or when it can't keep up: the plain
+    // TextureView picture of 4.5.0.
+    private var clearView: ClearLiveView? = null
+    private var sharpener: LiveSharpener? = null
+    private var clearOn = false
+    private var surfaceTex: SurfaceTexture? = null
+    private var clearSize: Pair<Int, Int>? = null
+    /** Why the sharpened picture went back to the plain one this opening, or null. */
+    private var fellBack: String? = null
 
-    private fun applyLiveSharpen() {
-        val tv = texture ?: return
-        if (android.os.Build.VERSION.SDK_INT < 33) return
-        if (!a.prefs.liveSharpenLive) {
-            if (sharpenOn) { tv.setRenderEffect(null); sharpenOn = false }
-            return
-        }
-        runCatching {
-            val shader = android.graphics.RuntimeShader(SHARPEN_AGSL)
-            shader.setFloatUniform("stepPx", sharpenStep, sharpenStep)
-            shader.setFloatUniform("amount", 0.45f)
-            tv.setRenderEffect(android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"))
-            if (!sharpenOn) { sharpenSince = SystemClock.elapsedRealtime(); texSamples.clear() }
-            sharpenOn = true
-        }.onFailure {
-            sharpenOn = false
-            a.glasses.addLog("Live view: live sharpening isn't available on this phone (${it.javaClass.simpleName})")
-        }
+    /** 4.4.1 (Device check P10): pictures the screen showed, and whether the sharpened picture is on now. */
+    val shownPictures: Long get() = if (clearOn) clearView?.drawn ?: 0L else texFrames
+    val sharpening: Boolean get() = clearOn
+
+    /** Starts the sharpened picture on [p]. */
+    private fun startClear(p: VideoPipeline) {
+        val cv = clearView ?: return
+        val sh = LiveSharpener({ px, w, h ->
+            if (!clearOn) return@LiveSharpener
+            cv.setFrame(px, w, h)
+            if (clearSize != (w to h)) { clearSize = w to h; applyTransform() }
+        }, { why -> fallBack(why) })
+        sharpener = sh
+        cv.onShaderFailed = { why -> a.glasses.addLog("Live view: the bicubic shader isn't available ($why); the sharpened picture is stretched plainly") }
+        p.onCpuFailed = { why -> fallBack(why) }
+        cv.visibility = View.VISIBLE
+        clearOn = true
+        p.setCpu { sh.offer(it) }
+        a.glasses.addLog("Live view: sharpened picture on (edges sharpened at 320×240, bicubic to the screen)")
     }
 
-    /** Pictures the screen really showed per second over the last 3 s; turns live sharpening off below 25 when it's the cause. */
-    private fun checkSharpenRate(decodedFps: Double) {
-        val now = SystemClock.elapsedRealtime()
-        texSamples.addLast(longArrayOf(now, texFrames))
-        while (texSamples.size > 1 && now - texSamples.first()[0] > 3_000) texSamples.removeFirst()
-        if (!sharpenOn || now - sharpenSince < 3_500) return
-        val first = texSamples.first()
-        val span = now - first[0]
-        if (span < 2_500) return
-        val shownFps = (texFrames - first[1]) * 1000.0 / span
-        // 4.5.0: Fine-tuning L5 (25 fps by default; Never keeps it on).
-        val needFps = Tuning.now[Knob.L5]
-        if (needFps > 0 && shownFps < needFps && shownFps < decodedFps - 2.0) {
-            a.prefs.liveSharpenLive = false
-            applyLiveSharpen()
-            val msg = String.format(Locale.US, "Live sharpening turned off: the phone showed only %.0f of %.0f pictures a second with it (it needs %d).", shownFps, decodedFps, needFps)
-            a.glasses.addLog("Live view: $msg")
-            a.toast(msg)
-        }
+    /** The sharpened picture can't run here: back to the plain one for this opening, said once. */
+    private fun fallBack(why: String) {
+        if (!clearOn) return
+        clearOn = false
+        fellBack = why
+        sharpener?.stop(); sharpener = null
+        clearView?.visibility = View.GONE
+        val p = pipeline
+        if (p != null) { val st = surfaceTex; if (st != null) p.setSurface(Surface(st)) else p.setCpu(null) }
+        a.glasses.addLog("Live view: sharpening turned off for now: $why; showing the plain picture")
+        a.toast("Live view sharpening is off for now: $why.")
     }
 
     override fun build(): View {
@@ -738,6 +768,10 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         val tv = TextureView(a)
         texture = tv
         frame.addView(tv, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        val cv = ClearLiveView(a).apply { visibility = View.GONE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        clearView = cv
+        frame.addView(cv, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
+        cv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyTransform() }
         val img = ImageView(a).apply {
             scaleType = ImageView.ScaleType.MATRIX
             visibility = View.GONE
@@ -820,13 +854,11 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
             recordButton = recBtn
             controls.addView(recBtn, LinearLayout.LayoutParams(ui.dp(72), ui.dp(72)).apply { marginStart = ui.dp(24); marginEnd = ui.dp(24) })
         } else controls.addView(View(a), LinearLayout.LayoutParams(ui.dp(16), 1))
-        // 4.1: the sharp snapshot: the last 16 live pictures aligned and combined at once.
-        if (a.prefs.experiment(Experiment.KEEP_LIVE_PICTURES)) {
-            controls.addView(ui.iconButton(R.drawable.ic_auto_awesome, "Sharp snapshot (last 16 pictures combined)", IconBtn.TONAL) { sharpSnapshot() }.apply {
-                layoutParams = LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)).apply { marginEnd = ui.dp(8) }
-                setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
-            })
-        }
+        // 4.6.0: the Sharp shot, always there: the last pictures (12 by default) aligned and combined into one 640×480 picture.
+        controls.addView(ui.iconButton(R.drawable.ic_auto_awesome, "Sharp shot (the last live pictures combined)", IconBtn.TONAL) { sharpSnapshot() }.apply {
+            layoutParams = LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)).apply { marginEnd = ui.dp(8) }
+            setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
+        })
         controls.addView(ui.iconButton(R.drawable.ic_grid, "Rule-of-thirds grid", if (showGrid) IconBtn.TONAL else IconBtn.OUTLINED) {
             showGrid = !showGrid
             gridView?.visibility = if (showGrid) View.VISIBLE else View.GONE
@@ -855,15 +887,19 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         pipeline = p
         p.onSize = { size -> layoutFrame(size); applyTransform() }
         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) { p.setSurface(Surface(st)); applyTransform() }
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) { surfaceTex = st; if (!clearOn) p.setSurface(Surface(st)); applyTransform() }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) { applyTransform() }
-            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { p.setSurface(null); return true }
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { surfaceTex = null; if (!clearOn) p.setSurface(null); return true }
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
                 texFrames++
-                // 4.1: the last 16 pictures for a zero-lag sharp snapshot (a GPU copy of 320×240, about 1 ms).
-                if (a.prefs.liveBurstRing) { val (vw, vh) = p.size; liveRing.add(tv, vw, vh) }
+                // The plain picture: the last 16 pictures for the Sharp shot (a GPU copy of 320×240, about 1 ms).
+                if (!clearOn) { val (vw, vh) = p.size; liveRing.add(tv, vw, vh) }
             }
         }
+        // 4.6.0: the sharpened picture (Fine-tuning "Sharpen live view", on by default).
+        fellBack = null
+        clearSize = null
+        if (Tuning.on(Knob.L13)) startClear(p)
         g.videoSink = { p.offer(it) }
         g.liveGapSink = { p.resync() }
         jpegShown = 0
@@ -1067,9 +1103,13 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
             if (t.zoom != 1f) m.postScale(t.zoom, t.zoom, cx, cy)
             m.postTranslate(t.dx, t.dy)
             tv.setTransform(m)
-            // 4.0: one step of the live sharpening kernel is one video pixel on screen (bilinear filtering does the rest).
-            val step = maxOf(1f, (tv.width * t.scaleX + tv.height * t.scaleY) * t.zoom / (vw + vh))
-            if (step != sharpenStep || (a.prefs.liveSharpenLive != sharpenOn)) { sharpenStep = step; applyLiveSharpen() }
+            // 4.6.0: the sharpened picture draws in picture pixels: first stretched to the view (as a TextureView does), then the same matrix.
+            clearView?.let { cv ->
+                val (pw, ph) = clearSize ?: (vw to vh)
+                cv.transform.setScale(tv.width.toFloat() / pw, tv.height.toFloat() / ph)
+                cv.transform.postConcat(m)
+                cv.invalidate()
+            }
         }
         val img = snapImage ?: return
         val bmp = snapBitmap?.takeIf { !it.isRecycled } ?: return
@@ -1146,7 +1186,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         }.apply { layoutParams = LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)).apply { marginStart = ui.dp(6); marginEnd = ui.dp(6) } }
         bar.addView(btn(R.drawable.ic_close, "Leave full screen") { setFullscreen(false) })
         bar.addView(btn(R.drawable.ic_photo_camera, "Save a snapshot") { snapshot() })
-        bar.addView(btn(R.drawable.ic_auto_awesome, "Sharp snapshot") { sharpSnapshot() })
+        bar.addView(btn(R.drawable.ic_auto_awesome, "Sharp shot") { sharpSnapshot() })
         bar.addView(btn(R.drawable.ic_record, "Record to phone or stop") { toggleRecording() })
         bar.addView(btn(R.drawable.ic_refresh, "Rotate the picture") {
             a.prefs.liveRotation = ViewMath.nextRotation(a.prefs.liveRotation)
@@ -1226,7 +1266,6 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         val fps = if (span > 0) (shownNow - first[1]) * 1000.0 / span else 0.0
         val kbps = if (span > 0) (p.receivedBytes - first[2]) * 8.0 / span else 0.0
         val fpsText = if (fps >= 10 || fps == 0.0) "%.0f".format(Locale.US, fps) else "%.1f".format(Locale.US, fps)
-        checkSharpenRate(fps)
         // 3.6: "Live" while pictures render, with the time from the last fragment to the screen.
         val live = p.lastRenderAt != 0L && now - p.lastRenderAt < 1_500
         val lat = p.latencyMs.takeIf { it >= 0 }?.let { " · ~${it.toInt()} ms" } ?: ""
@@ -1240,6 +1279,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
             if (p.received > 0) {
                 rl.visibility = View.VISIBLE
                 rl.text = "${w}×$h · $fpsText fps · ${"%.0f".format(Locale.US, kbps)} kbps (5 s average) · ${g.qualityLabel}\n" +
+                    sharpLine() + "\n" +
                     "Latency: " + (p.latencyMs.takeIf { it >= 0 }?.let { "%.0f ms from the last fragment to the screen".format(Locale.US, it) } ?: "measuring") +
                     (if (p.lateDropped > 0) " · ${p.lateDropped} late picture(s) skipped" else "") + "\n" +
                     "Acks: ${g.liveAckLabel}" + (if (g.liveDropped > 0) " · ${g.liveDropped} broken picture(s) skipped" else "") +
@@ -1278,6 +1318,17 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         }
     }
 
+    /** 4.6.0: what the picture on screen is, for the rate lines. */
+    private fun sharpLine(): String {
+        val sh = sharpener
+        return when {
+            clearOn && sh != null -> "Sharpened (edges, at 320×240) · " + (if (clearView?.bicubic == true) "bicubic to the screen" else "plain stretch") +
+                String.format(Locale.US, " · %.1f ms a picture", sh.avgMs)
+            fellBack != null -> "Plain picture: sharpening is off for now (${fellBack})"
+            else -> "Plain picture (Sharpen live view is off in Fine-tuning)"
+        }
+    }
+
     private fun toggleRecording() {
         val p = pipeline ?: return
         if (p.recordingSince != 0L) { a.ui.haptic(recordButton, Haptic.END); p.stopRecording(null); return }
@@ -1303,26 +1354,39 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
     /** 4.1: zero-lag live burst. */
     private val liveRing = LiveRing(16)
 
-    /** 4.1: the last 16 live pictures, aligned and combined into one sharper 2× (or 3×) picture; the live view isn't touched. */
+    /**
+     * 4.6.0 Sharp shot (the "dynamic shot"): the last pictures (Fine-tuning, 12 by default) aligned and combined into one
+     * 640×480 picture in the gallery; the live view isn't touched. Takes 1-2.5 s on the phone (logged).
+     */
     internal fun sharpSnapshot() {
-        if (!a.prefs.liveBurstRing) { a.toast("Turn on \"${Experiment.KEEP_LIVE_PICTURES.label}\" in Settings › Advanced › Experiments first."); return }
-        val frames = liveRing.snapshot()
-        if (frames.size < 4) { a.toast("Live view hasn't shown enough pictures yet."); return }
+        val n = Tuning.now[Knob.L14]
+        val sh = sharpener
+        val rotation = a.prefs.liveRotation
+        val count: Int
+        val start: (BurstCapture.Done) -> Unit
+        if (clearOn && sh != null) {
+            val frames = sh.lastFrames(n)
+            count = frames.size
+            start = { d -> BurstCapture.liveBurst(a, { frames.map { BurstCapture.Frame(it.argb(), it.w, it.h) } }, count, rotation, d) }
+        } else {
+            val frames = liveRing.snapshot().takeLast(n)
+            val w = liveRing.w; val h = liveRing.h
+            count = frames.size
+            start = { d -> BurstCapture.liveBurst(a, { frames.map { BurstCapture.Frame(it, w, h) } }, count, rotation, d) }
+        }
+        if (count < 4) { a.toast("Live view hasn't shown enough pictures yet."); return }
         flashView?.let { f -> if (!a.ui.reduceMotion) { f.alpha = 0f; f.animate().alpha(0.6f).setDuration(60).withEndAction { f.animate().alpha(0f).setDuration(90).start() }.start() } }
-        a.toast("Combining ${frames.size} live pictures…")
-        BurstCapture.liveBurst(a, frames, liveRing.w, liveRing.h, a.prefs.liveRotation) { uri, line ->
+        a.toast("Sharp shot: combining $count pictures…")
+        start { uri, line ->
             a.glasses.addLog(line)
-            a.toast(if (uri != null) "Sharp snapshot saved." else line)
+            a.toast(if (uri != null) "Sharp shot saved." else line)
             if (uri != null) a.refreshGalleryIfShown()
         }
     }
 
     /** 4.2: the picture on screen now, at the glasses' size and turned like the screen, or null (main thread). */
     internal fun frameBitmap(): Bitmap? {
-        val jpegOnly = jpegShown > 0 && (pipeline?.received ?: 0L) == 0L
-        val (vw, vh) = pipeline?.size ?: (320 to 240)
-        val raw = (if (jpegOnly) snapBitmap?.let { it.copy(Bitmap.Config.ARGB_8888, false) }
-            else texture?.takeIf { it.isAvailable }?.let { runCatching { it.getBitmap(vw, vh) }.getOrNull() }) ?: return null
+        val raw = rawFrame() ?: return null
         val rotation = a.prefs.liveRotation
         if (rotation == 0) return raw
         val m = Matrix().apply { postRotate(rotation.toFloat()) }
@@ -1341,18 +1405,36 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         }
     }
 
-    /** 4.2 look with me: the newest live picture as JPEG for the AI, or null. */
+    /**
+     * 4.2 look with me: the newest live picture as JPEG for the AI, or null. 4.6.0: cleaned for reading, not sharpened
+     * (block edges smoothed, Lanczos to 640×480, quality 90): sharpened letters grow false strokes the AI then misreads.
+     */
     internal fun frameJpeg(): ByteArray? {
         val b = frameBitmap() ?: return null
-        return java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 85, it); b.recycle() }.toByteArray()
+        val w = b.width; val h = b.height
+        val px = IntArray(w * h)
+        b.getPixels(px, 0, w, 0, 0, w, h)
+        b.recycle()
+        val big = if (w <= 400) ImageEnhance.forAi(px, w, h) else ImageEnhance.Image(px, w, h)
+        val out = Bitmap.createBitmap(big.px, big.w, big.h, Bitmap.Config.ARGB_8888)
+        return java.io.ByteArrayOutputStream().also { out.compress(Bitmap.CompressFormat.JPEG, 90, it); out.recycle() }.toByteArray()
+    }
+
+    /**
+     * The newest picture at the glasses' size, as it came (not sharpened), or null: from the sharpened view's own copy, a
+     * TextureView read-back, or the JPEG picture some firmware sends.
+     */
+    private fun rawFrame(): Bitmap? {
+        val jpegOnly = jpegShown > 0 && (pipeline?.received ?: 0L) == 0L
+        if (jpegOnly) return snapBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+        if (clearOn) sharpener?.last?.let { f -> return Bitmap.createBitmap(f.argb(), f.w, f.h, Bitmap.Config.ARGB_8888) }
+        val (vw, vh) = pipeline?.size ?: (320 to 240)
+        return texture?.takeIf { it.isAvailable }?.let { runCatching { it.getBitmap(vw, vh) }.getOrNull() }
     }
 
     internal fun snapshot() {
         val jpegOnly = jpegShown > 0 && (pipeline?.received ?: 0L) == 0L
-        val (vw, vh) = pipeline?.size ?: (320 to 240)
-        val raw = (if (jpegOnly) snapBitmap?.let { it.copy(Bitmap.Config.ARGB_8888, false) }
-            else texture?.takeIf { it.isAvailable }?.let { runCatching { it.getBitmap(vw, vh) }.getOrNull() })
-            ?: run { a.toast("No picture yet."); return }
+        val raw = rawFrame() ?: run { a.toast("No picture yet."); return }
         flashView?.let { f ->
             if (!a.ui.reduceMotion) {
                 f.alpha = 0f
@@ -1431,6 +1513,10 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         g.liveGapSink = null
         g.jpegSink = null
         g.previewStateSink = null
+        sharpener?.stop(); sharpener = null
+        clearOn = false
+        clearView?.release(); clearView = null
+        surfaceTex = null
         pipeline?.close()
         pipeline = null
         g.closePreview()
@@ -1464,18 +1550,5 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         const val NO_PICTURE_MS = 9_000L
         /** Full-screen controls hide this long after the last touch. */
         const val CONTROLS_HIDE_MS = 3_000L
-        /** The live sharpening kernel: centre 1 + 4a, the four neighbours one video pixel away -a (as [ImageEnhance.sharpen3x3]). */
-        const val SHARPEN_AGSL = """
-            uniform shader content;
-            uniform float2 stepPx;
-            uniform float amount;
-            half4 main(float2 p) {
-                half4 c = content.eval(p);
-                half4 n = content.eval(p + float2(0.0, -stepPx.y)) + content.eval(p + float2(0.0, stepPx.y)) +
-                          content.eval(p + float2(-stepPx.x, 0.0)) + content.eval(p + float2(stepPx.x, 0.0));
-                half3 o = c.rgb * half(1.0 + 4.0 * amount) - n.rgb * half(amount);
-                return half4(clamp(o, half3(0.0), half3(1.0)), c.a);
-            }
-        """
     }
 }

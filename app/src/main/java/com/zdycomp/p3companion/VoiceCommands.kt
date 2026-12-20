@@ -347,7 +347,9 @@ object VoiceCommands {
         Rule("glasses.sharp_snapshot", P2, r(
             "(?:take|save|grab|make) (?:a |the )?(?:sharp|sharper|super ?sharp) (?:snapshot|frame|screenshot)", "(?:sharp|sharper|super ?sharp) (?:snapshot|frame|screenshot)",
             "sharpen (?:the )?live ?view", "(?:sharp|sharper) live ?view (?:snapshot|picture|frame)",
-        ), "sharp snapshot", "Camera"),
+            // 4.6.0: the Sharp shot ("dynamic shot").
+            "(?:take|save|grab|make|get) (?:a |the |me a )?(?:sharp|dynamic) shot", "(?:sharp|dynamic) shot",
+        ), "Sharp shot", "Camera"),
 
         // 4.2 features (before the general rules they would otherwise fall into).
         *featureEarly.toTypedArray(),

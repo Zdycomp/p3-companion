@@ -81,7 +81,7 @@ object SettingsSpec {
     const val OPEN_AFTER = "open_after"
     const val SELF_TIMER = "self_timer"
     const val LIVE_SCREEN_ON = "live_screen_on"
-    /** 4.5.0: the sharpened copy of every glasses photo, its own switch (off until the Device check proves it). */
+    /** 4.5.0: the sharpened copy of every glasses photo, its own switch (4.6.0: on by default). */
     const val ENHANCE_EVERY = "enhance_every"
     const val FINE_TUNING = "fine_tuning"
     const val LOCK = "lock"
@@ -182,10 +182,10 @@ object SettingsSpec {
                 SettingRow.Link("share_log", "Share log", null, Action.SHARE_LOG),
                 SettingRow.Link("bt_fixes", "Bluetooth quick fixes", "Phone settings that help the link", Action.BT_FIXES),
             )),
-            // 4.5.0: every wait and limit that decides a PASS on the glasses, with presets and a share code.
+            // 4.6.0: the few settings that change something you notice (was 74 waits and limits in 4.5.0).
             SettingGroup("Fine-tuning", listOf(
-                SettingRow.Link(FINE_TUNING, "Fine-tuning", FineTuningSpec.summary(p.tuning, p.tunePreset) +
-                    " · ${Knob.values().size} waits and limits in ${TuneGroup.values().size} groups", Action.FINE_TUNING),
+                SettingRow.Link(FINE_TUNING, "Fine-tuning", FineTuningSpec.summary(p.tuning) +
+                    " · ${Knob.rows.size} settings: the mic, live view sharpness, the Sharp shot, the log", Action.FINE_TUNING),
             )),
             SettingGroup("Experiments", Experiment.values().map { e ->
                 SettingRow.Toggle(experimentId(e), e.label, e.detail + " Not proven on your glasses yet.", p.experiment(e))

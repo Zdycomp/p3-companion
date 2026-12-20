@@ -85,8 +85,9 @@ class CommandRunner(private val a: AppHost) {
         "ai.voice_chat_stop" -> if (!assistant.voiceChatOn) Reply("Voice chat isn't on.")
             else Reply(null, after = { assistant.endVoiceChat("you said stop voice chat") })
         "glasses.burst_photo" -> off(Experiment.BURST_PHOTO) ?: Reply("Burst photo: hold still for about ${prefs.burstCount * 6} seconds.", after = { a.whenConnected("take a burst photo") { a.burstPhoto() } })
-        "glasses.sharp_snapshot" -> off(Experiment.KEEP_LIVE_PICTURES) ?: if (!a.liveOpen) Reply("Open live view first; a sharp snapshot uses its last pictures.")
-            else Reply("Sharp snapshot.", after = { a.liveSharpSnapshot() })
+        // 4.6.0: the Sharp shot is always there (no experiment to turn on first).
+        "glasses.sharp_snapshot" -> if (!a.liveOpen) Reply("Open live view first; a Sharp shot combines its last pictures.")
+            else Reply("Sharp shot. Hold still.", after = { a.liveSharpSnapshot() })
         "glasses.live_open" -> Reply("Opening live view.", after = { a.whenConnected("open live view") { a.show(Route.LIVE) } })
         "glasses.live_close" -> if (a.liveOpen) Reply("Live view closed.", after = { a.goBack() })
             else Reply("Live view isn't open.")

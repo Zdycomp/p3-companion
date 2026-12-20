@@ -123,10 +123,16 @@ class DeviceCheck450Test {
     @Test fun p10TimeToFirstAndExtras() {
         val rate = DeviceCheck.liveFps(27.0, "with sharpen on", 20.0)
         assertNull(DeviceCheck.liveStep(rate, 1_200, emptyList(), burstOn = false))
-        val snap = listOf("Live view: snapshot saved (P3_1.jpg)")
+        // 4.6.0: P10 waits for a Sharp shot and checks its time (a plain snapshot doesn't count).
+        assertNull(DeviceCheck.liveStep(rate, 1_200, listOf("Live view: snapshot saved (P3_1.jpg)"), burstOn = false))
+        val snap = listOf("Sharp shot saved: 640×480 from 12 × 320×240 in 1840 ms, 92 KB, P3_SHOT_1-sharp12.jpg (originals kept).")
+        assertEquals(1_840L, DeviceCheck.sharpShotMs(snap))
         val r = DeviceCheck.liveStep(rate, 1_200, snap, burstOn = false)!!
         assertEquals(PASS, r.verdict)
         assertTrue(r.note!!.contains("first picture after 1.2 s"))
+        assertTrue(r.note!!.contains("Sharp shot in 1.8 s"))
+        val slow = listOf("Sharp shot saved: 640×480 from 16 × 320×240 in 4200 ms, 92 KB, x.jpg")
+        assertEquals(FAIL, DeviceCheck.liveStep(rate, 1_200, slow, burstOn = false)!!.verdict)
         assertEquals(FAIL, DeviceCheck.liveStep(rate, 1_200, snap, burstOn = true, final = true)!!.verdict)
         assertEquals(PASS, DeviceCheck.liveStep(rate, 1_200, snap + "Burst photo saved: 1280×960", burstOn = true)!!.verdict)
         // A slow rate fails at once, with the first-picture time.
@@ -173,15 +179,16 @@ class DeviceCheck450Test {
         assertTrue(DeviceCheck.line(hand).endsWith("(marked by hand)"))
         assertFalse(DeviceCheck.line(DeviceCheck.Result("P9", DeviceCheck.Verdict.SKIPPED, "skipped by you")).contains("by hand"))
         assertTrue(DeviceCheck.line(DeviceCheck.Result("P9", PASS, "ok", auto = true)).endsWith("(measured)"))
-        val r = DeviceCheck.report(listOf("Tuning: all defaults"), listOf(hand), emptyList(), emptyList(), emptyList(), "P3T1;")
-        assertTrue(r.contains("Fine-tuning code: P3T1;"))
+        val r = DeviceCheck.report(listOf("Tuning: all defaults"), listOf(hand), emptyList(), emptyList(), emptyList())
+        // 4.6.0: no share code any more.
+        assertFalse(r.contains("Fine-tuning code"))
         // Every measured step has a "looked for" line now, not "its evidence".
         for (s in DeviceCheck.STEPS.filter { it.auto in setOf(DeviceCheck.Auto.HOLD, DeviceCheck.Auto.PHOTO_LOOK, DeviceCheck.Auto.PHOTO_ASK,
                 DeviceCheck.Auto.PHONE_CMDS, DeviceCheck.Auto.MEMORY_PLACES, DeviceCheck.Auto.LOG_BLUR, DeviceCheck.Auto.LOCK_ALERT) })
             assertFalse(DeviceCheck.lookedFor(s.auto) == "its evidence")
         // 4.5.0: the background tap receiver is on by default and has its Buttons row.
         assertTrue(TuningValues.DEFAULT.on(Knob.B7))
-        assertEquals(TuneGroup.BUTTONS, Knob.B7.group)
+        assertTrue(Knob.B7.user)
         // Fine-tuning › Logging › How long a measured step waits.
         assertEquals(90_000L, DeviceCheck.waitMs(DeviceCheck.Auto.PHOTO_LOOK, 90_000))
         assertEquals(150_000L, DeviceCheck.waitMs(DeviceCheck.Auto.RECONNECT, 90_000))

@@ -1338,7 +1338,7 @@ object BurstSR {
 
     /** The JPEG comment (after [JpegCom.TAG]) and Gallery line: what was really done. */
     fun label(used: Int, w: Int, h: Int, srcW: Int, srcH: Int, live: Boolean): String =
-        (if (used < 2) "Sharpened from 1 frame, ${w}×$h from ${srcW}×$srcH" else "Burst ×$used, ${w}×$h from ${srcW}×$srcH") +
+        (if (used < 2) "Sharpened from 1 frame, ${w}×$h from ${srcW}×$srcH" else (if (live) "Sharp shot ×$used, " else "Burst ×$used, ") + "${w}×$h from ${srcW}×$srcH") +
             if (live) " (live view frames)" else " (Bluetooth photos)"
 
     /** Natural log helper kept for the report's dB numbers. */

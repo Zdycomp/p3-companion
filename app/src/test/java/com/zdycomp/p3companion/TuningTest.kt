@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** 4.5.0: Settings › Advanced › Fine-tuning: defaults, clamping, presets, the share code, backup and the line. */
+/** Settings › Advanced › Fine-tuning: defaults, clamping, the 9 rows and the fixed values (4.6.0), backup and the line. */
 class TuningTest {
 
     @Test fun everyDefaultEqualsThe441Constant() {
@@ -42,9 +42,7 @@ class TuningTest {
         assertEquals(XkGlasses.NO_PICTURE_MS, d.ms(Knob.L1))
         assertEquals(9_000, d[Knob.L2]) // LiveViewScreen.NO_PICTURE_MS (private)
         assertEquals(XkGlasses.LIVE_DEBOUNCE_MS, d.ms(Knob.L3))
-        assertEquals(25, d[Knob.L5])
         assertEquals(12_000, d[Knob.L6])
-        assertEquals(4, d[Knob.L9])
         assertEquals(VideoClipRing.DEFAULT_SECONDS, d[Knob.L10])
         assertEquals(FeatureWire.LOOK_IDLE_MS, d.ms(Knob.L11))
         val rear = RearButtonFilter()
@@ -60,8 +58,10 @@ class TuningTest {
         assertEquals(180_000, d[Knob.C1])
         assertEquals(DropRecovery.HANDS_FREE_MS, d.ms(Knob.C3))
         assertEquals(DropRecovery.SETTLE_EXTRA_MS, d.ms(Knob.C3E))
-        assertEquals(400, d[Knob.G1])
-        assertEquals(80, d[Knob.G2])
+        assertEquals(400, Tuning.logLines(d))
+        assertEquals(80, Tuning.reportLines(d))
+        assertEquals(2_000, Tuning.logLines(d.with(Knob.G3, 2)))
+        assertEquals(300, Tuning.reportLines(d.with(Knob.G3, 2)))
         assertEquals(DeviceCheck.waitMs(DeviceCheck.Auto.PHOTOS), d.ms(Knob.G4))
         assertEquals(DeviceCheck.MIN_FPS.toInt(), d[Knob.G5])
         assertEquals(DeviceCheck.LIVE_WINDOW_MS, d.ms(Knob.G5W))
@@ -74,107 +74,100 @@ class TuningTest {
     }
 
     @Test fun clampingPullsIntoRangeAndOntoSteps() {
-        assertEquals(10_000, Knob.V1.clamp(99_000))
-        assertEquals(3_000, Knob.V1.clamp(-5))
-        assertEquals(6_500, Knob.V1.clamp(6_400))
+        assertEquals(2_000, Knob.V2.clamp(99_000))
+        assertEquals(500, Knob.V2.clamp(-5))
+        assertEquals(1_000, Knob.V2.clamp(960))
         assertEquals(30_000, Knob.A10.clamp(29_000)) // nearest option
         assertEquals(0, Knob.A10.clamp(4_000))
-        assertEquals(1, Knob.B3.clamp(7))
-        assertEquals(6, Knob.L9.clamp(9))
-        assertTrue(TuningValues(mapOf(Knob.V1 to 6_000)).changed.isEmpty())
+        assertEquals(1, Knob.B7.clamp(7))
+        assertTrue(TuningValues(mapOf(Knob.V2 to 900)).changed.isEmpty())
+        assertEquals(16, Knob.L14.clamp(15))
     }
 
-    @Test fun presetsStayInRangeAndAreRecognised() {
-        for ((p, m) in Tuning.PRESETS) {
-            m.forEach { (k, v) -> assertEquals("$p ${k.name}", v, k.clamp(v)) }
-            assertEquals(p, Tuning.presetOf(Tuning.values(p)))
+    @Test fun nineRowsAndEverythingElseFixed() {
+        // 4.6.0 (Rick: "make the settings count"): 9 rows; 4.5.0 had 74.
+        assertEquals(listOf("V2", "V17", "V20", "L12", "L13", "L14", "A10", "B7", "G3"), Knob.rows.map { it.name })
+        assertTrue(Knob.rows.size in 8..12)
+        // A fixed value never moves: not through the values, not clamped, not through prefs.
+        val fixed = Knob.values().filter { !it.user }
+        assertTrue(fixed.size > 50)
+        for (k in fixed) assertEquals(k.name, k.default, TuningValues(mapOf(k to k.default + 1_000)).get(k))
+        assertEquals(TuningValues.DEFAULT, TuningValues(mapOf(Knob.V1 to 8_000, Knob.A1 to 10_000)))
+        // The new defaults: a new photo for "what am I looking at", live view sharpened, 12 pictures in a Sharp shot.
+        val d = TuningValues.DEFAULT
+        assertEquals(1, d[Knob.L12]); assertTrue(d.on(Knob.L13)); assertEquals(12, d[Knob.L14])
+        // Every row's default is inside its range and one of its options.
+        for (k in Knob.rows) {
+            assertEquals(k.name, k.default, k.clamp(k.default))
+            if (k.isChoice) assertTrue(k.name, k.options.any { it.first == k.default })
+            assertTrue(k.name, k.label.isNotBlank())
         }
-        assertEquals(Tuning.Preset.DEFAULT, Tuning.presetOf(TuningValues.DEFAULT))
-        assertEquals(8_000, Tuning.values(Tuning.Preset.RELIABLE)[Knob.V1])
-        assertEquals(0, Tuning.values(Tuning.Preset.BATTERY)[Knob.A8])
-        assertNull(Tuning.presetOf(Tuning.values(Tuning.Preset.FAST).with(Knob.V1, 9_000)))
-    }
-
-    @Test fun shareCodeRoundTrips() {
-        for (p in Tuning.Preset.values()) {
-            val v = Tuning.values(p)
-            val back = Tuning.decode(Tuning.encode(v, p))
-            assertEquals(v, back.values)
-        }
-        val custom = TuningValues(mapOf(Knob.V1 to 8_000, Knob.A10 to 30_000, Knob.G3 to 2))
-        val code = Tuning.encode(custom, null)
-        assertEquals("P3T1;V1=8000;A10=30000;G3=2", code)
-        assertEquals(custom, Tuning.decode(code).values)
-        assertEquals(custom, Tuning.decode(" p3t1; V1=8000 ;\nA10=30000;g3=2. ").values)
-        // Out of range is pulled in, unknown keys are ignored, and a preset is the base.
-        val d = Tuning.decode("P3T1;preset=RELIABLE;V1=99999;ZZ=1;A1=abc")
-        assertEquals(10_000, d.values[Knob.V1])
-        assertEquals(listOf(Knob.V1), d.clamped)
-        assertEquals(listOf("ZZ=1", "A1=abc"), d.ignored)
-        assertEquals(Tuning.values(Tuning.Preset.RELIABLE)[Knob.A1], d.values[Knob.A1])
-        assertEquals(Tuning.Preset.RELIABLE, d.preset)
-        try { Tuning.decode("hello"); fail() } catch (_: Tuning.BadCode) {}
-        assertEquals(listOf("glasses' mic wait: 6.0 s → 8.0 s"), Tuning.diff(TuningValues.DEFAULT, TuningValues(mapOf(Knob.V1 to 8_000))))
     }
 
     @Test fun theLineNamesOnlyChangedRows() {
-        assertEquals("Tuning: all defaults", Tuning.line(TuningValues.DEFAULT, null))
-        val r = Tuning.line(Tuning.values(Tuning.Preset.RELIABLE), Tuning.Preset.RELIABLE)
-        assertTrue(r, r.startsWith("Tuning: Reliable preset; "))
-        assertTrue(r, "STT budget 10 s (6.0 s)" in r)
-        val c = Tuning.line(Tuning.values(Tuning.Preset.FAST).with(Knob.V1, 9_000), Tuning.Preset.FAST)
-        assertTrue(c, c.startsWith("Tuning: Custom (from Fast)"))
-        assertEquals("Default", FineTuningSpec.summary(TuningValues.DEFAULT, null))
-        assertEquals("Custom · 1 changed", FineTuningSpec.summary(TuningValues(mapOf(Knob.V1 to 8_000)), null))
-        assertEquals("Tuning: STT budget 6.0 s → 9.0 s", FineTuningSpec.changeLine(Knob.A1, 6_000, 9_000))
-        assertNull(FineTuningSpec.defaultNote(Knob.A1, 6_000))
-        assertEquals("default 6.0 s", FineTuningSpec.defaultNote(Knob.A1, 9_000))
+        assertEquals("Tuning: all defaults", Tuning.line(TuningValues.DEFAULT))
+        val r = Tuning.line(TuningValues(mapOf(Knob.L13 to 0, Knob.L14 to 16)))
+        assertEquals("Tuning: 2 changed from defaults: sharpen live view Off (On), sharp shot pictures 16 pictures (12 pictures)", r)
+        assertEquals("Defaults", FineTuningSpec.summary(TuningValues.DEFAULT))
+        assertEquals("1 changed", FineTuningSpec.summary(TuningValues(mapOf(Knob.V20 to 1))))
+        assertEquals("Tuning: mic beep Off → On", FineTuningSpec.changeLine(Knob.V20, 0, 1))
+        assertNull(FineTuningSpec.defaultNote(Knob.V2, 900))
+        assertEquals("default 0.9 s", FineTuningSpec.defaultNote(Knob.V2, 1_200))
     }
 
-    @Test fun prefsSaveClampResetAndApply() {
+    @Test fun prefsSaveClampAndReset() {
         val p = Prefs(FakeSharedPreferences())
         assertEquals(TuningValues.DEFAULT, p.tuning)
-        p.setTune(Knob.V1, 50_000)
-        assertEquals(10_000, p.tuning[Knob.V1])
-        p.setTune(Knob.A1, 9_000)
-        p.resetTuning(TuneGroup.VOICE)
+        p.setTune(Knob.V2, 50_000)
+        assertEquals(2_000, p.tuning[Knob.V2])
+        p.setTune(Knob.V1, 9_000) // fixed: ignored
         assertEquals(6_000, p.tuning[Knob.V1])
-        assertEquals(9_000, p.tuning[Knob.A1])
-        p.applyTuning(Tuning.values(Tuning.Preset.FAST), Tuning.Preset.FAST)
-        assertEquals(Tuning.values(Tuning.Preset.FAST), p.tuning)
-        assertEquals(Tuning.Preset.FAST, p.tunePreset)
+        p.setTune(Knob.L13, 0)
+        assertFalse(p.tuning.on(Knob.L13))
         p.resetTuning()
         assertEquals(TuningValues.DEFAULT, p.tuning)
-        // Burst photos keep their old key, so a 4.4.1 setting reads straight in.
-        p.burstCount = 6
-        assertEquals(6, p.tuning[Knob.L9])
+        assertEquals(4, p.burstCount)
     }
 
-    @Test fun backupVersion2CarriesTuningAndVersion1StillRestores() {
+    @Test fun whatA450PhoneSavedForRowsThatAreGoneIsDropped() {
+        val sp = FakeSharedPreferences()
+        sp.edit().putInt("tune.V1", 8_000).putInt("tune.V2", 1_200).putString("tune.preset", "RELIABLE")
+            .putBoolean("live_sharpen_live", true).putInt("burst_count", 6).putBoolean("theme_x", true).apply()
+        val p = Prefs(sp)
+        p.dropRemovedTuning()
+        assertFalse(sp.contains("tune.V1")); assertFalse(sp.contains("tune.preset")); assertFalse(sp.contains("live_sharpen_live"))
+        assertFalse(sp.contains("burst_count"))
+        assertEquals(1_200, p.tuning[Knob.V2]) // a row keeps its value
+        assertTrue(sp.contains("theme_x"))
+    }
+
+    @Test fun backupCarriesTheRowsAndOld450FilesStillRestore() {
         val p = Prefs(FakeSharedPreferences())
-        p.setTune(Knob.V1, 8_000)
+        p.setTune(Knob.V2, 1_200)
         p.setTune(Knob.A10, 30_000)
-        p.applyTuning(p.tuning, Tuning.Preset.RELIABLE)
-        val text = SettingsBackup.export(p.snapshot(), "4.5.0")
+        val text = SettingsBackup.export(p.snapshot(), "4.6.0")
         assertTrue(text, "\"version\":2" in text)
-        assertTrue(text, "\"tune.V1\":8000" in text)
+        assertTrue(text, "\"tune.V2\":1200" in text)
         val q = Prefs(FakeSharedPreferences())
         q.restore(SettingsBackup.read(text).values)
-        assertEquals(8_000, q.tuning[Knob.V1])
+        assertEquals(1_200, q.tuning[Knob.V2])
         assertEquals(30_000, q.tuning[Knob.A10])
-        assertEquals(Tuning.Preset.RELIABLE, q.tunePreset)
-        // A version 1 file restores as before (no tuning in it), and out-of-range values in a file are pulled in.
-        val v1 = "{\"format\":\"p3c-settings\",\"version\":1,\"prefs\":{\"theme\":\"DARK\",\"burst_count\":9}}"
+        // A 4.5.0 file: its fixed values, preset and removed switches are ignored; its rows (pulled into range) restore.
+        val old = "{\"format\":\"p3c-settings\",\"version\":2,\"prefs\":{\"theme\":\"DARK\",\"tune.V1\":8000,\"tune.preset\":\"RELIABLE\"," +
+            "\"tune.V2\":123456,\"burst_count\":9,\"live_sharpen\":true,\"enhance_strength\":0.8,\"live_sharpen_live\":true,\"live_burst\":true}}"
+        val read = SettingsBackup.read(old)
+        assertEquals(7, read.ignored)
         val r = Prefs(FakeSharedPreferences())
-        r.restore(SettingsBackup.read(v1).values)
+        r.restore(read.values)
         assertEquals(Prefs.Theme.DARK, r.theme)
-        assertEquals(6, r.tuning[Knob.L9])
-        assertEquals(TuningValues.DEFAULT.with(Knob.L9, 6), r.tuning)
-        val big = "{\"format\":\"p3c-settings\",\"version\":2,\"prefs\":{\"tune.V1\":123456}}"
-        val s = Prefs(FakeSharedPreferences())
-        s.restore(SettingsBackup.read(big).values)
-        assertEquals(10_000, s.tuning[Knob.V1])
-        assertFalse(SettingsBackup.isSecret("tune.V1"))
+        assertEquals(2_000, r.tuning[Knob.V2])
+        assertEquals(TuningValues.DEFAULT.with(Knob.V2, 2_000), r.tuning)
+        // A version 1 file still restores.
+        val v1 = "{\"format\":\"p3c-settings\",\"version\":1,\"prefs\":{\"theme\":\"LIGHT\",\"burst_count\":9}}"
+        val s1 = Prefs(FakeSharedPreferences())
+        s1.restore(SettingsBackup.read(v1).values)
+        assertEquals(Prefs.Theme.LIGHT, s1.theme)
+        assertFalse(SettingsBackup.isSecret("tune.V2"))
     }
 
     @Test fun geminiThinkingIsWhatEachModelTakes() {

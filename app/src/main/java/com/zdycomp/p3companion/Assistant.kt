@@ -1710,11 +1710,18 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
         if (photoBusy) { if (voice) say("I'm still working on the last photo."); return }
         if (!hasKey()) { photoError = needKey(voice); changed(); return }
         if (glasses.state != XkGlasses.State.READY) {
+            // 4.6.0: no photo can be taken just now, but live view is open: its cleaned picture answers instead.
+            if (glasses.state == XkGlasses.State.BUSY) runCatching { liveFrameSource?.invoke() }.getOrNull()?.let { jpeg ->
+                glasses.addLog("Voice: the glasses are busy, so the live picture (cleaned, 640×480) is used for \"${question.take(40)}\"")
+                askPhotoWith(null, jpeg, question, voice, "live frame")
+                return
+            }
             photoError = if (glasses.state == XkGlasses.State.BUSY) "The glasses are busy. Try again in a moment."
             else "Connect the glasses on the Glasses tab first."
             changed(); if (voice) say(photoError!!); return
         }
-        // 4.5.0 (Fine-tuning L12): with live view open, the live picture answers at once (no 6 s photo).
+        // 4.5.0 (Fine-tuning L12): with live view open, the live picture can answer at once (no 6 s photo). 4.6.0: a new
+        // photo is the default (640×480 reads small text far better); the live picture goes cleaned, not sharpened.
         if (Tuning.now[Knob.L12] == 0) runCatching { liveFrameSource?.invoke() }.getOrNull()?.let { jpeg ->
             glasses.addLog("Voice: the live picture is used for \"${question.take(40)}\" (live view is open)")
             askPhotoWith(null, jpeg, question, voice, "live frame")

@@ -2161,7 +2161,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         log.addLast(logTime.format(Date()) + "  " + line)
         logCount++
         // 4.5.0: Fine-tuning › Logging sets how many lines are kept (400 by default; a 15-minute check needs about 1,500).
-        val keep = Tuning.now[Knob.G1].coerceAtLeast(400)
+        val keep = Tuning.logLines()
         while (log.size > keep) log.removeFirst()
     }
 
@@ -2180,7 +2180,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         appendLine("P3 Companion glasses log")
         appendLine(appVersionLine())
         // 4.5.0: the fine-tuning in effect (only the rows changed from default), so a log can be tied to its values.
-        appendLine(Tuning.line(Tuning.now, Tuning.preset))
+        appendLine(Tuning.line(Tuning.now))
         appendLine("Device: ${deviceName ?: prefs.glassesName ?: "-"}  Model: ${model ?: "-"}  Firmware: ${firmware ?: "-"}")
         log.forEach { appendLine(it) }
     }

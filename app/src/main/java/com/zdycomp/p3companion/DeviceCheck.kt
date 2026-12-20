@@ -82,9 +82,9 @@ object DeviceCheck {
             "Photo saved whole and live view comes back; the timer photo is saved after 5 s", Auto.PHOTOS),
         Step("P9", "Record live view, save the last 30 s", "1.3", "In live view record 10 seconds. Then say: save that.",
             "Two playable clips in the gallery", Auto.CLIPS, listOf(Experiment.RECORD_LIVE, Experiment.SAVE_CLIP)),
-        Step("P10", "Live sharpen, last 16 pictures, sharp snapshot, burst", "1.3", "Open live view for 10 seconds, then take a sharp snapshot and a burst photo.",
-            "Each saves a picture; live view stays at 20 fps or more with sharpen on", Auto.LIVE_FPS,
-            listOf(Experiment.SHARPEN_LIVE, Experiment.KEEP_LIVE_PICTURES, Experiment.BURST_PHOTO)),
+        Step("P10", "Sharpened live view, Sharp shot, burst", "1.3", "Open live view for 10 seconds, hold your head still and press Sharp shot, then take a burst photo.",
+            "Live view stays at 20 fps or more sharpened; the Sharp shot is saved within 3 s; the burst is saved", Auto.LIVE_FPS,
+            listOf(Experiment.BURST_PHOTO)),
         Step("P11", "Voice memo", "1.2", "Say: start a memo. Talk for 5 seconds. Then: stop the memo.",
             "A playable recording", Auto.MEMO, listOf(Experiment.VOICE_MEMO), glasses = false),
         Step("P12", "Flashlight, timer, volume", "1.8", "Say: flashlight on. Then: set a timer for one minute. Then: volume up.",
@@ -478,19 +478,29 @@ object DeviceCheck {
     /** P8: live view must be back this soon after a photo taken in it. */
     const val LIVE_BACK_MS = 5_000L
 
-    /** P10 (4.5.0): what else P10 waits for after the rate: a sharp snapshot, and a burst photo when [burstOn]. */
+    /** P10 (4.5.0): what else P10 waits for after the rate: a Sharp shot (4.6.0), and a burst photo when [burstOn]. */
     fun liveExtrasMissing(lines: List<String>, burstOn: Boolean): List<String> = listOfNotNull(
-        "a sharp snapshot".takeIf { lines.none { "Live view: snapshot saved" in it || "Sharp snapshot saved" in it } },
+        "a Sharp shot".takeIf { sharpShotMs(lines) == null },
         "a burst photo".takeIf { burstOn && lines.none { "Burst photo saved" in it } })
 
-    /** P10 (4.5.0): the rate's verdict with the time to the first picture, then the snapshot and burst. */
+    /** 4.6.0: how long the last Sharp shot took ("Sharp shot saved: 640×480 from 12 × 320×240 in 1840 ms, …"), or null. */
+    fun sharpShotMs(lines: List<String>): Long? = lines.lastOrNull { "Sharp shot saved" in it }
+        ?.let { Regex(" in (\\d+) ms").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+
+    /** 4.6.0: a Sharp shot must be saved within this (the target was 2.5 s on the phone). */
+    const val SHARP_SHOT_MS = 3_000L
+
+    /** P10 (4.5.0): the rate's verdict with the time to the first picture, then the Sharp shot (and its time) and burst. */
     fun liveStep(fps: Result, firstMs: Long?, lines: List<String>, burstOn: Boolean, final: Boolean = false): Result? {
         val first = firstMs?.let { String.format(Locale.US, "; first picture after %.1f s", it / 1000.0) } ?: ""
         if (fps.verdict != Verdict.PASS) return fps.copy(note = fps.note + first)
         val missing = liveExtrasMissing(lines, burstOn)
+        val shot = sharpShotMs(lines)?.let { String.format(Locale.US, "; Sharp shot in %.1f s", it / 1000.0) } ?: ""
         return when {
-            missing.isEmpty() -> fps.copy(note = fps.note + first + "; " + if (burstOn) "snapshot and burst saved" else "snapshot saved")
-            final -> Result("P10", Verdict.FAIL, fps.note + first + "; no " + missing.joinToString(" or ") + " saved", auto = true)
+            missing.isEmpty() && sharpShotMs(lines)!! > SHARP_SHOT_MS ->
+                Result("P10", Verdict.FAIL, fps.note + first + shot + String.format(Locale.US, " (over %.0f s)", SHARP_SHOT_MS / 1000.0), auto = true)
+            missing.isEmpty() -> fps.copy(note = fps.note + first + shot + if (burstOn) "; burst saved" else "")
+            final -> Result("P10", Verdict.FAIL, fps.note + first + shot + "; no " + missing.joinToString(" or ") + " saved", auto = true)
             else -> null
         }
     }
@@ -592,12 +602,15 @@ object DeviceCheck {
         else Result("P10", Verdict.PASS, String.format(Locale.US, "%.1f fps shown%s", fps, how), auto = true)
     }
 
-    /** How live sharpening really ran during P10: [wanted] the setting, [sdk] Android's API level, [running] on the screen. */
+    /**
+     * How live sharpening really ran during P10: [wanted] the setting (Fine-tuning "Sharpen live view"), [sdk] Android's
+     * API level (the bicubic stretch needs 13+), [running] on the screen.
+     */
     fun sharpenNote(wanted: Boolean, sdk: Int, running: Boolean): String = when {
         !wanted -> "with sharpen off"
-        sdk < 33 -> "with sharpen unavailable (Android 12 and below)"
-        running -> "with sharpen on"
-        else -> "with sharpen turned off by live view (too slow with it)"
+        !running -> "with sharpen turned off by live view (too slow with it)"
+        sdk < 33 -> "with sharpen on (plain stretch: Android 12 and below)"
+        else -> "with sharpen on"
     }
 
     /** P10: the window waits this long for the first shown picture, then counts for [LIVE_WINDOW_MS]. */
@@ -627,7 +640,7 @@ object DeviceCheck {
     }
 
     /** The report to share: the phone and glasses, every step's line, the voice timings, what to fix first, the log. */
-    fun report(header: List<String>, results: List<Result>, timings: List<String>, leftOut: List<String>, log: List<String>, tuningCode: String? = null): String = buildString {
+    fun report(header: List<String>, results: List<Result>, timings: List<String>, leftOut: List<String>, log: List<String>): String = buildString {
         appendLine("P3 Companion · Device check")
         header.forEach { appendLine(it) }
         appendLine()
@@ -643,8 +656,6 @@ object DeviceCheck {
         appendLine()
         appendLine("Connection log (last lines):")
         log.forEach { appendLine(it) }
-        // 4.5.0: the Fine-tuning code, so the same settings can be pasted back (Advanced › Fine-tuning › Paste).
-        if (tuningCode != null) { appendLine(); appendLine("Fine-tuning code: $tuningCode") }
     }
 }
 
@@ -983,7 +994,7 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
     // ---- P10: live view's rate as the screen shows it, with the experiments on ----
     private fun liveFps(token: Int) {
         if (!connected()) { suggest(DeviceCheck.Result("P10", DeviceCheck.Verdict.SKIPPED, "the glasses aren't connected")); return }
-        val wanted = prefs.experiment(Experiment.SHARPEN_LIVE)
+        val wanted = Tuning.on(Knob.L13)
         // 4.5.0: Fine-tuning › Logging sets the pass rate and the window; the time to the first picture is reported.
         val window = Tuning.ms(Knob.G5W)
         val minFps = Tuning.now[Knob.G5].toDouble()
@@ -1008,7 +1019,7 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
                     val fps = if (shown == null) 0.0 else (n - p0) * 1000.0 / (now() - w0).coerceAtLeast(1)
                     val rate = DeviceCheck.liveFps(fps, DeviceCheck.sharpenNote(wanted, Build.VERSION.SDK_INT, shown?.second == true), minFps)
                     val first = w0 - t0
-                    notes += "Measured: " + DeviceCheck.line(rate) + "; now take a sharp snapshot" + if (burst) " and a burst photo." else "."
+                    notes += "Measured: " + DeviceCheck.line(rate) + "; now hold still and press Sharp shot" + if (burst) ", then take a burst photo." else "."
                     changed()
                     liveExtras(token, rate, first, mark0, burst, now())
                     return
@@ -1019,7 +1030,7 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
         main.postDelayed(tick, 250)
     }
 
-    /** 4.5.0: after the rate, P10 waits for the sharp snapshot (and the burst photo when that experiment is on). */
+    /** 4.5.0: after the rate, P10 waits for the Sharp shot (and the burst photo when that experiment is on). */
     private fun liveExtras(token: Int, rate: DeviceCheck.Result, firstMs: Long, mark0: Long, burst: Boolean, since: Long) {
         if (token != stepToken) return
         val lines = g.logSince(mark0)
@@ -1048,11 +1059,9 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
                 "hide in Recents: ${if (prefs.secureWindow) "on" else "off"}",
             "Took ${(now() - startedAt) / 60_000} min",
             // 4.5.0: the Fine-tuning values in effect (only the changed ones), and the voice chain (F26).
-            Tuning.line(Tuning.now, Tuning.preset) + "; voice chain: " + if (prefs.voiceChain) "on" else "off",
+            Tuning.line(Tuning.now) + "; voice chain: " + if (prefs.voiceChain) "on" else "off",
         )
-        val tail = Tuning.now[Knob.G2].let { if (it == 0) Int.MAX_VALUE else it }
-        val text = DeviceCheck.report(header, results, timings, DeviceCheck.leftOut(prefs.deviceCheckSkips), g.logLines(tail),
-            Tuning.encode(Tuning.now, Tuning.preset))
+        val text = DeviceCheck.report(header, results, timings, DeviceCheck.leftOut(prefs.deviceCheckSkips), g.logLines(Tuning.reportLines()))
         report = text
         prefs.deviceCheckReport = text
         g.addLog("Device check: " + DeviceCheck.summary(results))

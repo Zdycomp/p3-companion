@@ -181,7 +181,7 @@ class Bugfix441Test {
     }
 
     @Test fun bug12_p10CountsPicturesShownAndSaysHowSharpenRan() {
-        assertTrue(DeviceCheck.sharpenNote(true, 31, false).contains("unavailable"))
+        assertTrue(DeviceCheck.sharpenNote(true, 31, true).contains("plain stretch"))
         assertTrue(DeviceCheck.sharpenNote(true, 34, false).contains("turned off"))
         assertEquals("with sharpen on", DeviceCheck.sharpenNote(true, 34, true))
         assertEquals("with sharpen off", DeviceCheck.sharpenNote(false, 34, false))

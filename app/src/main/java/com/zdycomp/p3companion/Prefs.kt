@@ -17,8 +17,6 @@ enum class Experiment(val key: String, val label: String, val detail: String) {
     INSPECTION_LOG("exp_log", "Inspection log", "\"Log this\": a photo, the place and a note, shared as a list."),
     SAVE_CLIP("clip_ring", "Save the last 30 seconds", "Live view keeps its last 30 seconds; say \"save that\"."),
     RECORD_LIVE("exp_record_live", "Record live view", "A record button in live view (video with the phone's mic)."),
-    SHARPEN_LIVE("live_sharpen_live", "Sharpen live view", "Sharpens each live picture (costs frame rate)."),
-    KEEP_LIVE_PICTURES("live_burst", "Keep the last 16 live pictures", "For a sharp snapshot from live view."),
     BURST_PHOTO("exp_burst", "Burst photo", "Several photos stacked into one sharper picture (about 6 s each)."),
     BLUR_FACES("blur_faces", "Blur faces before sending", "Faces are blurred before a photo goes to the AI, unless you ask about a person."),
     FIND_TONE("exp_find_tone", "Find my glasses tone", "\"Find my glasses\" plays a loud tone through them."),
@@ -31,8 +29,9 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     constructor(context: Context) :
         this(context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)) {
         live = true
-        // 4.5.0: the first Prefs of the process loads the fine-tuning values every hot path reads (Tuning.now).
-        if (!Tuning.loaded) { publishTuning(); Tuning.loaded = true }
+        // 4.5.0: the first Prefs of the process loads the fine-tuning values every hot path reads (Tuning.now);
+        // 4.6.0: and drops what 4.5.0 saved for rows that are gone.
+        if (!Tuning.loaded) { dropRemovedTuning(); publishTuning(); Tuning.loaded = true }
     }
 
     /** 4.5.0: the app's own settings (not a test's): changes to tuning reach [Tuning.now]. */
@@ -277,10 +276,7 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
 
     // 4.6.0: "enhance_strength" and "enhance_scale" are gone (no screen set them): the new Enhance has one setting, 2×.
 
-    /** Sharpen the live picture on the phone (a light 3×3 kernel); turns itself off below 25 fps. */
-    var liveSharpenLive: Boolean
-        get() = sp.getBoolean("live_sharpen_live", false)
-        set(v) = sp.edit().putBoolean("live_sharpen_live", v).apply()
+    // 4.6.0: "live_sharpen_live" (the 3×3 GPU kernel) is gone: Fine-tuning "Sharpen live view" runs the new sharpening.
 
     // ---------- 4.1: the glasses' hardware, used dynamically ----------
 
@@ -338,15 +334,8 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = sp.getBoolean("pause_live_listen", false)
         set(v) = sp.edit().putBoolean("pause_live_listen", v).apply()
 
-    /** Photos in a burst photo (3-6). */
-    var burstCount: Int
-        get() = sp.getInt("burst_count", 4).coerceIn(3, 6)
-        set(v) = sp.edit().putInt("burst_count", v.coerceIn(3, 6)).apply()
-
-    /** Live view keeps its last 16 pictures for a zero-lag sharp snapshot. */
-    var liveBurstRing: Boolean
-        get() = sp.getBoolean("live_burst", false)
-        set(v) = sp.edit().putBoolean("live_burst", v).apply()
+    /** Photos in a burst photo: 4.6.0 fixed at 4 (it was Fine-tuning L9, 3-6; more photos added nothing measurable). */
+    val burstCount: Int get() = 4
 
     /** The glasses' media keys control the app all the time (otherwise only during voice chat). */
     var mediaKeysAlways: Boolean
@@ -612,19 +601,15 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
 
     // ---------- 4.5.0: Settings › Advanced › Fine-tuning ----------
 
-    /** Every fine-tuning value saved (missing = its default), clamped. */
+    /** Every Fine-tuning row saved (missing = its default), clamped. 4.6.0: fixed values are never read from storage. */
     val tuning: TuningValues
-        get() = TuningValues(Knob.values().mapNotNull { k ->
+        get() = TuningValues(Knob.rows.mapNotNull { k ->
             runCatching { if (sp.contains(k.key)) k to sp.getInt(k.key, k.default) else null }.getOrNull()
         }.toMap())
 
-    /** The preset last chosen (the base of "Custom (from Fast)"), or null. */
-    var tunePreset: Tuning.Preset?
-        get() = sp.getString("tune.preset", null)?.let { n -> Tuning.Preset.values().firstOrNull { it.name == n } }
-        set(v) = sp.edit().putString("tune.preset", v?.name).apply()
-
-    /** One row, clamped into range; the default value removes the saved one. */
+    /** One row, clamped into range; the default value removes the saved one. A fixed value can't be set. */
     fun setTune(k: Knob, v: Int) {
+        if (!k.user) return
         val c = k.clamp(v)
         val e = sp.edit()
         if (c == k.default) e.remove(k.key) else e.putInt(k.key, c)
@@ -632,20 +617,10 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         publishTuning()
     }
 
-    /** Every row at once (a preset, a pasted code): rows not in [v] go back to their default. */
-    fun applyTuning(v: TuningValues, preset: Tuning.Preset?) {
+    /** "Reset to defaults": every row, and anything 4.5.0 saved for the rows that are gone. */
+    fun resetTuning() {
         val e = sp.edit()
-        Knob.values().forEach { k -> if (v[k] == k.default) e.remove(k.key) else e.putInt(k.key, v[k]) }
-        e.putString("tune.preset", preset?.name)
-        e.apply()
-        publishTuning()
-    }
-
-    /** "Reset this group" ([group]) or "Reset all tuning" (null). */
-    fun resetTuning(group: TuneGroup? = null) {
-        val e = sp.edit()
-        Knob.values().filter { group == null || it.group == group }.forEach { e.remove(it.key) }
-        if (group == null) e.remove("tune.preset")
+        sp.all.keys.filter { it.startsWith("tune.") }.forEach { e.remove(it) }
         e.apply()
         publishTuning()
     }
@@ -653,12 +628,23 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     private fun publishTuning() {
         if (!live) return
         Tuning.now = tuning
-        Tuning.preset = Tuning.presetOf(Tuning.now) ?: tunePreset
     }
 
-    /** 4.5.0: "Save a sharpened copy of each photo" (Settings › Photos), its own switch; off until the Device check proves it. */
+    /** 4.6.0: drops what 4.5.0 saved for rows that are gone (fixed values, the preset), once. */
+    fun dropRemovedTuning() {
+        val gone = sp.all.keys.filter { k -> (k.startsWith("tune.") && Knob.rows.none { it.key == k }) || k in REMOVED_KEYS }
+        if (gone.isEmpty()) return
+        val e = sp.edit()
+        gone.forEach { e.remove(it) }
+        e.apply()
+    }
+
+    /**
+     * "Save a sharpened copy of each photo" (Settings › Photos). 4.6.0: on by default: the new Enhance measured +0.6 dB and
+     * MTF50 +40 % over the photo as sent (the original is always kept next to it).
+     */
     var enhanceEveryPhoto: Boolean
-        get() = sp.getBoolean("enhance_every_photo", false)
+        get() = sp.getBoolean("enhance_every_photo", true)
         set(v) = sp.edit().putBoolean("enhance_every_photo", v).apply()
 
     fun snapshot(): Map<String, Any?> = sp.all.toMap()
@@ -680,9 +666,10 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
                         val provider = AiProvider.valueOf(k.removePrefix("ai_model_"))
                         setAiModel(provider, v as String)
                     }
-                    // 4.5.0: tuning rows go through their clamp (a value out of range in a file is pulled into range).
-                    Knob.values().any { it.key == k } -> setTune(Knob.values().first { it.key == k }, (v as Number).toInt())
-                    k == "tune.preset" -> tunePreset = Tuning.Preset.values().firstOrNull { it.name == v as String }
+                    // 4.5.0: tuning rows go through their clamp (a value out of range in a file is pulled into range);
+                    // 4.6.0: a row that is gone (a fixed value, the preset) or any other removed setting is ignored.
+                    Knob.rows.any { it.key == k } -> setTune(Knob.rows.first { it.key == k }, (v as Number).toInt())
+                    k.startsWith("tune.") || k in REMOVED_KEYS -> error("removed in 4.6.0")
                     k == "photo_presets" -> {
                         sp.edit().putString(k, v as String).apply()
                         photoPresets = photoPresets // re-validate
@@ -732,6 +719,9 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         val TIMER_STEPS = listOf(0, 3, 5, 10)
         val HISTORY_STEPS = listOf(0, 6, 12, 24)
         val LOCK_STEPS = listOf(0, 1, 5)
+        /** 4.6.0: settings that are gone (their values are fixed now); old backups that carry them restore without them. */
+        val REMOVED_KEYS = setOf("live_sharpen", "live_upscale", "enhance_photos", "enhance_strength", "enhance_scale",
+            "live_sharpen_live", "live_burst", "burst_count")
 
         /** Album names become folder names, so strip anything a folder can't hold. */
         fun cleanAlbum(raw: String): String {

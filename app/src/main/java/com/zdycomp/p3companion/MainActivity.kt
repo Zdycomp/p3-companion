@@ -777,7 +777,7 @@ class MainActivity : Activity(), AppHost {
             HwAction.TAKE_PHOTO -> whenConnected("take the photo") { glasses.takePhoto() }
             HwAction.BURST_PHOTO -> if (!prefs.experiment(Experiment.BURST_PHOTO)) snack("Turn on Burst photo in Settings › Advanced first.")
                 else whenConnected("take a burst photo") { burstPhoto() }
-            HwAction.SHARP_SNAPSHOT -> if (current == SCREEN_LIVE) liveView()?.sharpSnapshot() else snack("Open live view for a sharp snapshot.")
+            HwAction.SHARP_SNAPSHOT -> if (current == SCREEN_LIVE) liveView()?.sharpSnapshot() else snack("Open live view for a Sharp shot.")
             HwAction.LIVE_VIEW -> if (current == SCREEN_LIVE) goBack() else whenConnected("open live view") { showLiveView() }
             // 4.2.1: while an answer is being spoken this stops it; otherwise it says the last answer again.
             // 4.5.0: what the rear button did is logged, so the Device check's P4 can tell a stop and a repeat apart.

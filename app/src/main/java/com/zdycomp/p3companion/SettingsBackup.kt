@@ -36,22 +36,22 @@ object SettingsBackup {
         // 4.0
         "gemini_voice_on" to Kind.BOOL, "gemini_voice" to Kind.STRING, "gemini_stt" to Kind.BOOL, "hold_to_talk" to Kind.BOOL,
         "gemini_tts_model" to Kind.STRING,
-        "live_sharpen_live" to Kind.BOOL,
         // 4.1 (the learned touch codes and Gemini's format answer stay with these glasses and this key)
         "gesture_map" to Kind.STRING, "barge_in" to Kind.BOOL,
-        "voice_chain" to Kind.BOOL, "pause_live_listen" to Kind.BOOL, "burst_count" to Kind.INT, "live_burst" to Kind.BOOL,
+        "voice_chain" to Kind.BOOL, "pause_live_listen" to Kind.BOOL,
         "media_keys_always" to Kind.BOOL,
         // 4.2 (names, numbers and the apps chosen for reading stay on the phone)
         "taps_control" to Kind.STRING, "web_answers" to Kind.BOOL, "blur_faces" to Kind.BOOL,
         "parking_photo" to Kind.BOOL, "imperial_units" to Kind.BOOL, "clip_ring" to Kind.BOOL,
         // 4.3.0: the microphone choice and the experiments (Settings › Advanced); 4.4.0 cut the audio in the chat request
         "mic_choice" to Kind.STRING,
-        *Experiment.values().map { it.key to Kind.BOOL }.filter { it.first != "clip_ring" && it.first != "live_burst" && it.first != "blur_faces" && it.first != "live_sharpen_live" }.toTypedArray(),
+        *Experiment.values().map { it.key to Kind.BOOL }.filter { it.first != "clip_ring" && it.first != "blur_faces" }.toTypedArray(),
         // Privacy
         "app_lock" to Kind.BOOL, "lock_after" to Kind.INT, "secure_window" to Kind.BOOL, "hide_keys" to Kind.BOOL,
-        // 4.5.0 (version 2): Settings › Advanced › Fine-tuning, the preset it came from, and the photo copy switch
-        *Knob.values().filter { it.keyOverride == null }.map { it.key to Kind.INT }.toTypedArray(),
-        "tune.preset" to Kind.STRING, "enhance_every_photo" to Kind.BOOL,
+        // 4.5.0 (version 2): Settings › Advanced › Fine-tuning and the photo copy switch. 4.6.0: only the 9 rows that are
+        // left; a 4.5.0 file's other tune.* values and its preset are ignored on reading (they are fixed now).
+        *Knob.rows.map { it.key to Kind.INT }.toTypedArray(),
+        "enhance_every_photo" to Kind.BOOL,
     )
 
     /** Keys that are never written, even if someone adds them to the whitelist by mistake. */

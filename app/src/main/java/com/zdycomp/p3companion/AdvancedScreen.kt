@@ -109,7 +109,7 @@ class AdvancedScreen(private val a: MainActivity) : Screen {
     }
 
     private fun logText(): String {
-        val lines = a.glasses.logLines(Tuning.now[Knob.G2].takeIf { it > 0 } ?: Int.MAX_VALUE)
+        val lines = a.glasses.logLines(Tuning.reportLines())
         return if (lines.isEmpty()) "Nothing yet." else redact(lines.joinToString("\n"))
     }
 

@@ -15,14 +15,17 @@ import java.util.concurrent.Executors
 
 /**
  * 4.1: the Android side of [BurstSR]. "Burst photo" takes [Prefs.burstCount] Bluetooth photos one after
- * another (about 6 s each; hold still), then aligns and combines them off the main thread; "Sharp
- * snapshot" does the same at once with the last 16 live-view pictures. Each result is a separate
- * "-burst" JPEG next to the originals, which are kept, with a comment that says exactly what was done
- * (Gallery › Details shows it). The 4.0 single-photo enhance is unchanged.
+ * another (about 6 s each; hold still), then aligns and combines them off the main thread; the Sharp shot
+ * (4.6.0: always on, the "dynamic shot") does the same at once with the last live-view pictures. Each result is a
+ * separate JPEG next to the originals, which are kept, with a comment that says exactly what was done
+ * (Gallery › Details shows it).
  */
 object BurstCapture {
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor { r -> Thread(r, "p3-burst").apply { isDaemon = true } }
+
+    /** Where a result goes: the new picture (or null) and a line to show or say. Main thread. */
+    fun interface Done { fun done(uri: Uri?, line: String) }
 
     @Volatile var running = false; private set
     /** "Burst photo 2 of 4…", for the screen; null when idle. */
@@ -52,7 +55,8 @@ object BurstCapture {
                 if (shots.size < 2) { running = false; status = null; done(null, "The glasses sent only ${shots.size} of $n photos, so there's nothing to combine."); return }
                 step("Combining ${shots.size} photos…")
                 glasses.addLog("Burst photo: ${shots.size} photos in ${(SystemClock.elapsedRealtime() - t0) / 1000} s; combining")
-                combine(app, prefs, shots.map { decodePhoto(app, it) }, BurstSR.Source.JPEG, live = false, rotation = 0) { uri, line ->
+                val uris = shots.toList()
+                combine(app, prefs, { uris.map { decodePhoto(app, it) } }, BurstSR.Source.JPEG, live = false, rotation = 0) { uri, line ->
                     running = false; status = null
                     glasses.addLog(line)
                     done(uri, if (uri != null) "Burst photo saved: ${line.substringAfter("saved: ", line)}" else line)
@@ -68,16 +72,16 @@ object BurstCapture {
         next()
     }
 
-    /** Combines live-view frames (ARGB, all [w]×[h]) right away. */
-    fun liveBurst(context: Context, frames: List<IntArray>, w: Int, h: Int, rotation: Int, done: (Uri?, String) -> Unit) {
+    /** 4.6.0 Sharp shot: combines [count] live-view pictures, which [load] gives as ARGB on the worker thread, right away. */
+    fun liveBurst(context: Context, load: () -> List<Frame>, count: Int, rotation: Int, done: Done) {
         val app = context.applicationContext
-        if (running) { done(null, "A burst is already running."); return }
-        if (frames.size < 2) { done(null, "Live view hasn't shown enough pictures yet."); return }
+        if (running) { done.done(null, "A Sharp shot is already being made."); return }
+        if (count < 2) { done.done(null, "Live view hasn't shown enough pictures yet."); return }
         running = true
-        status = "Sharp snapshot: combining ${frames.size} live pictures…"
-        combine(app, Prefs(app), frames.map { Frame(it, w, h) }, BurstSR.Source.H264, live = true, rotation = rotation) { uri, line ->
+        status = "Sharp shot: combining $count live pictures…"
+        combine(app, Prefs(app), load, BurstSR.Source.H264, live = true, rotation = rotation) { uri, line ->
             running = false; status = null
-            done(uri, line)
+            done.done(uri, line)
         }
     }
 
@@ -92,12 +96,13 @@ object BurstCapture {
         Frame(px, bmp.width, bmp.height).also { bmp.recycle() }
     }.getOrNull()
 
-    private fun combine(app: Context, prefs: Prefs, raw: List<Frame?>, source: BurstSR.Source, live: Boolean, rotation: Int, done: (Uri?, String) -> Unit) {
+    private fun combine(app: Context, prefs: Prefs, load: () -> List<Frame?>, source: BurstSR.Source, live: Boolean, rotation: Int, done: (Uri?, String) -> Unit) {
         val scale = 2
         val album = prefs.albumName
         work.execute {
             val t0 = SystemClock.elapsedRealtime()
             val res = runCatching {
+                val raw = load()
                 val first = raw.firstOrNull { it != null } ?: error("no picture could be read")
                 // Only frames of the same size combine (the glasses always send one size; this is a guard).
                 val frames = raw.filterNotNull().filter { it.w == first.w && it.h == first.h }
@@ -108,24 +113,26 @@ object BurstCapture {
                 val label = BurstSR.label(sr.used, sr.w, sr.h, first.w, first.h, live) +
                     String.format(Locale.US, " on the phone (aligned and combined, effective frames %.1f)", sr.meanNeff)
                 val jpeg = PhotoEnhancer.jpeg(bmp, label)
-                val name = "P3_" + (if (live) "LIVE" else "IMG") + "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + "-burst${sr.used}.jpg"
+                val name = "P3_" + (if (live) "SHOT" else "IMG") + "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) +
+                    (if (live) "-sharp${sr.used}.jpg" else "-burst${sr.used}.jpg")
                 val uri = PhotoEnhancer.save(app.contentResolver, jpeg, name, album, bmp.width, bmp.height)
-                val line = (if (live) "Sharp snapshot" else "Burst photo") + " saved: ${bmp.width}×${bmp.height} from ${frames.size} × ${first.w}×${first.h} in " +
+                val line = (if (live) "Sharp shot" else "Burst photo") + " saved: ${bmp.width}×${bmp.height} from ${frames.size} × ${first.w}×${first.h} in " +
                     "${SystemClock.elapsedRealtime() - t0} ms, ${jpeg.size / 1024} KB, $name (originals kept). ${sr.report}"
                 bmp.recycle()
                 uri to line
             }
             main.post {
                 res.onSuccess { (u, line) -> done(u, line) }
-                    .onFailure { e -> done(null, (if (live) "Sharp snapshot" else "Burst photo") + " failed: ${e.message ?: e.javaClass.simpleName}") }
+                    .onFailure { e -> done(null, (if (live) "Sharp shot" else "Burst photo") + " failed: ${e.message ?: e.javaClass.simpleName}") }
             }
         }
     }
 }
 
 /**
- * 4.1: the last [capacity] live-view pictures as ARGB, kept while live view shows, so a sharp snapshot
- * has zero shutter lag. Filled on the main thread from the TextureView ([add]).
+ * 4.1: the last [capacity] live-view pictures as ARGB, kept while live view shows, so a Sharp shot has zero
+ * shutter lag. Filled on the main thread from the TextureView ([add]); 4.6.0: only for the plain picture (the
+ * sharpened one keeps its own copies off the main thread, [LiveSharpener]).
  */
 class LiveRing(val capacity: Int = 16) {
     private val frames = ArrayList<IntArray>(capacity)

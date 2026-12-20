@@ -125,7 +125,7 @@ enum class HwAction(val label: String) {
     VOICE_CHAT_TOGGLE("Start or stop voice chat"),
     TAKE_PHOTO("Take a photo"),
     BURST_PHOTO("Burst photo (sharpest)"),
-    SHARP_SNAPSHOT("Sharp snapshot from live view"),
+    SHARP_SNAPSHOT("Sharp shot from live view"),
     LIVE_VIEW("Open or close live view"),
     REPEAT_LAST("Say the last answer again (or stop talking)"),
     VOLUME_UP("Volume up"),

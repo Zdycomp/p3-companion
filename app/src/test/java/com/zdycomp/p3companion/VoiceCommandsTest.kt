@@ -99,6 +99,12 @@ class VoiceCommandsTest {
         assertEquals("18", VoiceCommands.match("Wake me up at 6 p.m.")?.slots?.get("h"))
     }
 
+    @Test fun sharpShotPhrases() {
+        // 4.6.0: the Sharp shot ("dynamic shot") from live view.
+        for (t in listOf("take a sharp shot", "sharp shot", "dynamic shot", "get me a dynamic shot", "grab the sharp shot"))
+            assertEquals(t, "glasses.sharp_snapshot", VoiceCommands.match(t)?.id)
+    }
+
     @Test fun moreSlots() {
         assertEquals("5400", VoiceCommands.match("set a timer for 1 hour and 30 minutes")?.slots?.get("dur"))
         assertEquals("30", VoiceCommands.match("timer 30 seconds")?.slots?.get("dur"))
