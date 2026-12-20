@@ -1,5 +1,63 @@
 # Changelog
 
+## 4.6.0 (versionCode 28)
+
+Rick's asks (Dec 20): "Sharpen the image whatever way you can ... let's make it a dynamic shot", and "make the
+settings count and stop using so many different parameters and so many different options."
+
+**Sharper pictures** (measured on a 320x240 test scene through a simulated H.264 stream; numbers are PSNR dB /
+SSIM / MTF50 in cycles per pixel, higher is better; see `SharpenTest.kt`)
+- Live view: the decoder hands pictures to the app. Each is cleaned, edge-sharpened with a noise and halo limit
+  (`LiveClear.kt`), then drawn with a bicubic GPU shader (Android 13+). 4.5.0 plain stretch 20.09 / 0.793 / 0.245,
+  now 21.18 / 0.836 / 0.390. Grain in flat areas 2.4 (old live sharpen 8.8). Over 28 ms a picture for 3 s turns it
+  off and logs why.
+- Sharp shot ("dynamic shot"): button plus voice command, last 12 live pictures (8/12/16) into one 640x480 picture in
+  the gallery, time logged. 16 pictures: 23.23 / 0.883 / 0.487 (4.5.0: 23.11 / 0.881 / 0.481), and about 2.5x
+  faster on the same test (0.3 s against 0.8 s on a PC). From 320x240 on a PC: 8 pictures 0.55 s, 12 0.64 s,
+  16 0.77 s.
+- Photo and snapshot Enhance: noise-matched denoise, Lanczos 2x, 10 rounds of deblur for the camera's own blur, halo
+  clamp. Photo 18.70 / 0.729 / 0.178 to 19.35 / 0.743 / 0.255. Snapshot ("2x + Sharpen" 20.69 / 0.812 / 0.265) to
+  22.13 / 0.853 / 0.422. On by default for the saved copy; the original is always kept.
+- AI: "What am I looking at" takes a new photo by default; from live view it gets a clean 2x picture, JPEG 90, no
+  extra sharpening.
+- Dropped: CLAHE as a default, the snapshot "2x + Sharpen" path, and the old screen-space live sharpen.
+- Tried and not shipped: merging several live pictures into each shown picture. It gave no gain in the test (the
+  stream's own motion compensation already does it), so live view stays single-picture.
+
+**Fewer settings**
+- Fine-tuning: 74 rows and 4 presets down to 9 rows (below). The other values are fixed at their 4.5.0 defaults.
+- Removed: presets (Default, Fast, Reliable, Battery saver) and the P3T1 share code. Reports no longer end with a code.
+  Old backups and settings files still restore; removed keys are skipped.
+- The 9 rows: pause that ends a question (0.9 s), keep the glasses' mic ready (Off), mic beep (Off), "What am I
+  looking at" uses (a new photo; was the live picture when live view is open), sharpen live view (On, new), Sharp shot pictures (12, new), give up on an answer
+  (Off), background taps (On), log detail (Normal; Detailed keeps 2,000 lines and 300 in the report).
+- Fixed values (old row, what it did, value; each is the 4.5.0 default):
+  - Voice: V1 glasses' mic wait 6 s, V3 pause ends a chat turn 800 ms, V4 nothing said, question 8 s, V5 nothing said,
+    chat 12 s, V6 longest question 20 s, V7 phone pause 700 ms, V8 recognizer start wait 4 s, V9 rest between listens
+    300 ms, V10 command when heard 350 ms, V11 voice chat idle 1 min, V12 chat misses 3, V13 chat stall 4 s, V14 mic
+    rest 10 min, V15 spare battery below 20%, V18 interrupt Normal, V19 echo tail 500 ms, V21 glasses' mic path Data
+    link, V22 call audio first sound 4 s, V23 call audio settle 500 ms, V24 mic on key press On.
+  - AI: A1 STT budget 6 s, A2 busy retry wait 1 s, A3 audio to Gemini Automatic, A4 transcription model Automatic, A5
+    Gemini thinking Lowest, A6 Claude effort Low, A12 Claude thinking Adaptive, A13 Claude caching On, A7 reuse
+    connection 10 s, A8 warm-up On, A9 second copy after 2.5 s, A11 photo question limit 60 s.
+  - Speech: S2 silence before speaking Off, S3 start speaking after Normal, S4 phone voice after a failure 1 min.
+  - Live view: L1 reopen live view after 4 s, L2 no picture after 9 s, L3 live close/open wait 1.5 s, L6 photo wait 12
+    s, L7 photo patience Normal, L10 save that keeps 30 s, L11 look with me ends 2 min.
+  - Buttons: B1 rear wait 350 ms, B2 rear window 1000 ms, B2M one tap within 300 ms, B3 listen on tap at once On, B4
+    voice button ignore 5 s, B4D one press within 1000 ms, B5 claim clip 400 ms, B6 settle after connect 3 s.
+  - Connection: C1 reconnect for 3 min, C2 reconnect pace Normal, C3 hands-free wait 4 s, C3E then wait 1.5 s, C4
+    connect try limit Off, C4S skip sdp-insecure Off, C5 battery every 10 min, C6 lock grace 10 min, C7 link
+    keep-awake 2 s.
+  - Device check: G4 step wait 120 s, G5 live view passes at 20 fps, G5W live view measured for 10 s, G6 reconnect
+    passes within 10 s.
+  - Removed outright: L5 (old live sharpen rate), L9 (burst photo count, now 4), G1 and G2 (log lines kept and in the
+    report; now follow log detail: 400 / 80, or 2,000 / 300).
+- Also removed: Live view "Sharpen snapshots", "Snapshots at 2x size", "Enhance snapshots" (snapshots are always
+  enhanced at 2x); the hidden enhance strength and scale (fixed); Experiments "Sharpen live view" and "Keep the last 16
+  live pictures" (built in now). "Save a sharpened copy of each photo" is now on by default.
+- Device check: P10 needs a Sharp shot and fails it over 3 s. No separate "Sharpness check": without a printed chart
+  there is no honest pass or fail, and the Sharp shot time is the measured part.
+
 ## 4.5.0 (versionCode 27)
 
 Rick's ask (Dec 13): make every P3 feature work, use every resource, and add settings that make fine-tuning easier.

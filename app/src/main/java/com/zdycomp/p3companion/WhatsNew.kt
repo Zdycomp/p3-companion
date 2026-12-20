@@ -2,15 +2,23 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.5.0"
+    const val VERSION = "4.6.0"
 
     val headlines = listOf(
-        "New: Settings › Advanced › Fine-tuning. Every timing the app uses, in 7 groups, with presets and a code you can share",
-        "The Device check now measures almost every step itself, and says which ones you marked by hand",
-        "Faster, steadier voice: the glasses' mic opens on the press, the link stays awake while it streams, and taps work in the background",
+        "Sharper live view: each picture is cleaned and sharpened, then enlarged with a smooth GPU filter",
+        "New: the Sharp shot button (or say \"sharp shot\"). It combines the last 12 live pictures into one 2x picture in your gallery",
+        "Fine-tuning is down to 9 settings. Everything else is fixed at the values that work",
     )
 
     val details = listOf(
+        "4.6.0" to listOf(
+            "Live view: each picture is cleaned (less blockiness and grain) and its edges are sharpened, without the white halos of before, then enlarged with a bicubic GPU filter (Android 13 and up). If the phone can't keep up, it turns this off by itself, says so once and writes why in the log.",
+            "Sharp shot: a button in live view, or say \"sharp shot\" or \"dynamic shot\". It combines the last 12 live pictures (8, 12 or 16 in Fine-tuning) into one 640x480 picture and saves it to the gallery. Hold still for a second first. The log shows how long it took.",
+            "Photos and snapshots: the enhanced copy now removes grain matched to the picture's own noise, enlarges it 2x and undoes the camera's own blur. It is on by default, and the original is always kept. Snapshots are always enhanced; the \"Sharpen\", \"2x size\" and \"Enhance\" snapshot switches are gone.",
+            "\"What am I looking at\" takes a new photo by default. When it uses live view, the AI gets a clean 2x picture with no extra sharpening.",
+            "Fine-tuning has 9 settings: pause that ends a question, keep the mic ready, mic beep, what \"What am I looking at\" uses, sharpen live view, Sharp shot pictures, the answer time limit, background taps and log detail. The other 65 are fixed at their old defaults. Presets and the share code are gone. Old settings files still load; removed values are skipped.",
+            "Device check: the live view step waits for a Sharp shot and fails it if it takes over 3 seconds.",
+        ),
         "4.5.0" to listOf(
             "Fine-tuning (Settings › Advanced): voice and mic, AI, speech, live view, buttons, connection and logging. Pick a preset (Default, Fast, Reliable, Battery saver), reset a group or everything, and share or paste a code. Shared logs and the Device check report start with the values you changed.",
             "Device check: the reconnect needs a real drop, the glasses' mic shows what Gemini wrote down, the rear button and talking over an answer are tested with a long reading, and photos, translations, commands, memory, the inspection log, face blur, the alert and the app lock are checked from the log. A new step tests hold to talk.",
