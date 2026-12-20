@@ -108,15 +108,7 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         get() = ViewMath.normRotation(sp.getInt("live_rotation", 0))
         set(v) = sp.edit().putInt("live_rotation", ViewMath.normRotation(v)).apply()
 
-    /** Sharpen snapshots (a light unsharp mask on the saved copy; the live picture is never touched). */
-    var liveSharpen: Boolean
-        get() = sp.getBoolean("live_sharpen", false)
-        set(v) = sp.edit().putBoolean("live_sharpen", v).apply()
-
-    /** Save snapshots at twice the native size (smooth scaling). */
-    var liveUpscale: Boolean
-        get() = sp.getBoolean("live_upscale", false)
-        set(v) = sp.edit().putBoolean("live_upscale", v).apply()
+    // 4.6.0: "live_sharpen" and "live_upscale" (snapshot switches) are gone: every snapshot gets the new Enhance.
 
     /** Recordings from live view include the phone's mic. */
     var liveRecordAudio: Boolean
@@ -281,20 +273,9 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
 
     // ---------- 4.0: sharper pictures and the flashlight ----------
 
-    /** Save an enhanced copy (denoised, 2× upscaled, sharpened) next to every Bluetooth photo; the original is kept. */
-    var enhancePhotos: Boolean
-        get() = sp.getBoolean("enhance_photos", true)
-        set(v) = sp.edit().putBoolean("enhance_photos", v).apply()
+    // 4.6.0: "enhance_photos" (Enhance snapshots) is gone: snapshots are always enhanced; photos have enhanceEveryPhoto.
 
-    /** How strong the enhancement is, 0..1 (0.6 = natural). */
-    var enhanceStrength: Float
-        get() = sp.getFloat("enhance_strength", ImageEnhance.DEFAULT_STRENGTH).coerceIn(0f, 1f)
-        set(v) = sp.edit().putFloat("enhance_strength", v.coerceIn(0f, 1f)).apply()
-
-    /** Upscale 2× (1280×960) or 3× (1920×1440). */
-    var enhanceScale: Int
-        get() = sp.getInt("enhance_scale", 2).let { if (it == 3) 3 else 2 }
-        set(v) = sp.edit().putInt("enhance_scale", if (v == 3) 3 else 2).apply()
+    // 4.6.0: "enhance_strength" and "enhance_scale" are gone (no screen set them): the new Enhance has one setting, 2×.
 
     /** Sharpen the live picture on the phone (a light 3×3 kernel); turns itself off below 25 fps. */
     var liveSharpenLive: Boolean

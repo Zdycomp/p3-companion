@@ -24,8 +24,8 @@ object SettingsBackup {
         "save_button_photos" to Kind.BOOL, "show_log" to Kind.BOOL,
         // Capture
         "shutter_sound" to Kind.BOOL, "vibrate_photo" to Kind.BOOL, "open_after" to Kind.BOOL, "self_timer" to Kind.INT,
-        "live_screen_on" to Kind.BOOL, "live_fill" to Kind.BOOL, "live_rotation" to Kind.INT, "live_sharpen" to Kind.BOOL,
-        "live_upscale" to Kind.BOOL, "live_record_audio" to Kind.BOOL,
+        "live_screen_on" to Kind.BOOL, "live_fill" to Kind.BOOL, "live_rotation" to Kind.INT,
+        "live_record_audio" to Kind.BOOL,
         // Gallery
         "gallery_sort" to Kind.STRING, "gallery_cols" to Kind.INT,
         // Assistant (never the keys)
@@ -35,7 +35,7 @@ object SettingsBackup {
         "voice_commands" to Kind.BOOL, "keep_snapshots" to Kind.BOOL,
         // 4.0
         "gemini_voice_on" to Kind.BOOL, "gemini_voice" to Kind.STRING, "gemini_stt" to Kind.BOOL, "hold_to_talk" to Kind.BOOL,
-        "gemini_tts_model" to Kind.STRING, "enhance_photos" to Kind.BOOL, "enhance_strength" to Kind.FLOAT, "enhance_scale" to Kind.INT,
+        "gemini_tts_model" to Kind.STRING,
         "live_sharpen_live" to Kind.BOOL,
         // 4.1 (the learned touch codes and Gemini's format answer stay with these glasses and this key)
         "gesture_map" to Kind.STRING, "barge_in" to Kind.BOOL,

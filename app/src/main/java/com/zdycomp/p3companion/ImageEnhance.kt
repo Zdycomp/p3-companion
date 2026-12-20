@@ -4,37 +4,126 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * 4.0: the on-phone picture enhancement for Bluetooth photos and live-view snapshots, in plain Kotlin on
- * ARGB [IntArray] pixels so the JVM tests run exactly the code the app runs (no Bitmap, no java.awt).
- * Call it off the main thread.
+ * The on-phone picture enhancement for Bluetooth photos and live-view snapshots, in plain Kotlin on ARGB [IntArray]
+ * pixels so the JVM tests run exactly the code the app runs (no Bitmap, no java.awt). Call it off the main thread.
  *
- * The glasses only ever send 640×480 over Bluetooth (and 320×240 live), so this can't add detail the
- * camera never sent. It makes what is there look its best on a phone screen: a light edge-keeping
- * denoise (JPEG blocks and sensor grain), a Lanczos-3 upscale to 2× (or 3×), an adaptive unsharp mask
- * that sharpens edges but not noise and doesn't draw halos, and a touch of contrast and colour.
+ * 4.6.0 (p3-sharpen-2026-12-20 BENCH §6.1): the 4.0 chain (a fixed bilateral that wiped faint text, then a 3×3
+ * unsharp at the wrong scale) came out a little softer than a plain bicubic upscale. Now, on the brightness only:
+ * deblock if the picture is blocky, a denoise matched to the measured noise, Lanczos-3 to 2×, then Richardson-Lucy
+ * that undoes the camera's own blur (a Gaussian of [psf] source px: 1.2 for a photo, 0.6 for a live picture), held
+ * within each pixel's neighbourhood range so it draws no halos. Colour is upscaled by Lanczos. The glasses only send
+ * 640×480 (320×240 live), so nothing is invented: this undoes blur, grain and block edges.
  */
 object ImageEnhance {
 
     class Image(val px: IntArray, val w: Int, val h: Int)
 
-    /** The whole pipeline. [scale] 2 or 3; [strength] 0..1 (0.6 is the default "natural" look). */
-    fun enhance(px: IntArray, w: Int, h: Int, scale: Int = 2, strength: Float = DEFAULT_STRENGTH): Image {
+    /** The whole pipeline: [scale]× (2 is all the detail holds), [psf] the source blur, [live] a 4×4-block H.264 picture. */
+    fun enhance(px: IntArray, w: Int, h: Int, scale: Int = 2, psf: Double = PSF_PHOTO, live: Boolean = false,
+                iters: Int = RL_ITERS, denoise: Double = DENOISE_RANGE): Image {
         require(w > 0 && h > 0 && px.size >= w * h) { "bad image" }
-        val s = strength.coerceIn(0f, 1f)
         val k = scale.coerceIn(1, 4)
-        val clean = if (s > 0f) bilateral3(px, w, h, sigmaRange = 6f + 14f * s) else px.copyOf(w * h)
-        val big = if (k > 1) upscale(clean, w, h, w * k, h * k) else clean
-        val bw = w * k
-        val bh = h * k
-        val sharp = if (s > 0f) unsharp(big, bw, bh, amount = 0.35f + 0.9f * s, threshold = 2f + 2f * (1 - s)) else big
-        val toned = if (s > 0f) tone(sharp, contrast = 1f + 0.08f * s, saturation = 1f + 0.12f * s) else sharp
-        return Image(toned, bw, bh)
+        val ycc = Ycc.of(px, w, h)
+        var y = ycc.y
+        // Block edges first (JPEG 8×8, H.264 4×4), only when they show.
+        if (w >= 16 && h >= 16) y = Deblock.run(y, live).plane
+        // A denoise matched to the measured noise (4.0 used a fixed 14 levels, which took faint strokes with it).
+        val noise = Sharpen.noise(y.v, w, h)
+        if (noise > DENOISE_ABOVE && denoise > 0) y = bilateral(y, (denoise * noise).toFloat())
+        val bw = w * k; val bh = h * k
+        val up = if (k > 1) lanczos(y, bw, bh) else y
+        val cb = if (k > 1) lanczos(ycc.cb, bw, bh) else ycc.cb
+        val cr = if (k > 1) lanczos(ycc.cr, bw, bh) else ycc.cr
+        // Richardson-Lucy with the camera's blur on the big grid, then each pixel held in its neighbourhood's range.
+        val sharp = if (k > 1 || psf > 0.3) {
+            val rl = Deconv.rlTv(up, psf * k, iters, 0.0)
+            clampTo(rl, up, k, HALO)
+        } else up
+        val out = Ycc(sharp, cb, cr).toArgb()
+        return Image(tone(out, contrast = 1.03f, saturation = 1.05f), bw, bh)
     }
 
-    const val DEFAULT_STRENGTH = 0.6f
+    /**
+     * 4.6.0: the live picture as the AI gets it when no photo can be taken: block edges smoothed and Lanczos-3 to 2×,
+     * with no sharpening at all (sharpened letters grow false strokes, and the AI then reads them wrong).
+     */
+    fun forAi(px: IntArray, w: Int, h: Int): Image {
+        require(w > 0 && h > 0 && px.size >= w * h) { "bad image" }
+        val ycc = Ycc.of(px, w, h)
+        val y = if (w >= 16 && h >= 16) Deblock.run(ycc.y, true).plane else ycc.y
+        val out = Ycc(lanczos(y, 2 * w, 2 * h), lanczos(ycc.cb, 2 * w, 2 * h), lanczos(ycc.cr, 2 * w, 2 * h)).toArgb()
+        return Image(out, 2 * w, 2 * h)
+    }
+
+    /** 4.6.0: the camera's blur (bench "Calibrate"): σ in source px for a 640×480 photo and a 320×240 live picture. */
+    const val PSF_PHOTO = BurstSR.PSF_PHOTO
+    const val PSF_LIVE = BurstSR.PSF_LIVE
+    const val RL_ITERS = 10
+    const val HALO = 6f
+    const val DENOISE_ABOVE = 1.2
+    /** The bilateral's range is this many times the measured noise (3 kept SSIM up without eating 1-2 px strokes). */
+    const val DENOISE_RANGE = 3.0
+
+    /** Separable Lanczos-3 resize of a plane, edges repeated. */
+    fun lanczos(p: Plane, dw: Int, dh: Int): Plane {
+        val w = p.w; val h = p.h
+        val tx = taps(w, dw); val ty = taps(h, dh)
+        val mid = FloatArray(dw * h)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until dw) {
+                var a = 0f
+                val s0 = tx.start[x]
+                for (t in 0 until tx.n) a += tx.weights[x * tx.n + t] * p.v[row + (s0 + t).coerceIn(0, w - 1)]
+                mid[y * dw + x] = a
+            }
+        }
+        val out = FloatArray(dw * dh)
+        Sr.parallelRows(dh) { y ->
+            val s0 = ty.start[y]
+            val rows = IntArray(ty.n) { (s0 + it).coerceIn(0, h - 1) * dw }
+            for (x in 0 until dw) {
+                var a = 0f
+                for (t in 0 until ty.n) a += ty.weights[y * ty.n + t] * mid[rows[t] + x]
+                out[y * dw + x] = a
+            }
+        }
+        return Plane(dw, dh, out)
+    }
+
+    /** A 3×3 bilateral on one plane: neighbours count less the more they differ ([sigmaRange] levels). */
+    fun bilateral(p: Plane, sigmaRange: Float): Plane {
+        val w = p.w; val h = p.h
+        val o = Plane(w, h)
+        val inv = 1f / (2 * sigmaRange * sigmaRange)
+        val lut = FloatArray(256) { d -> exp(-(d * d) * inv) }
+        val sp = floatArrayOf(0.6065f, 1f, 0.6065f)
+        for (y in 0 until h) for (x in 0 until w) {
+            val c = p.v[y * w + x]
+            var s = 0f; var ws = 0f
+            for (dy in -1..1) {
+                val yy = (y + dy).coerceIn(0, h - 1) * w
+                for (dx in -1..1) {
+                    val q = p.v[yy + (x + dx).coerceIn(0, w - 1)]
+                    val wt = sp[dx + 1] * sp[dy + 1] * lut[min(255, abs(q - c).toInt())]
+                    s += wt * q; ws += wt
+                }
+            }
+            o.v[y * w + x] = s / ws
+        }
+        return o
+    }
+
+    /** Each pixel of [v] held within the (2·[k]+1)² range of [ref] ± [margin] levels. */
+    fun clampTo(v: Plane, ref: Plane, k: Int, margin: Float): Plane {
+        var lo = ref; var hi = ref
+        repeat(k) { lo = Sr.min3(lo); hi = Sr.max3(hi) }
+        return Plane(v.w, v.h, FloatArray(v.v.size) { i -> v.v[i].coerceIn(lo.v[i] - margin, hi.v[i] + margin) })
+    }
 
     // ---------------- Lanczos-3 resize ----------------
 
@@ -108,114 +197,9 @@ object ImageEnhance {
         return out
     }
 
-    // ---------------- denoise ----------------
 
-    /**
-     * A 3×3 bilateral filter: neighbours count less the more their colour differs ([sigmaRange] in 0..255
-     * levels), so grain and JPEG blocks smooth out while real edges stay sharp.
-     */
-    fun bilateral3(px: IntArray, w: Int, h: Int, sigmaRange: Float = 12f): IntArray {
-        val out = IntArray(w * h)
-        val spatial = floatArrayOf(0.6065f, 1f, 0.6065f) // exp(-d²/2) for d = 1, 0, 1 (σ = 1 px)
-        val lut = FloatArray(766) { d -> exp(-(d / 3.0).let { it * it } / (2.0 * sigmaRange * sigmaRange)).toFloat() }
-        for (y in 0 until h) for (x in 0 until w) {
-            val c = px[y * w + x]
-            val cr = (c shr 16) and 0xFF; val cg = (c shr 8) and 0xFF; val cb = c and 0xFF
-            var r = 0f; var g = 0f; var b = 0f; var sum = 0f
-            for (dy in -1..1) {
-                val yy = (y + dy).coerceIn(0, h - 1)
-                for (dx in -1..1) {
-                    val n = px[yy * w + (x + dx).coerceIn(0, w - 1)]
-                    val nr = (n shr 16) and 0xFF; val ng = (n shr 8) and 0xFF; val nb = n and 0xFF
-                    val diff = abs(nr - cr) + abs(ng - cg) + abs(nb - cb)
-                    val wt = spatial[dx + 1] * spatial[dy + 1] * lut[diff]
-                    r += wt * nr; g += wt * ng; b += wt * nb; sum += wt
-                }
-            }
-            out[y * w + x] = argb(r / sum, g / sum, b / sum)
-        }
-        return out
-    }
 
-    /** A 3×3 median per channel (an alternative denoise for salt-and-pepper noise). */
-    fun median3(px: IntArray, w: Int, h: Int): IntArray {
-        val out = IntArray(w * h)
-        val rs = IntArray(9); val gs = IntArray(9); val bs = IntArray(9)
-        for (y in 0 until h) for (x in 0 until w) {
-            var k = 0
-            for (dy in -1..1) for (dx in -1..1) {
-                val n = px[(y + dy).coerceIn(0, h - 1) * w + (x + dx).coerceIn(0, w - 1)]
-                rs[k] = (n shr 16) and 0xFF; gs[k] = (n shr 8) and 0xFF; bs[k] = n and 0xFF; k++
-            }
-            rs.sort(); gs.sort(); bs.sort()
-            out[y * w + x] = (0xFF shl 24) or (rs[4] shl 16) or (gs[4] shl 8) or bs[4]
-        }
-        return out
-    }
 
-    // ---------------- sharpen ----------------
-
-    /**
-     * Adaptive unsharp mask: the detail (pixel minus a 3×3 Gaussian blur of the brightness) is added back
-     * [amount] times, faded out for differences under [threshold] levels (noise stays as it is), and each
-     * result is held within its 3×3 neighbourhood's range plus a small margin, so edges get crisper
-     * without light or dark halos.
-     */
-    fun unsharp(px: IntArray, w: Int, h: Int, amount: Float = 0.8f, threshold: Float = 3f): IntArray {
-        val lum = FloatArray(w * h) { luma(px[it]) }
-        val out = IntArray(w * h)
-        val margin = 6
-        for (y in 0 until h) for (x in 0 until w) {
-            var blur = 0f
-            for (dy in -1..1) {
-                val yy = (y + dy).coerceIn(0, h - 1)
-                val wy = if (dy == 0) 2f else 1f
-                for (dx in -1..1) {
-                    val wx = if (dx == 0) 2f else 1f
-                    blur += wx * wy * lum[yy * w + (x + dx).coerceIn(0, w - 1)]
-                }
-            }
-            blur /= 16f
-            val c = px[y * w + x]
-            val d = lum[y * w + x] - blur
-            val ad = abs(d)
-            val gain = if (ad <= threshold) 0f else amount * ((ad - threshold) / (threshold * 2f)).coerceAtMost(1f)
-            if (gain == 0f) { out[y * w + x] = c or (0xFF shl 24); continue }
-            var minR = 255; var minG = 255; var minB = 255; var maxR = 0; var maxG = 0; var maxB = 0
-            for (dy in -1..1) for (dx in -1..1) {
-                val n = px[(y + dy).coerceIn(0, h - 1) * w + (x + dx).coerceIn(0, w - 1)]
-                val nr = (n shr 16) and 0xFF; val ng = (n shr 8) and 0xFF; val nb = n and 0xFF
-                if (nr < minR) minR = nr; if (nr > maxR) maxR = nr
-                if (ng < minG) minG = ng; if (ng > maxG) maxG = ng
-                if (nb < minB) minB = nb; if (nb > maxB) maxB = nb
-            }
-            val add = gain * d
-            val r = (((c shr 16) and 0xFF) + add).coerceIn((minR - margin).toFloat(), (maxR + margin).toFloat())
-            val g = (((c shr 8) and 0xFF) + add).coerceIn((minG - margin).toFloat(), (maxG + margin).toFloat())
-            val b = ((c and 0xFF) + add).coerceIn((minB - margin).toFloat(), (maxB + margin).toFloat())
-            out[y * w + x] = argb(r, g, b)
-        }
-        return out
-    }
-
-    /**
-     * The light 3×3 kernel for the live picture: centre 1 + 4·[amount], the four neighbours −[amount]
-     * (the live view runs the same kernel on the GPU; this is its reference).
-     */
-    fun sharpen3x3(px: IntArray, w: Int, h: Int, amount: Float = 0.5f): IntArray {
-        val out = IntArray(w * h)
-        val c0 = 1f + 4f * amount
-        for (y in 0 until h) for (x in 0 until w) {
-            val c = px[y * w + x]
-            val up = px[(y - 1).coerceAtLeast(0) * w + x]
-            val dn = px[(y + 1).coerceAtMost(h - 1) * w + x]
-            val lf = px[y * w + (x - 1).coerceAtLeast(0)]
-            val rt = px[y * w + (x + 1).coerceAtMost(w - 1)]
-            fun ch(sh: Int): Float = c0 * ((c shr sh) and 0xFF) - amount * (((up shr sh) and 0xFF) + ((dn shr sh) and 0xFF) + ((lf shr sh) and 0xFF) + ((rt shr sh) and 0xFF))
-            out[y * w + x] = argb(ch(16), ch(8), ch(0))
-        }
-        return out
-    }
 
     // ---------------- colour ----------------
 

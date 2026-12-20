@@ -1022,13 +1022,6 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
             ui.button("Reset zoom", Btn.TEXT, R.drawable.ic_restart, full = false) { zoom = 1f; panX = 0f; panY = 0f; applyTransform() },
         ).apply { setPadding(0, ui.dp(8), 0, 0) })
         if (p.liveRotation != 0) card.addView(ui.text("Turned ${p.liveRotation}°; snapshots are saved the same way.", Type.BODY_SMALL, s.onSurfaceVariant))
-        card.addView(ui.switchRow("Sharpen snapshots", "A light sharpening on the saved copy; the live picture isn't touched",
-            p.liveSharpen, R.drawable.ic_contrast) { p.liveSharpen = it })
-        card.addView(ui.switchRow("Snapshots at 2× size", "Smoothly upscaled, for example 640×480 from 320×240",
-            p.liveUpscale, R.drawable.ic_photo) { p.liveUpscale = it })
-        // 4.0: the full enhancement for snapshots, and sharpening of the live picture itself.
-        card.addView(ui.switchRow("Enhance snapshots", "Snapshots only: denoised, Lanczos ${p.enhanceScale}× upscaled and sharpened; replaces the two above",
-            p.enhancePhotos, R.drawable.ic_auto_awesome) { p.enhancePhotos = it })
         if (p.experiment(Experiment.RECORD_LIVE)) card.addView(ui.switchRow("Record with the phone's mic", "Adds sound from the phone to recordings (the glasses can't send sound while streaming)",
             p.liveRecordAudio, R.drawable.ic_mic) { on -> if (on) a.withMic { p.liveRecordAudio = true } else p.liveRecordAudio = false })
         box.addView(card)
@@ -1369,12 +1362,6 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
         val p = a.prefs
         val album = p.albumName
         val rotation = p.liveRotation
-        val upscale = p.liveUpscale
-        val sharpen = p.liveSharpen
-        // 4.0: "Enhance photos" runs the full pipeline on snapshots too (denoise, Lanczos-3 2× or 3×, adaptive sharpen).
-        val enhance = p.enhancePhotos
-        val enhanceScale = p.enhanceScale
-        val strength = p.enhanceStrength
         val resolver = a.contentResolver
         Thread {
             val result = runCatching {
@@ -1383,28 +1370,16 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
                     val m = Matrix().apply { postRotate(rotation.toFloat()) }
                     bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true).also { if (it !== bmp) bmp.recycle() }
                 }
-                var note: String? = null
-                if (enhance) {
-                    val sw = bmp.width
-                    val sh = bmp.height
-                    val out = PhotoEnhancer.enhance(bmp, enhanceScale, strength)
-                    bmp.recycle()
-                    bmp = out
-                    note = PhotoEnhancer.note(bmp.width, bmp.height, sw, sh, strength)
-                }
-                if (upscale && !enhance) bmp = Bitmap.createScaledBitmap(bmp, bmp.width * 2, bmp.height * 2, true).also { if (it !== bmp) bmp.recycle() }
-                if (sharpen && !enhance) {
-                    val w = bmp.width
-                    val h = bmp.height
-                    val px = IntArray(w * h)
-                    bmp.getPixels(px, 0, w, 0, 0, w, h)
-                    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    out.setPixels(ViewMath.unsharp(px, w, h), 0, w, 0, 0, w, h)
-                    bmp.recycle()
-                    bmp = out
-                }
+                // 4.6.0: every snapshot gets the new Enhance (deblock, noise-matched denoise, Lanczos 2×, deblur of the
+                // live picture's 0.6 px blur); 4.5.0's "2× + Sharpen" measured worse than doing nothing and is gone.
+                val sw = bmp.width
+                val sh = bmp.height
+                val out = PhotoEnhancer.enhance(bmp, live = !jpegOnly)
+                bmp.recycle()
+                bmp = out
+                val note = PhotoEnhancer.note(bmp.width, bmp.height, sw, sh)
                 saveSnapshot(resolver, bmp, album, note)
-                val size = "${bmp.width}×${bmp.height}" + if (note != null) ", enhanced" else ""
+                val size = "${bmp.width}×${bmp.height}, enhanced"
                 bmp.recycle()
                 size
             }

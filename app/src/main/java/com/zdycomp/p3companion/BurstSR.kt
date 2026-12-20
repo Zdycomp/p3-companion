@@ -86,6 +86,9 @@ class Affine(val a: DoubleArray, val cx: Double, val cy: Double) {
         return Affine(doubleArrayOf(i0, i1, -(i0 * a[2] + i1 * a[5]), i3, i4, -(i3 * a[2] + i4 * a[5])), cx, cy)
     }
 
+    /** 4.6.0: a pure shift (identity linear part), so resampling can use one set of weights for the whole picture. */
+    val isTranslation: Boolean get() = a[0] == 1.0 && a[1] == 0.0 && a[3] == 0.0 && a[4] == 1.0
+
     /** The angle of the linear part, in degrees. */
     val rotationDeg: Double get() = Math.toDegrees(kotlin.math.atan2(a[3] - a[1], a[0] + a[4]))
 
@@ -130,19 +133,23 @@ object Sr {
         val r = k.size / 2
         val w = p.w; val h = p.h
         val tmp = FloatArray(w * h)
+        // 4.6.0: the reflection only at the borders; the inside runs straight.
         parallelRows(h) { y ->
             val row = y * w
             for (x in 0 until w) {
                 var s = 0f
-                for (i in -r..r) s += k[i + r] * p.v[row + reflect(x + i, w)]
+                if (x >= r && x < w - r) { val b = row + x - r; for (i in 0..2 * r) s += k[i] * p.v[b + i] }
+                else for (i in -r..r) s += k[i + r] * p.v[row + reflect(x + i, w)]
                 tmp[row + x] = s
             }
         }
         val out = FloatArray(w * h)
         parallelRows(h) { y ->
+            val inside = y >= r && y < h - r
+            val rows = IntArray(2 * r + 1) { (if (inside) y + it - r else reflect(y + it - r, h)) * w }
             for (x in 0 until w) {
                 var s = 0f
-                for (i in -r..r) s += k[i + r] * tmp[reflect(y + i, h) * w + x]
+                for (i in 0..2 * r) s += k[i] * tmp[rows[i] + x]
                 out[y * w + x] = s
             }
         }
@@ -224,6 +231,40 @@ object Sr {
     fun parallelFor(n: Int, body: (Int) -> Unit) {
         if (threads == 1 || n <= 1) { for (i in 0 until n) body(i); return }
         pool.invokeAll((0 until n).map { i -> Callable { body(i) } }).forEach { it.get() }
+    }
+
+    /** 4.6.0: out(x) = p(x + (dx, dy)), Keys bicubic with one set of weights, edges clamped. */
+    fun shift(p: Plane, dx: Double, dy: Double, out: Plane = Plane(p.w, p.h)): Plane {
+        val w = p.w; val h = p.h
+        val ix = floor(dx).toInt(); val iy = floor(dy).toInt()
+        val fx = dx - ix; val fy = dy - iy
+        val wx = FloatArray(4) { keys(it - 1 - fx).toFloat() }; val wy = FloatArray(4) { keys(it - 1 - fy).toFloat() }
+        val tmp = FloatArray(w * h)
+        for (y in 0 until h) {
+            val r = y * w
+            for (x in 0 until w) {
+                var a = 0f
+                for (t in 0 until 4) a += wx[t] * p.v[r + (x + ix + t - 1).coerceIn(0, w - 1)]
+                tmp[r + x] = a
+            }
+        }
+        for (y in 0 until h) {
+            val r0 = (y + iy - 1).coerceIn(0, h - 1) * w; val r1 = (y + iy).coerceIn(0, h - 1) * w
+            val r2 = (y + iy + 1).coerceIn(0, h - 1) * w; val r3 = (y + iy + 2).coerceIn(0, h - 1) * w
+            for (x in 0 until w) out.v[y * w + x] = wy[0] * tmp[r0 + x] + wy[1] * tmp[r1 + x] + wy[2] * tmp[r2 + x] + wy[3] * tmp[r3 + x]
+        }
+        return out
+    }
+
+    /** 4.6.0: the 3×3 minimum and maximum of every pixel (edges clamped), separably. */
+    fun min3(p: Plane): Plane = ext3(p, true)
+    fun max3(p: Plane): Plane = ext3(p, false)
+    private fun ext3(p: Plane, lo: Boolean): Plane {
+        val w = p.w; val h = p.h; val t = FloatArray(w * h); val o = FloatArray(w * h)
+        for (y in 0 until h) { val r = y * w; for (x in 0 until w) { val a = p.v[r + max(0, x - 1)]; val b = p.v[r + x]; val c = p.v[r + min(w - 1, x + 1)]; t[r + x] = if (lo) min(a, min(b, c)) else max(a, max(b, c)) } }
+        for (y in 0 until h) { val ra = max(0, y - 1) * w; val rb = y * w; val rc = min(h - 1, y + 1) * w
+            for (x in 0 until w) { val a = t[ra + x]; val b = t[rb + x]; val c = t[rc + x]; o[rb + x] = if (lo) min(a, min(b, c)) else max(a, max(b, c)) } }
+        return Plane(w, h, o)
     }
 
     fun psnr(a: Plane, b: Plane, border: Int): Double {
@@ -447,26 +488,28 @@ object Lk {
     const val MAX_PIXELS = 40_000
     class Result(val warp: Affine, val rms: Double, val sumTx2: Double, val sumTy2: Double, val ok: Boolean, val model: Int)
 
-    private fun gradX(p: Plane) = Plane(p.w, p.h, FloatArray(p.w * p.h) { i -> val x = i % p.w; val y = i / p.w; 0.5f * (p.at(x + 1, y) - p.at(x - 1, y)) })
-    private fun gradY(p: Plane) = Plane(p.w, p.h, FloatArray(p.w * p.h) { i -> val x = i % p.w; val y = i / p.w; 0.5f * (p.at(x, y + 1) - p.at(x, y - 1)) })
+    private fun gradX(p: Plane): Plane {
+        val w = p.w; val o = FloatArray(w * p.h)
+        for (y in 0 until p.h) { val r = y * w; for (x in 0 until w) o[r + x] = 0.5f * (p.v[r + min(w - 1, x + 1)] - p.v[r + max(0, x - 1)]) }
+        return Plane(w, p.h, o)
+    }
+    private fun gradY(p: Plane): Plane {
+        val w = p.w; val o = FloatArray(w * p.h)
+        for (y in 0 until p.h) { val a = max(0, y - 1) * w; val b = min(p.h - 1, y + 1) * w; for (x in 0 until w) o[y * w + x] = 0.5f * (p.v[b + x] - p.v[a + x]) }
+        return Plane(w, p.h, o)
+    }
 
     /**
      * Registers [img] to [tpl] (both already blurred), starting from [init] (about the image centre).
      * [params] 6 = affine, 2 = translation. [cubic]: bicubic sampling (level 0) or bilinear.
      */
-    fun level(tpl: Plane, img: Plane, init: Affine, params: Int, iters: Int, cubic: Boolean, border: Int, gain: Float = 1f, offset: Float = 0f): Result {
+    fun level(tpl: Plane, img: Plane, init: Affine, params: Int, iters: Int, cubic: Boolean, border: Int, gain: Float = 1f, offset: Float = 0f,
+              maxPixels: Int = MAX_PIXELS): Result {
         val w = tpl.w; val h = tpl.h
         val cx = init.cx; val cy = init.cy
-        val tx = gradX(tpl); val ty = gradY(tpl)
-        // Pixels with a gradient above the 30th percentile, inside the border.
-        val mags = FloatArray(w * h)
-        var nm = 0
-        for (y in border until h - border) for (x in border until w - border) { val i = y * w + x; mags[nm++] = tx.v[i] * tx.v[i] + ty.v[i] * ty.v[i] }
-        val cut = Sr.percentile(mags, nm, 0.30)
-        val idx = IntArray(nm); var n = 0
-        for (y in border until h - border) for (x in border until w - border) { val i = y * w + x; if (tx.v[i] * tx.v[i] + ty.v[i] * ty.v[i] >= cut && (cut > 0 || tx.v[i] != 0f || ty.v[i] != 0f)) idx[n++] = i }
-        // At most MAX_PIXELS of them, evenly spread (tens of thousands already pin the shift far below 0.01 px).
-        if (n > MAX_PIXELS) { val step = n.toDouble() / MAX_PIXELS; for (k in 0 until MAX_PIXELS) idx[k] = idx[(k * step).toInt()]; n = MAX_PIXELS }
+        // 4.6.0: the template's gradients and chosen pixels are worked out once per template (every frame reuses them).
+        val tp = template(tpl, border, maxPixels)
+        val tx = tp.tx; val ty = tp.ty; val idx = tp.idx; val n = tp.n
         if (n < 3 * params) return Result(init, Double.MAX_VALUE, 0.0, 0.0, false, params)
         val sd = Array(n) { DoubleArray(params) }
         for (k in 0 until n) {
@@ -481,14 +524,24 @@ object Lk {
         val wt = DoubleArray(n) { 1.0 }
         var rms = 0.0
         var ok = true
+        val kx = FloatArray(4); val ky = FloatArray(4)
         for (it in 0 until iters) {
             var cnt = 0; var se = 0.0
+            // 4.6.0: a pure shift samples with one set of bicubic weights.
+            val shiftOnly = cubic && warp.isTranslation
+            val sx = floor(warp.tx).toInt(); val sy = floor(warp.ty).toInt()
+            if (shiftOnly) { val ffx = warp.tx - sx; val ffy = warp.ty - sy; for (t in 0 until 4) { kx[t] = Sr.keys(t - 1 - ffx).toFloat(); ky[t] = Sr.keys(t - 1 - ffy).toFloat() } }
             for (k in 0 until n) {
-                val i = idx[k]; val x = (i % w).toDouble(); val y = (i / w).toDouble()
+                val i = idx[k]; val xi = i % w; val yi = i / w; val x = xi.toDouble(); val y = yi.toDouble()
                 val fx = warp.mapX(x, y); val fy = warp.mapY(x, y)
                 if (fx < 1 || fy < 1 || fx > w - 2 || fy > h - 2) { valid[k] = false; continue }
                 valid[k] = true
-                val iv = (if (cubic) img.bicubic(fx, fy) else img.bilinear(fx, fy)) * gain + offset
+                val iv = (if (shiftOnly && xi + sx + 2 < w && yi + sy + 2 < h) {
+                    val b = (yi + sy - 1) * w + xi + sx - 1
+                    var a = 0f
+                    for (r in 0 until 4) { val o = b + r * w; a += ky[r] * (kx[0] * img.v[o] + kx[1] * img.v[o + 1] + kx[2] * img.v[o + 2] + kx[3] * img.v[o + 3]) }
+                    a
+                } else if (cubic) img.bicubic(fx, fy) else img.bilinear(fx, fy)) * gain + offset
                 e[k] = (iv - tpl.v[i]).toDouble()
                 se += e[k] * e[k]; cnt++
             }
@@ -525,6 +578,26 @@ object Lk {
         return Result(warp, rms, sx, sy, ok, params)
     }
 
+    private class Tpl(val tpl: Plane, val border: Int, val maxPixels: Int, val tx: Plane, val ty: Plane, val idx: IntArray, val n: Int)
+    private val tplCache = ArrayDeque<Tpl>()
+
+    /** Pixels with a gradient above the 30th percentile, inside the border, at most [maxPixels] spread evenly. */
+    private fun template(tpl: Plane, border: Int, maxPixels: Int): Tpl {
+        synchronized(tplCache) { tplCache.firstOrNull { it.tpl === tpl && it.border == border && it.maxPixels == maxPixels }?.let { return it } }
+        val w = tpl.w; val h = tpl.h
+        val tx = gradX(tpl); val ty = gradY(tpl)
+        val mags = FloatArray(w * h)
+        var nm = 0
+        for (y in border until h - border) for (x in border until w - border) { val i = y * w + x; mags[nm++] = tx.v[i] * tx.v[i] + ty.v[i] * ty.v[i] }
+        val cut = Sr.percentile(mags, nm, 0.30)
+        val idx = IntArray(nm); var n = 0
+        for (y in border until h - border) for (x in border until w - border) { val i = y * w + x; if (tx.v[i] * tx.v[i] + ty.v[i] * ty.v[i] >= cut && (cut > 0 || tx.v[i] != 0f || ty.v[i] != 0f)) idx[n++] = i }
+        if (n > maxPixels) { val step = n.toDouble() / maxPixels; for (k in 0 until maxPixels) idx[k] = idx[(k * step).toInt()]; n = maxPixels }
+        val t = Tpl(tpl, border, maxPixels, tx, ty, idx, n)
+        synchronized(tplCache) { tplCache.addFirst(t); while (tplCache.size > 8) tplCache.removeLast() }
+        return t
+    }
+
     /** λ_min/λ_max ≥ 1e-6 (Jacobi eigenvalues of the symmetric Hessian). */
     fun conditioned(hm: Array<DoubleArray>): Boolean {
         val ev = Linear.eigenvaluesSym(hm)
@@ -544,7 +617,8 @@ object Lk {
      * Full registration: [tpl] / [img] at level 0 (blurred σ 0.6), affine first, translation as the
      * fallback, from the translation [t0].
      */
-    fun register(tplPyr: List<Plane>, img: Plane, t0x: Double, t0y: Double, noise: Double, affine: Boolean = true): Result {
+    fun register(tplPyr: List<Plane>, img: Plane, t0x: Double, t0y: Double, noise: Double, affine: Boolean = true,
+                 maxPixels: Int = MAX_PIXELS, iters: Int = 20): Result {
         val imgPyr = pyramid(Sr.gauss(img, 0.6), tplPyr.size)
         fun run(params: Int): Result {
             var warp: Affine? = null
@@ -554,7 +628,7 @@ object Lk {
                 val cx = (t.w - 1) / 2.0; val cy = (t.h - 1) / 2.0
                 val f = 1.0 / (1 shl L)
                 warp = warp?.scaled(2.0, cx, cy) ?: Affine.translation(t0x * f, t0y * f, cx, cy)
-                val r = level(t, imgPyr[L], warp, params, 20, cubic = L == 0, border = max(2, 16 shr L))
+                val r = level(t, imgPyr[L], warp, params, iters, cubic = L == 0, border = max(2, 16 shr L), maxPixels = maxPixels)
                 if (!r.ok) return r
                 warp = r.warp
                 last = r
@@ -678,10 +752,14 @@ object Deconv {
             val ratio = Plane(w, h)
             Sr.parallelRows(h) { y -> for (i in y * w until (y + 1) * w) ratio.v[i] = zp.v[i] / max(hu.v[i], 1e-4f) }
             val corr = Sr.conv(ratio, k)
-            val tv = tvDiv(u)
             val next = FloatArray(n)
             val lt = lambdaTv.toFloat()
-            Sr.parallelRows(h) { y -> for (i in y * w until (y + 1) * w) next[i] = u.v[i] * corr.v[i] / max(1f - lt * tv[i], 0.5f) }
+            // 4.6.0: plain RL (λ 0) skips the TV term.
+            if (lambdaTv <= 0.0) Sr.parallelRows(h) { y -> for (i in y * w until (y + 1) * w) next[i] = u.v[i] * corr.v[i] }
+            else {
+                val tv = tvDiv(u)
+                Sr.parallelRows(h) { y -> for (i in y * w until (y + 1) * w) next[i] = u.v[i] * corr.v[i] / max(1f - lt * tv[i], 0.5f) }
+            }
             u = Plane(w, h, next)
         }
         return Plane(w, h, FloatArray(n) { 256f * u.v[it] - 1f })
@@ -762,6 +840,46 @@ object BackProject {
         }
     }
 
+    /** 1-D footprint of a shifted LR pixel: HR offsets from s·q and their overlaps (the same for every pixel of a shift). */
+    private fun taps1(t: Double, s: Int): Pair<IntArray, FloatArray> {
+        val cu = (t + 0.5) * s - 0.5; val half = s / 2.0
+        val j0 = floor(cu - half + 0.5).toInt(); val j1 = floor(cu + half + 0.5).toInt()
+        val js = ArrayList<Int>(); val ws = ArrayList<Float>()
+        for (j in j0..j1) { val ov = min(cu + half, j + 0.5) - max(cu - half, j - 0.5); if (ov > 1e-6) { js += j; ws += ov.toFloat() } }
+        return js.toIntArray() to ws.toFloatArray()
+    }
+
+    /** 4.6.0: [run]'s inner loop for a frame that is a pure shift (live pictures): one footprint for every pixel. */
+    private fun shiftBand(x: Plane, yk: Plane, tx: Double, ty: Double, wk: Plane?, s: Int, qy0: Int, qy1: Int, num: FloatArray, den: FloatArray) {
+        val hw = x.w; val hh = x.h; val lw = yk.w; val lh = yk.h
+        val (jx, wx) = taps1(tx, s); val (jy, wy) = taps1(ty, s)
+        var area = 0f
+        for (b in jy.indices) for (a in jx.indices) area += wx[a] * wy[b]
+        if (area <= 0f) return
+        val nx = jx.size; val ny = jy.size
+        val cols = IntArray(nx); val rows = IntArray(ny)
+        for (qy in qy0 until qy1) {
+            val yr = qy + ty
+            if (yr < -0.5 || yr > lh - 0.5) continue
+            for (b in 0 until ny) rows[b] = (s * qy + jy[b]).coerceIn(0, hh - 1) * hw
+            for (qx in 0 until lw) {
+                val xr = qx + tx
+                if (xr < -0.5 || xr > lw - 0.5) continue
+                val wq = wk?.bilinear(xr, yr) ?: 1f
+                if (wq <= 1e-3f) continue
+                for (a in 0 until nx) cols[a] = (s * qx + jx[a]).coerceIn(0, hw - 1)
+                var pred = 0f
+                for (b in 0 until ny) { val r = rows[b]; var acc = 0f; for (a in 0 until nx) acc += wx[a] * x.v[r + cols[a]]; pred += wy[b] * acc }
+                val e = yk.v[qy * lw + qx] - pred / area
+                val g = wq / area
+                for (b in 0 until ny) {
+                    val r = rows[b]; val gb = g * wy[b]
+                    for (a in 0 until nx) { val i = r + cols[a]; val c = gb * wx[a]; num[i] += c * e; den[i] += c }
+                }
+            }
+        }
+    }
+
     fun run(x0: Plane, frames: List<Plane>, warps: List<Affine>, weights: List<Plane?>, s: Int, iters: Int, step: Float = 1f): Plane {
         val hw = x0.w; val hh = x0.h
         var x = x0.copy()
@@ -777,6 +895,7 @@ object BackProject {
             for (k in frames.indices) for (phase in 0..1) Sr.parallelFor(bands / 2) { job ->
                 val band = 2 * job + phase
                 val yk = frames[k]; val iw = inv[k]; val wk = weights[k]
+                if (iw.isTranslation) { shiftBand(x, yk, iw.tx, iw.ty, wk, s, band * bandH, min(lh, (band + 1) * bandH), num, den); return@parallelFor }
                 for (qy in band * bandH until min(lh, (band + 1) * bandH)) for (qx in 0 until lw) {
                     val xr = iw.mapX(qx.toDouble(), qy.toDouble()); val yr = iw.mapY(qx.toDouble(), qy.toDouble())
                     if (xr < -0.5 || yr < -0.5 || xr > lw - 0.5 || yr > lh - 0.5) continue
@@ -821,11 +940,33 @@ object BurstSR {
         val oracleRef: Int? = null,
         /** Tests: keep the intermediate planes in [Result.stages]. */
         val keepStages: Boolean = false,
+        /**
+         * 4.6.0: the system blur (σ, LR px) to undo, fixed: the edge estimate ([Deconv.psfSigma]) read about half the
+         * real blur on the bench, so RL hardly sharpened. Null estimates it as before.
+         */
+        val psf: Double? = null,
+        /** 4.6.0: affine alignment (else translation only), LK pixels and iterations per level. */
+        val affine: Boolean = true,
+        val lkPixels: Int = Lk.MAX_PIXELS,
+        val lkIters: Int = 20,
+        /** 4.6.0: phase correlation before LK (live pictures are 33 ms apart: LK alone finds them, PC is the fallback). */
+        val phaseFirst: Boolean = true,
     ) {
         companion object {
             fun of(source: Source, scale: Int = 2) = when (source) {
+                // 4.6.0: the calibrated blur (1.2 photo px), all of it.
+                Source.JPEG -> Params(scale, nRl = 8, lambdaTv = 0.002, sigmaSysDefault = 0.55, psf = PSF_PHOTO, rlShare = 1.0)
+                // 4.6.0 Sharp shot: 2× (3× adds nothing a codec-limited stream holds), translation only (the pictures are 33 ms
+                // apart), 8 000 LK pixels and LK from no shift (phase correlation only when that fails), and the calibrated
+                // blur (0.6 live px = 1.2 px of the 2× picture) at full share. Measured on an H.264-like stream: as sharp as
+                // 4.5.0's (+0.1 dB) in about a third of the time.
+                Source.H264 -> Params(2, nRl = 6, lambdaTv = 0.004, sigmaSysDefault = PSF_LIVE, nBp = 6, psf = PSF_LIVE, rlShare = 1.0,
+                    affine = false, lkPixels = 8_000, lkIters = 8, phaseFirst = false)
+            }
+
+            /** 4.5.0's parameters (tests compare against them). */
+            fun legacy(source: Source, scale: Int = 2) = when (source) {
                 Source.JPEG -> Params(scale, nRl = 8, lambdaTv = 0.002, sigmaSysDefault = 0.55)
-                // Live frames come 16 at a time: fewer back-projection passes keep a sharp snapshot quick.
                 Source.H264 -> Params(scale, nRl = 6, lambdaTv = 0.004, sigmaSysDefault = 0.70, nBp = 6)
             }
         }
@@ -856,6 +997,11 @@ object BurstSR {
     const val SINGLE_RL_SIGMA = 0.5
     /** N_eff over which the multi-frame result fully replaces the single-frame one. */
     const val MULTI_RAMP = 1.5f
+    /** 4.6.0: the calibrated system blur (bench "Calibrate"): 1.2 px on a 640×480 photo, 0.6 px on a 320×240 live picture. */
+    const val PSF_PHOTO = 1.2
+    const val PSF_LIVE = 0.6
+    private const val LUT_N = 2048
+    private const val LUT_D2 = 12f
 
     /**
      * Super-resolves [frames] (ARGB, all [w]×[h]) by [Params.scale]. Never comes out worse than the
@@ -896,10 +1042,16 @@ object BurstSR {
                 warps[k] = p.oracle[k]; planes[k] = yk
                 infos += FrameInfo(k, true, "oracle", warps[k], 0.0, sr / sk); continue
             }
-            val pc = PhaseCorr.estimate(if (w > 400) Sr.down2(ref, false) else ref, if (w > 400) Sr.down2(yk, false) else yk)
-            if (pc.rho < 1.5) { infos += FrameInfo(k, false, "no reliable match (ρ %.2f)".format(Locale.US, pc.rho), null, 0.0, 1.0); continue }
+            fun phase(): PhaseCorr.Result = PhaseCorr.estimate(if (w > 400) Sr.down2(ref, false) else ref, if (w > 400) Sr.down2(yk, false) else yk)
             val f = if (w > 400) 2.0 else 1.0
-            val lk = Lk.register(tplPyr, yk, pc.dx * f, pc.dy * f, noise)
+            fun lkFrom(x: Double, y: Double) = Lk.register(tplPyr, yk, x, y, noise, p.affine, p.lkPixels, p.lkIters)
+            var lk: Lk.Result? = null
+            if (!p.phaseFirst) lk = lkFrom(0.0, 0.0).takeIf { it.ok && abs(it.warp.tx) <= w / 4.0 && abs(it.warp.ty) <= h / 4.0 }
+            if (lk == null) {
+                val pc = phase()
+                if (pc.rho < 1.5) { infos += FrameInfo(k, false, "no reliable match (ρ %.2f)".format(Locale.US, pc.rho), null, 0.0, 1.0); continue }
+                lk = lkFrom(pc.dx * f, pc.dy * f)
+            }
             if (!lk.ok || abs(lk.warp.tx) > w / 4.0 || abs(lk.warp.ty) > h / 4.0) {
                 infos += FrameInfo(k, false, "alignment failed", null, 0.0, 1.0); continue
             }
@@ -907,7 +1059,7 @@ object BurstSR {
             val (alpha, beta) = gainOffset(ref, yk, lk.warp)
             if (alpha !in 0.7..1.4) { infos += FrameInfo(k, false, "lighting changed (gain %.2f)".format(Locale.US, alpha), null, 0.0, alpha); continue }
             val matched = Plane(w, h, FloatArray(w * h) { (yk.v[it] * alpha + beta).toFloat() })
-            val fin = Lk.level(tplPyr[0], Sr.gauss(matched, 0.6), lk.warp, lk.model, 5, cubic = true, border = 16)
+            val fin = Lk.level(tplPyr[0], Sr.gauss(matched, 0.6), lk.warp, lk.model, 5, cubic = true, border = 16, maxPixels = p.lkPixels)
             val warp = if (fin.ok) fin.warp else lk.warp
             // §1.6.3 Cramér-Rao.
             val sumT = min(fin.sumTx2.takeIf { fin.ok } ?: lk.sumTx2, fin.sumTy2.takeIf { fin.ok } ?: lk.sumTy2)
@@ -944,6 +1096,9 @@ object BurstSR {
         val dens = Plane(hw, hh)
         val neffHr = Plane(hw, hh)
         val inv2s2 = (1.0 / (2 * sigK * sigK)).toFloat()
+        // 4.6.0: exp(−d²/2σ²) from a table over d² ∈ [0, 12] (taps are at most 2.5 px away): 44 M exp() calls were most of the gather.
+        val lutScale = (LUT_N - 1) / LUT_D2
+        val lut = FloatArray(LUT_N) { exp(-(it / lutScale) * inv2s2) }
         val order = kept.toIntArray()
         Sr.parallelRows(hh) { v ->
             val yr = (v + 0.5) / s - 0.5
@@ -969,7 +1124,8 @@ object BurstSR {
                             val qx = bx + i
                             if (qx < 0 || qx >= w) continue
                             val dx = (qx - px).toFloat()
-                            val om = wk * Deblock.confidence(qx, qy, g) * exp(-(dx * dx + dy * dy) * inv2s2)
+                            val d2 = dx * dx + dy * dy
+                            val om = if (d2 >= LUT_D2) 0f else wk * Deblock.confidence(qx, qy, g) * lut[(d2 * lutScale + 0.5f).toInt()]
                             num += om * pl.v[qy * w + qx]
                             den += om
                         }
@@ -982,13 +1138,14 @@ object BurstSR {
         }
         progress("Sharpening")
         // §1.9 PSF and RL-TV.
-        val sigSys = Deconv.psfSigma(ref) ?: p.sigmaSysDefault
+        val sigSys = p.psf ?: Deconv.psfSigma(ref) ?: p.sigmaSysDefault
         val single = meanNeff <= 1.5
         // Shift-and-add refined by back-projection through each sample's own pixel footprint.
         val zbp = if (kept.size >= 2 && p.nBp > 0) BackProject.run(z, kept.map { planes[it]!! }, kept.map { warps[it]!! },
             kept.map { if (it == r) null else weights[it] }, s, p.nBp, p.bpStep) else z
         // Light RL for what is left of the system blur beyond the pixel aperture the back-projection undid
         // (on a single frame: the whole blur of the gather, gently).
+        progress("Deconvolving")
         val sigH = if (zbp !== z) min(s * sqrt(max(sigSys * sigSys - 1.0 / 12, 0.0)) * p.rlShare, 1.0 * s)
             else min(s * sqrt(sigSys * sigSys + sigK * sigK), 1.0 * s)
         val nRl = if (single) 4 else p.nRl
@@ -996,24 +1153,26 @@ object BurstSR {
         val lam = (lam0 * (noise / 2) * sqrt(1 / meanNeff)).coerceIn(0.001, 0.02)
         val dec = if (sigH >= 0.3 && nRl > 0) Deconv.rlTv(zbp, sigH, nRl, lam) else zbp
         // Where no other frame adds samples, the reference alone: bicubic with a light RL (never worse than bicubic).
-        val single1 = Deconv.rlTv(bic, SINGLE_RL_SIGMA * s / 2.0, 4, 0.004)
+        progress("Blending")
+        // (4.6.0: skipped when every pixel has enough frames that it would get no weight.)
+        val needSingle = neffHr.v.any { it < 1f + MULTI_RAMP }
+        val single1 = if (needSingle) Deconv.rlTv(bic, SINGLE_RL_SIGMA * s / 2.0, 4, 0.004) else bic
         val ySr = Plane(hw, hh)
         val margin = 0.02f * 255
-        for (v in 0 until hh) for (u in 0 until hw) {
+        val zMin = Sr.min3(zbp); val zMax = Sr.max3(zbp)
+        val bMin = if (needSingle) Sr.min3(bic) else zMin; val bMax = if (needSingle) Sr.max3(bic) else zMax
+        Sr.parallelRows(hh) { v -> for (u in 0 until hw) {
             val i = v * hw + u
             var beta = ((neffHr.v[i] - 1) / 3f).coerceIn(0.3f, 0.9f)
             if (clustered) beta = min(beta, 0.3f)
             var y = zbp.v[i] + beta * (dec.v[i] - zbp.v[i])
-            var lo = Float.MAX_VALUE; var hi = -Float.MAX_VALUE
-            for (dy in -1..1) for (dx in -1..1) { val q = zbp.at(u + dx, v + dy); if (q < lo) lo = q; if (q > hi) hi = q }
-            y = y.coerceIn(lo - margin, hi + margin)
-            var f = single1.v[i]
-            var blo = Float.MAX_VALUE; var bhi = -Float.MAX_VALUE
-            for (dy in -1..1) for (dx in -1..1) { val q = bic.at(u + dx, v + dy); if (q < blo) blo = q; if (q > bhi) bhi = q }
-            f = f.coerceIn(blo - margin, bhi + margin)
+            y = y.coerceIn(zMin.v[i] - margin, zMax.v[i] + margin)
             val gamma = ((neffHr.v[i] - 1f) / MULTI_RAMP).coerceIn(0f, 1f)
-            ySr.v[i] = f + gamma * (y - f)
-        }
+            ySr.v[i] = if (gamma >= 1f) y else {
+                val f = single1.v[i].coerceIn(bMin.v[i] - margin, bMax.v[i] + margin)
+                f + gamma * (y - f)
+            }
+        } }
         if (p.keepStages) { stages["z"] = z; stages["bp"] = zbp; stages["dec"] = dec; stages["single"] = single1; stages["neff"] = neffHr }
         progress("Colour")
         // §1.10 chroma: weighted LR average with the same warps and weights, then guided upsample.
@@ -1030,7 +1189,7 @@ object BurstSR {
                 }
                 acc.v[y * w + x] = (num / den).toFloat()
             }
-            val pre = if (Quality.noise(acc) > 3) bilateral(acc) else acc
+            val pre = if (Sharpen.noise(acc.v, w, h) > 3) bilateral(acc) else acc
             return Guided.filter(ySr, Sr.bilinearUp(pre, s), 2 * s, 650.0)
         }
         val cb = chroma { it.cb }
@@ -1067,11 +1226,17 @@ object BurstSR {
         return alpha to (sy - alpha * sx) / n
     }
 
-    private fun gradMag2(p: Plane): Plane = Plane(p.w, p.h, FloatArray(p.w * p.h) { i ->
-        val x = i % p.w; val y = i / p.w
-        val gx = 0.5f * (p.at(x + 1, y) - p.at(x - 1, y)); val gy = 0.5f * (p.at(x, y + 1) - p.at(x, y - 1))
-        gx * gx + gy * gy
-    })
+    private fun gradMag2(p: Plane): Plane {
+        val w = p.w; val h = p.h; val o = FloatArray(w * h)
+        for (y in 0 until h) {
+            val r = y * w; val ra = max(0, y - 1) * w; val rb = min(h - 1, y + 1) * w
+            for (x in 0 until w) {
+                val gx = 0.5f * (p.v[r + min(w - 1, x + 1)] - p.v[r + max(0, x - 1)]); val gy = 0.5f * (p.v[rb + x] - p.v[ra + x])
+                o[r + x] = gx * gx + gy * gy
+            }
+        }
+        return Plane(w, h, o)
+    }
 
     /** §1.7 H.264 skip blocks: 16×16 macroblocks identical to the previous decoded frame. */
     fun skipBlocks(cur: IntArray, prev: IntArray, w: Int, h: Int): BooleanArray {
@@ -1099,7 +1264,11 @@ object BurstSR {
         val tw = (w + TILE - 1) / TILE; val th = (h + TILE - 1) / TILE
         val inside = BooleanArray(w * h)
         val warped = Plane(w, h)
-        Sr.parallelRows(h) { y ->
+        if (warp.isTranslation) {
+            // 4.6.0: a shift resamples with one set of bicubic weights.
+            Sr.shift(img, warp.tx, warp.ty, warped)
+            for (y in 0 until h) for (x in 0 until w) { val fx = x + warp.tx; val fy = y + warp.ty; inside[y * w + x] = fx >= 0 && fy >= 0 && fx <= w - 1 && fy <= h - 1 }
+        } else Sr.parallelRows(h) { y ->
             for (x in 0 until w) {
                 val i = y * w + x
                 val fx = warp.mapX(x.toDouble(), y.toDouble()); val fy = warp.mapY(x.toDouble(), y.toDouble())

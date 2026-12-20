@@ -11,6 +11,13 @@ import kotlin.math.cos
 import kotlin.math.sqrt
 
 class BurstSRTest {
+    /**
+     * 4.6.0: this scene has no lens blur (only the pixel aperture), so the algorithm tests here measure the blur as 4.5.0
+     * did ([BurstSR.Params.psf] null); the shipped parameters fix it at the real camera's 1.2 px (photo) and 0.6 px (live),
+     * which [SharpenTest] checks on a scene with that blur.
+     */
+    private val jpeg: BurstSR.Params = BurstSR.Params.of(BurstSR.Source.JPEG).copy(psf = null, rlShare = 0.7)
+
     private val scene = SynthScene(128, 128)
 
     @Test fun fftRoundTripAndKnownSpectrum() {
@@ -144,7 +151,7 @@ class BurstSRTest {
 
     @Test fun srBeatsBicubic() {
         val b = burst(8, 2.0, 5)
-        val res = BurstSR.superResolve(b.frames, 128, 128, BurstSR.Source.JPEG, BurstSR.Params.of(BurstSR.Source.JPEG).copy(tone = false))
+        val res = BurstSR.superResolve(b.frames, 128, 128, BurstSR.Source.JPEG, jpeg.copy(tone = false))
         val (sr, bic) = scores(b, res)
         println("SR %.2f dB, bicubic %.2f dB; ${res.report}".format(sr, bic))
         assertEquals(256, res.w); assertEquals(256, res.h)
@@ -152,7 +159,7 @@ class BurstSRTest {
         // And over the 4.0 single-frame enhance.
         val d = b.shifts[res.refIndex]
         val truth = scene.render(d[0], d[1], scale = 2, quantize = false)
-        val old = ImageEnhance.enhance(b.frames[res.refIndex], 128, 128, 2, 0.6f)
+        val old = LegacyEnhance.enhance(b.frames[res.refIndex], 128, 128, 2, 0.6f)
         val oldY = Ycc.of(old.px, old.w, old.h).y
         val oldPsnr = Sr.psnr(oldY, truth, 8)
         assertTrue("SR $sr vs 4.0 enhance $oldPsnr", sr >= oldPsnr + 1.0)
@@ -162,7 +169,7 @@ class BurstSRTest {
         val b = burst(8, 2.0, 5)
         val oracle = b.shifts.map { d -> Affine.translation(b.shifts[0][0] - d[0], b.shifts[0][1] - d[1], 63.5, 63.5) }
         val res = BurstSR.superResolve(b.frames, 128, 128, BurstSR.Source.JPEG,
-            BurstSR.Params.of(BurstSR.Source.JPEG).copy(tone = false, oracle = oracle, oracleRef = 0))
+            jpeg.copy(tone = false, oracle = oracle, oracleRef = 0))
         val (sr, bic) = scores(b, res)
         println("oracle SR %.2f dB, bicubic %.2f dB".format(sr, bic))
         assertTrue("SR $sr vs bicubic $bic", sr >= bic + 2.5)
@@ -170,7 +177,7 @@ class BurstSRTest {
 
     @Test fun srNeverWorseThanBicubicForOneFrame() {
         val b = burst(1, 2.0, 9)
-        val res = BurstSR.superResolve(b.frames, 128, 128, BurstSR.Source.JPEG, BurstSR.Params.of(BurstSR.Source.JPEG).copy(tone = false))
+        val res = BurstSR.superResolve(b.frames, 128, 128, BurstSR.Source.JPEG, jpeg.copy(tone = false))
         val (sr, bic) = scores(b, res)
         println("single SR %.2f dB, bicubic %.2f dB; ${res.report}".format(sr, bic))
         assertEquals(1, res.used)
@@ -181,7 +188,7 @@ class BurstSRTest {
     @Test fun exposureChangeIsMatched() {
         // Frame 4 brighter and higher in contrast (1.2·f − 10); the reference stays frame 1.
         val b = burst(6, 2.0, 13, gainOf = { if (it == 3) 1.2 else 1.0 }, offOf = { if (it == 3) -10.0 else 0.0 })
-        val res = BurstSR.superResolve(b.frames, 128, 128, BurstSR.Source.JPEG, BurstSR.Params.of(BurstSR.Source.JPEG).copy(tone = false, oracleRef = 0))
+        val res = BurstSR.superResolve(b.frames, 128, 128, BurstSR.Source.JPEG, jpeg.copy(tone = false, oracleRef = 0))
         val info = res.frames.first { it.index == 3 }
         assertTrue("frame 4 kept: ${res.report}", info.kept)
         assertEquals("gain to match frame 4", 1 / 1.2, info.gain, 0.03)
@@ -256,7 +263,7 @@ class BurstSRTest {
         val frames = shifts.mapIndexed { k, d -> SynthScene.argb(small.render(d[0], d[1], noise = 3.0, seed = 700L + k)) }
         // The synthetic frames carry no H.264 smear, so the system blur is the pixel aperture alone (not the 0.70 default),
         // which the 64-px scene has too few straight edges to measure.
-        val res = BurstSR.superResolve(frames, 64, 64, BurstSR.Source.H264, BurstSR.Params.of(BurstSR.Source.H264, 3).copy(tone = false, sigmaSysDefault = 0.35))
+        val res = BurstSR.superResolve(frames, 64, 64, BurstSR.Source.H264, BurstSR.Params.of(BurstSR.Source.H264).copy(scale = 3, tone = false, psf = 0.35))
         assertEquals(192, res.w)
         val d = shifts[res.refIndex]
         val truth = small.render(d[0], d[1], scale = 3, quantize = false)

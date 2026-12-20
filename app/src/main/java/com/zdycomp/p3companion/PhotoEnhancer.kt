@@ -28,21 +28,21 @@ object PhotoEnhancer {
     private val work = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
-    /** Enhances a bitmap (any size) and returns a new one; [bmp] is left as it is. */
-    fun enhance(bmp: Bitmap, scale: Int, strength: Float): Bitmap {
+    /** Enhances a bitmap (any size) to 2× and returns a new one; [bmp] is left as it is. [live]: a 320×240 live picture. */
+    fun enhance(bmp: Bitmap, live: Boolean = false): Bitmap {
         val w = bmp.width
         val h = bmp.height
         val px = IntArray(w * h)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
-        val out = ImageEnhance.enhance(px, w, h, scale, strength)
+        val out = ImageEnhance.enhance(px, w, h, 2, if (live) ImageEnhance.PSF_LIVE else ImageEnhance.PSF_PHOTO, live)
         val b = Bitmap.createBitmap(out.w, out.h, Bitmap.Config.ARGB_8888)
         b.setPixels(out.px, 0, out.w, 0, 0, out.w, out.h)
         return b
     }
 
     /** What the comment says: the honest line the gallery shows. */
-    fun note(w: Int, h: Int, srcW: Int, srcH: Int, strength: Float): String =
-        ImageEnhance.label(w, h, srcW, srcH) + String.format(Locale.US, " on the phone (denoise, Lanczos-3 upscale, adaptive sharpen; strength %d%%)", (strength * 100).toInt())
+    fun note(w: Int, h: Int, srcW: Int, srcH: Int): String =
+        ImageEnhance.label(w, h, srcW, srcH) + " on the phone (noise-matched denoise, Lanczos-3 upscale, deblur of the camera's own blur)"
 
     /** JPEG bytes of [bmp] with the comment [note]. */
     fun jpeg(bmp: Bitmap, note: String?, quality: Int = 95): ByteArray {
@@ -84,8 +84,6 @@ object PhotoEnhancer {
     fun enhanceCopy(context: Context, uri: Uri, done: (Uri?, String) -> Unit) {
         val app = context.applicationContext
         val prefs = Prefs(app)
-        val scale = prefs.enhanceScale
-        val strength = prefs.enhanceStrength
         val album = prefs.albumName
         work.execute {
             val t0 = SystemClock.elapsedRealtime()
@@ -105,11 +103,11 @@ object PhotoEnhancer {
                 if (rot != 0) src = Bitmap.createBitmap(src, 0, 0, src.width, src.height, Matrix().apply { postRotate(rot.toFloat()) }, true)
                 val sw = src.width
                 val sh = src.height
-                val out = enhance(src, scale, strength)
+                val out = enhance(src)
                 src.recycle()
                 val name = displayName(cr, uri)?.substringBeforeLast('.')?.let { "$it-enhanced.jpg" }
                     ?: ("P3_IMG_" + java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(java.util.Date()) + "-enhanced.jpg")
-                val jpeg = jpeg(out, note(out.width, out.height, sw, sh, strength))
+                val jpeg = jpeg(out, note(out.width, out.height, sw, sh))
                 val saved = save(cr, jpeg, name, album, out.width, out.height)
                 val line = "Photo enhanced: ${out.width}×${out.height} from ${sw}×$sh in ${SystemClock.elapsedRealtime() - t0} ms, ${jpeg.size / 1024} KB, saved as $name (the original is kept)"
                 out.recycle()

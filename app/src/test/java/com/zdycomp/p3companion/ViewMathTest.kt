@@ -77,21 +77,6 @@ class ViewMathTest {
         assertEquals(400, ViewMath.frameHeight(0, 320, 240, 0, 400))
     }
 
-    @Test fun unsharpLeavesFlatAreasAndSharpensEdges() {
-        val w = 6; val h = 3
-        val flat = IntArray(w * h) { 0xFF808080.toInt() }
-        assertArrayEquals(flat, ViewMath.unsharp(flat, w, h))
-        // Left half dark, right half light: the edge gets more contrast, alpha is kept.
-        val edge = IntArray(w * h) { i -> if (i % w < 3) 0xFF404040.toInt() else 0x80C0C0C0.toInt() }
-        val out = ViewMath.unsharp(edge, w, h, amount = 1f)
-        fun g(c: Int) = (c shr 8) and 0xFF
-        assertTrue(g(out[1 * w + 2]) < 0x40) // dark side of the edge got darker
-        assertTrue(g(out[1 * w + 3]) > 0xC0) // light side got lighter
-        assertEquals(0x40, g(out[1 * w + 0])) // away from the edge: unchanged
-        assertEquals(0x80, (out[1 * w + 5] ushr 24) and 0xFF)
-        assertEquals(0xFF, (out[1 * w + 0] ushr 24) and 0xFF)
-    }
-
     @Test fun aacConfigForThePhoneMic() {
         assertArrayEquals(byteArrayOf(0x12, 0x08), AacCsd.of(44_100, 1))
         assertArrayEquals(byteArrayOf(0x11, 0x90.toByte()), AacCsd.of(48_000, 2))

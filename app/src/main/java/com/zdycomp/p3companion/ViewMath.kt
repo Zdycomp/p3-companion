@@ -87,30 +87,6 @@ object ViewMath {
 
     // ---------------- snapshot sharpening ----------------
 
-    /**
-     * Unsharp mask on ARGB pixels: each channel + [amount] × (channel − 3×3 box blur), alpha kept.
-     * Edges get crisper, flat areas stay the same. Returns a new array.
-     */
-    fun unsharp(px: IntArray, w: Int, h: Int, amount: Float = 0.6f): IntArray {
-        require(px.size >= w * h && w > 0 && h > 0)
-        val out = IntArray(w * h)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                var r = 0; var g = 0; var b = 0; var n = 0
-                for (yy in max(0, y - 1)..min(h - 1, y + 1)) for (xx in max(0, x - 1)..min(w - 1, x + 1)) {
-                    val c = px[yy * w + xx]
-                    r += (c shr 16) and 0xFF; g += (c shr 8) and 0xFF; b += c and 0xFF; n++
-                }
-                val c = px[y * w + x]
-                fun ch(v: Int, blur: Int): Int = (v + amount * (v - blur.toFloat() / n)).toInt().coerceIn(0, 255)
-                val nr = ch((c shr 16) and 0xFF, r)
-                val ng = ch((c shr 8) and 0xFF, g)
-                val nb = ch(c and 0xFF, b)
-                out[y * w + x] = (c and 0xFF000000.toInt()) or (nr shl 16) or (ng shl 8) or nb
-            }
-        }
-        return out
-    }
 }
 
 /** 3.6: the AAC-LC AudioSpecificConfig (csd-0) for the phone-mic track of a live view recording. */

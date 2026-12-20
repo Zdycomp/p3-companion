@@ -43,10 +43,9 @@ class ImageEnhanceTest {
         val c = rgb(90, 140, 210)
         val px = flat(37, 23, c)
         ImageEnhance.upscale(px, 37, 23, 74, 46).forEach { assertEquals(c, it) }
-        ImageEnhance.bilateral3(px, 37, 23).forEach { assertEquals(c, it) }
-        ImageEnhance.median3(px, 37, 23).forEach { assertEquals(c, it) }
-        ImageEnhance.unsharp(px, 37, 23).forEach { assertEquals(c, it) }
-        ImageEnhance.sharpen3x3(px, 37, 23).forEach { assertEquals(c, it) }
+        // 4.6.0: the whole new chain (deblock, denoise, Lanczos, RL, halo clamp) keeps a flat grey flat.
+        val g = rgb(128, 128, 128)
+        ImageEnhance.enhance(flat(37, 23, g), 37, 23).px.forEach { assertEquals(128.0, r(it).toDouble(), 1.0); assertEquals(r(it), b(it)) }
         // Grey stays grey (tone moves contrast, and colour only where there is colour).
         val grey = rgb(128, 128, 128)
         assertEquals(grey, ImageEnhance.tone(intArrayOf(grey))[0])
@@ -72,40 +71,41 @@ class ImageEnhanceTest {
         assertTrue(r(up[37]) > 245)
     }
 
-    @Test fun sharpeningMakesAnEdgeCrisperWithoutHalos() {
-        val w = 16; val h = 8
-        // A soft edge from 60 to 190 around columns 5..7.
-        val ramp = intArrayOf(60, 60, 60, 60, 60, 70, 125, 180, 190, 190, 190, 190, 190, 190, 190, 190)
-        val px = IntArray(w * h) { val v = ramp[it % w]; rgb(v, v, v) }
-        val out = ImageEnhance.unsharp(px, w, h, amount = 1f, threshold = 2f)
-        val row = 3 * w
-        val before = r(px[row + 7]) - r(px[row + 5])
-        val after = r(out[row + 7]) - r(out[row + 5])
-        assertTrue("edge $before → $after", after > before)
-        // No halo: the flat parts far from the edge don't move, and nothing goes far past the local range.
-        assertEquals(60, r(out[row + 1]))
-        assertEquals(190, r(out[row + 14]))
-        out.forEach { assertTrue(r(it) in 54..196) }
-        // The 3×3 live kernel sharpens too, and leaves flat areas alone.
-        val k = ImageEnhance.sharpen3x3(px, w, h, 0.5f)
-        assertTrue(r(k[row + 7]) - r(k[row + 5]) > before)
-        assertEquals(60, r(k[row + 2]))
+    @Test fun deblurMakesAnEdgeCrisperWithoutHalos() {
+        val w = 32; val h = 16
+        // A soft edge from 60 to 190 around columns 13..17 (a blur of about 1.2 px, like the glasses' photos).
+        val px = IntArray(w * h) { i ->
+            val x = i % w
+            val v = (60 + 130 / (1 + kotlin.math.exp(-(x - 15.5) / 0.75))).toInt()
+            rgb(v, v, v)
+        }
+        val out = ImageEnhance.enhance(px, w, h)
+        val row = 8 * 2 * w
+        // On the 2× grid the edge is at 31-32: its 10-90 % rise gets shorter.
+        fun rise(a: IntArray, rw: Int, r0: Int): Int {
+            val lo = 60 + 13; val hi = 190 - 13
+            val x10 = (0 until rw).first { r(a[r0 + it]) >= lo }; val x90 = (0 until rw).first { r(a[r0 + it]) >= hi }
+            return x90 - x10
+        }
+        val plain = ImageEnhance.upscale(px, w, h, 2 * w, 2 * h)
+        assertTrue("rise ${rise(out.px, 2 * w, row)} vs ${rise(plain, 2 * w, row)}", rise(out.px, 2 * w, row) < rise(plain, 2 * w, row))
+        // No halo: nothing goes more than the clamp's 6 levels (plus the light tone) past the picture's range.
+        out.px.forEach { assertTrue(r(it) in 50..200) }
     }
 
-    @Test fun noiseInFlatAreasIsLeftAloneByTheSharpenerAndSmoothedByTheDenoise() {
+    @Test fun grainInFlatAreasGoesDownNotUp() {
         val rnd = Random(3)
-        val w = 32; val h = 32
-        val px = IntArray(w * h) { val v = 120 + rnd.nextInt(-1, 2); rgb(v, v, v) }
-        // Under the threshold: unsharp doesn't amplify faint grain.
-        val sharp = ImageEnhance.unsharp(px, w, h, amount = 1f, threshold = 3f)
-        for (i in px.indices) assertEquals(r(px[i]), r(sharp[i]))
-        // Bilateral: grain goes down, a strong edge stays.
-        val noisy = IntArray(w * h) { val base = if (it % w < 16) 40 else 200; val v = (base + rnd.nextInt(-12, 13)).coerceIn(0, 255); rgb(v, v, v) }
-        val clean = ImageEnhance.bilateral3(noisy, w, h, sigmaRange = 20f)
-        fun spread(a: IntArray) = (4 until 12).sumOf { x -> (4 until 28).sumOf { y -> abs(r(a[y * w + x]) - 40) } }
-        assertTrue(spread(clean) < spread(noisy))
-        assertTrue(r(clean[10 * w + 20]) > 170)
-        assertTrue(r(clean[10 * w + 10]) < 70)
+        val w = 48; val h = 48
+        val px = IntArray(w * h) { val v = 120 + rnd.nextInt(-6, 7); rgb(v, v, v) }
+        val out = ImageEnhance.enhance(px, w, h)
+        fun std(a: IntArray, aw: Int, x0: Int, y0: Int, x1: Int, y1: Int): Double {
+            var s = 0.0; var s2 = 0.0; var n = 0
+            for (y in y0 until y1) for (x in x0 until x1) { val v = r(a[y * aw + x]).toDouble(); s += v; s2 += v * v; n++ }
+            val m = s / n; return kotlin.math.sqrt(s2 / n - m * m)
+        }
+        val before = std(px, w, 8, 8, 40, 40)
+        val after = std(out.px, 2 * w, 16, 16, 80, 80)
+        assertTrue("grain $before → $after", after < before)
     }
 
     @Test fun toneAddsALittleContrastAndColour() {
@@ -114,13 +114,6 @@ class ImageEnhanceTest {
         assertTrue(r(t) > r(c))
         assertTrue(b(t) < b(c))
         assertEquals(255, (t ushr 24) and 0xFF)
-    }
-
-    @Test fun strengthZeroOnlyResizes() {
-        val px = IntArray(10 * 10) { rgb(it, 255 - it, 7) }
-        val e = ImageEnhance.enhance(px, 10, 10, scale = 2, strength = 0f)
-        val plain = ImageEnhance.upscale(px, 10, 10, 20, 20)
-        assertTrue(e.px.contentEquals(plain))
     }
 
     // ---------------- the JPEG comment that says it was enhanced ----------------

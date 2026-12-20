@@ -93,7 +93,7 @@ object BurstCapture {
     }.getOrNull()
 
     private fun combine(app: Context, prefs: Prefs, raw: List<Frame?>, source: BurstSR.Source, live: Boolean, rotation: Int, done: (Uri?, String) -> Unit) {
-        val scale = prefs.enhanceScale
+        val scale = 2
         val album = prefs.albumName
         work.execute {
             val t0 = SystemClock.elapsedRealtime()
