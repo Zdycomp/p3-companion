@@ -246,13 +246,26 @@ object GeminiVoice {
     private val NOT_TEXT = listOf("tts", "image", "live", "audio", "embedding", "native", "vision", "robotics", "computer-use", "veo", "imagen", "learnlm")
 
     /**
-     * The newest Flash text model that can generateContent: stable before preview, Flash before Flash-Lite
-     * (Lite only when there's nothing else), newest version first. Null when the list has none.
+     * 4.7.0: Google's deprecated Gemini models (gemini-2.5-*, 2.0-*, 1.5-*, anything older, and gemini-4-argon). The app
+     * never picks one; a typed model is still used as typed.
+     */
+    fun deprecated(id: String?): Boolean {
+        val s = id?.trim()?.lowercase(Locale.ROOT)?.removePrefix("models/") ?: return false
+        if (s.startsWith("gemini-4-argon")) return true
+        val v = version(s) ?: return false
+        return compareVersions(v, listOf(3)) < 0
+    }
+
+    /**
+     * The chat model. 4.7.0: gemini-4-hydrogen whenever the key's list has it (generateContent); otherwise the newest
+     * current Flash text model that can generateContent: stable before preview, Flash before Flash-Lite (Lite only when
+     * there's nothing else), newest version first, never a deprecated one. Null when the list has none.
      */
     fun pickText(models: List<Model>): String? {
+        models.firstOrNull { it.id.equals(AiWire.HYDROGEN, ignoreCase = true) && "generateContent" in it.methods }?.let { return it.id }
         val ok = models.filter { m ->
             val id = m.id.lowercase(Locale.ROOT)
-            id.startsWith("gemini-") && "flash" in id && "generateContent" in m.methods && NOT_TEXT.none { it in id }
+            id.startsWith("gemini-") && "flash" in id && "generateContent" in m.methods && NOT_TEXT.none { it in id } && !deprecated(id)
         }.map { it.id }
         val full = ok.filter { "lite" !in it.lowercase(Locale.ROOT) }
         return (full.ifEmpty { ok }).sortedWith(bestFirst).firstOrNull()
@@ -260,11 +273,12 @@ object GeminiVoice {
 
     /**
      * 4.4.0: the model that writes down speech: the newest stable Flash-Lite text model (transcription needs no
-     * reasoning, and Lite answers sooner). Null when the key has none (then the chat Flash model is used).
+     * reasoning, and Lite answers sooner). Null when the key has none (then the chat model is used). 4.7.0: never a
+     * deprecated one (gemini-2.5-flash-lite is retired).
      */
     fun pickLite(models: List<Model>): String? = models.filter { m ->
         val id = m.id.lowercase(Locale.ROOT)
-        id.startsWith("gemini-") && "flash-lite" in id && "generateContent" in m.methods && NOT_TEXT.none { it in id }
+        id.startsWith("gemini-") && "flash-lite" in id && "generateContent" in m.methods && NOT_TEXT.none { it in id } && !deprecated(id)
     }.map { it.id }.sortedWith(bestFirst).firstOrNull()
 
     /**
@@ -273,12 +287,15 @@ object GeminiVoice {
      */
     fun pickTranscribe(models: List<Model>): String? = models.filter { m ->
         val id = m.id.lowercase(Locale.ROOT)
-        id.startsWith("gemini") && "transcribe" in id && "live" !in id && (m.methods.isEmpty() || "generateContent" in m.methods)
+        id.startsWith("gemini") && "transcribe" in id && "live" !in id && (m.methods.isEmpty() || "generateContent" in m.methods) && !deprecated(id)
     }.map { it.id }.sortedWith(bestFirst).firstOrNull()
 
-    /** gemini-3.8-flash-tts, then gemini-3.8-flash-lite-tts, then any other "*-tts" model (stable, full, newest first). */
+    /**
+     * gemini-3.8-flash-tts, then gemini-3.8-flash-lite-tts, then any other "*-tts" model (stable, full, newest first).
+     * 4.7.0: never a deprecated one (gemini-2.5-flash-preview-tts). Hydrogen gives text only, so speech stays here.
+     */
     fun pickTts(models: List<Model>): String? {
-        val ids = models.filter { it.methods.isEmpty() || "generateContent" in it.methods }.map { it.id }
+        val ids = models.filter { (it.methods.isEmpty() || "generateContent" in it.methods) && !deprecated(it.id) }.map { it.id }
         TTS_PREFERRED.firstOrNull { it in ids }?.let { return it }
         val tts = ids.filter { it.lowercase(Locale.ROOT).contains("-tts") }
         val full = tts.filter { "lite" !in it.lowercase(Locale.ROOT) }

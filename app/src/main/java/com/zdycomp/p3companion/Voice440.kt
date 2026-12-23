@@ -116,7 +116,7 @@ object SttPlan {
     /** Gemini gets this long for one turn's words (4.3.0 waited 15 s); past it the phone's recognizer listens. */
     const val BUDGET_MS = 6_000L
 
-    /** The transcription model: the newest Flash-Lite from discovery, else the chat Flash, else the built-in one. */
+    /** The transcription model: a current Flash-Lite from discovery, else the chat model, else the built-in one (4.7.0: hydrogen). */
     fun model(sttAuto: String?, textAuto: String?): String = sttAuto ?: textAuto ?: AiWire.TRANSCRIBE_MODEL
 
     /**
@@ -147,12 +147,29 @@ object SttPlan {
     const val THINKING_ROOM = 1_024
 
     /**
-     * 4.4.1: the whole maxOutputTokens of a transcription: the words' cap ([maxOutputTokens]) and, unless [thinking]
-     * turns thinking fully off (thinkingBudget 0), [THINKING_ROOM] for it: thinking tokens count against the cap, and a
-     * small cap used up by thinking gives "MAX_TOKENS, 0 out" and no words.
+     * 4.7.0: room for thinking at "low" (gemini-4-hydrogen has no "minimal", so it always thinks at least this much) or at
+     * the model's own level on a model that can't turn thinking off (Gemini 4).
      */
-    fun transcriptCap(audioMs: Long, thinking: Map<String, Any?>?): Int =
-        maxOutputTokens(audioMs) + if ((thinking?.get("thinkingBudget") as? Number)?.toInt() == 0) 0 else THINKING_ROOM
+    const val LOW_THINKING_ROOM = 2_048
+
+    /**
+     * 4.4.1: the whole maxOutputTokens of a transcription: the words' cap ([maxOutputTokens]) and, unless [thinking]
+     * turns thinking fully off (thinkingBudget 0), room for it: thinking tokens count against the cap, and a small cap
+     * used up by thinking gives "MAX_TOKENS, 0 out" and no words. 4.7.0: "low" (hydrogen's lowest) gets
+     * [LOW_THINKING_ROOM], and so does no setting on a Gemini 4 [model] (it thinks at its default level then).
+     */
+    fun transcriptCap(audioMs: Long, thinking: Map<String, Any?>?, model: String? = null): Int =
+        maxOutputTokens(audioMs) + thinkingRoom(thinking, model)
+
+    /** 4.7.0: the thinking part of [transcriptCap]. */
+    fun thinkingRoom(thinking: Map<String, Any?>?, model: String? = null): Int {
+        if ((thinking?.get("thinkingBudget") as? Number)?.toInt() == 0) return 0
+        val level = thinking?.get("thinkingLevel") as? String
+        if (level == "low") return LOW_THINKING_ROOM
+        if (level == null && thinking.isNullOrEmpty() && model != null && !isTranscribeModel(model) &&
+            (GeminiVoice.version(model.trim().lowercase(Locale.US).removePrefix("models/"))?.firstOrNull() ?: 0) >= 4) return LOW_THINKING_ROOM
+        return THINKING_ROOM
+    }
 
     /** generationConfig for transcription: the cap, thinking off, and temperature 0 only below Gemini 3. */
     fun generationConfig(model: String, thinking: Map<String, Any?>?, maxTokens: Int): Map<String, Any?> = linkedMapOf<String, Any?>().apply {

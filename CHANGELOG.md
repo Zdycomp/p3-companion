@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.7.0 (versionCode 29)
+
+Rick's ask (Dec 22): move the app to gemini-4-hydrogen. App only; the server is unchanged.
+
+- Gemini answers use `gemini-4-hydrogen` (the default, and the automatic pick whenever the key's model list has it;
+  otherwise the newest current Flash). A model typed in AI setup is still used as typed.
+- Thinking: hydrogen gets "low" for voice turns and transcription (it has no "minimal"). Transcription leaves 2,048
+  tokens of room for that thinking on top of the words.
+- Writing down speech: Gemini's transcription model first, then a current Flash-Lite, then hydrogen. The retired
+  `gemini-2.5-flash-lite` fallback is gone.
+- Speech (TTS) stays on the 3.8 Flash speech models; hydrogen gives text only.
+- The app never picks a deprecated model (2.5, 2.0, 1.5 and older, gemini-4-argon).
+- First start of 4.7.0: an automatic chat model moves to hydrogen, a deprecated automatic model is dropped, and the
+  model list is read again.
+
 ## 4.6.0 (versionCode 28)
 
 Rick's asks (Dec 20): "Sharpen the image whatever way you can ... let's make it a dynamic shot", and "make the

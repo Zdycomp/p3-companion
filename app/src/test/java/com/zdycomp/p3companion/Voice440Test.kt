@@ -319,7 +319,7 @@ class Voice440Test {
         assertEquals(mapOf("thinkingBudget" to 0), g25["thinkingConfig"])
         assertEquals(64, SttPlan.maxOutputTokens(0))
         assertEquals(400, SttPlan.maxOutputTokens(60_000))
-        // The fastest suitable model: Flash-Lite from discovery, else the chat Flash, else the built-in Lite.
+        // The fastest suitable model: Flash-Lite from discovery, else the chat model, else the built-in one (4.7.0: hydrogen).
         val models = listOf(GeminiVoice.Model("gemini-3.8-flash", listOf("generateContent")), GeminiVoice.Model("gemini-3.8-flash-lite", listOf("generateContent")),
             GeminiVoice.Model("gemini-3.9-flash-lite-preview", listOf("generateContent")), GeminiVoice.Model("gemini-3.8-flash-lite-tts", listOf("generateContent")))
         assertEquals("gemini-3.8-flash-lite", GeminiVoice.pickLite(models))
@@ -328,7 +328,8 @@ class Voice440Test {
         assertEquals("gemini-3.8-flash-lite", SttPlan.model("gemini-3.8-flash-lite", "gemini-3.8-flash"))
         assertEquals("gemini-3.8-flash", SttPlan.model(null, "gemini-3.8-flash"))
         assertEquals(AiWire.TRANSCRIBE_MODEL, SttPlan.model(null, null))
-        assertTrue(AiWire.TRANSCRIBE_MODEL.endsWith("flash-lite"))
+        assertEquals("gemini-4-hydrogen", AiWire.TRANSCRIBE_MODEL) // 4.7.0: gemini-2.5-flash-lite is retired
+        assertFalse(GeminiVoice.deprecated(AiWire.TRANSCRIBE_MODEL))
         // The stage log reads Google's finish reason and token counts.
         assertEquals("STOP, 9 out, 0 thinking, 120 in", AiWire.transcriptMeta(
             """{"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":9}}"""))

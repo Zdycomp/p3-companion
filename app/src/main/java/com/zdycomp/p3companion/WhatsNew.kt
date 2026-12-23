@@ -2,15 +2,22 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.6.0"
+    const val VERSION = "4.7.0"
 
     val headlines = listOf(
-        "Sharper live view: each picture is cleaned and sharpened, then enlarged with a smooth GPU filter",
-        "New: the Sharp shot button (or say \"sharp shot\"). It combines the last 12 live pictures into one 2x picture in your gallery",
-        "Fine-tuning is down to 9 settings. Everything else is fixed at the values that work",
+        "Gemini answers now come from gemini-4-hydrogen",
+        "Thinking is set to low for fast voice answers, and the retired Gemini 2.5 models are never used",
+        "Your Gemini voice (speech) stays the same",
     )
 
     val details = listOf(
+        "4.7.0" to listOf(
+            "Gemini answers use gemini-4-hydrogen. If your key's model list doesn't have it, the newest current Flash is used. A model you typed in AI setup stays as you typed it.",
+            "Hydrogen thinks at \"low\" for voice turns and when writing down your words, so answers start fast.",
+            "Writing down your words: Gemini's transcription model first, then a current Flash-Lite, then hydrogen. The retired Gemini 2.5 Flash-Lite is no longer used.",
+            "Gemini's voice is unchanged (3.8 Flash speech). Hydrogen gives text only.",
+            "On first start the app reads Google's model list again. Run Test both keys once to confirm.",
+        ),
         "4.6.0" to listOf(
             "Live view: each picture is cleaned (less blockiness and grain) and its edges are sharpened, without the white halos of before, then enlarged with a bicubic GPU filter (Android 13 and up). If the phone can't keep up, it turns this off by itself, says so once and writes why in the log.",
             "Sharp shot: a button in live view, or say \"sharp shot\" or \"dynamic shot\". It combines the last 12 live pictures (8, 12 or 16 in Fine-tuning) into one 640x480 picture and saves it to the gallery. Hold still for a second first. The log shows how long it took.",

@@ -31,7 +31,7 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         live = true
         // 4.5.0: the first Prefs of the process loads the fine-tuning values every hot path reads (Tuning.now);
         // 4.6.0: and drops what 4.5.0 saved for rows that are gone.
-        if (!Tuning.loaded) { dropRemovedTuning(); publishTuning(); Tuning.loaded = true }
+        if (!Tuning.loaded) { dropRemovedTuning(); migrateHydrogen470(); publishTuning(); Tuning.loaded = true }
     }
 
     /** 4.5.0: the app's own settings (not a test's): changes to tuning reach [Tuning.now]. */
@@ -182,8 +182,8 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         sp.edit().putString("ai_key_" + provider.name, key?.trim()?.takeIf { it.isNotEmpty() }).apply()
 
     /**
-     * The model to ask. 4.0: for Gemini, a model typed in AI setup wins; otherwise the newest Flash model
-     * found in Google's model list ([geminiTextAuto]); otherwise the built-in default.
+     * The model to ask. 4.0: for Gemini, a model typed in AI setup wins; otherwise the model picked from Google's model
+     * list ([geminiTextAuto]: 4.7.0 gemini-4-hydrogen, else the newest current Flash); otherwise the built-in default.
      */
     fun aiModel(provider: AiProvider = aiProvider): String {
         val typed = aiModelTyped(provider)
@@ -196,12 +196,12 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
     fun aiModelTyped(provider: AiProvider): String? =
         sp.getString("ai_model_" + provider.name, null)?.takeIf { it.isNotBlank() }
 
-    /** 4.0: back to the automatic model (the newest Flash for Gemini). */
+    /** 4.0: back to the automatic model (gemini-4-hydrogen for Gemini, 4.7.0). */
     fun clearAiModel(provider: AiProvider) = sp.edit().remove("ai_model_" + provider.name).apply()
 
     // ---------- 4.0: Gemini models, voice and speech-to-text ----------
 
-    /** The newest Flash text model Google's model list offered this key, or null before the list was read. */
+    /** The text model picked from Google's model list for this key (4.7.0: hydrogen first), or null before it was read. */
     var geminiTextAuto: String?
         get() = sp.getString("gemini_text_auto", null)?.takeIf { it.isNotBlank() }
         set(v) = sp.edit().putString("gemini_text_auto", v?.let { AiWire.cleanModel(it, AiProvider.GEMINI) }).apply()
@@ -297,6 +297,27 @@ class Prefs internal constructor(private val sp: SharedPreferences) {
         if (after != before) ed.putString("gesture_map", after)
         ed.apply()
         return after != before
+    }
+
+    /**
+     * 4.7.0, once: the Gemini models the app picked itself move to gemini-4-hydrogen for answers; a writing-down model
+     * that is deprecated (gemini-2.5-flash-lite) is dropped, and the model list is read again at the next chance (so a
+     * key without hydrogen gets its newest current Flash). A model typed in AI setup stays as typed. True when changed.
+     */
+    fun migrateHydrogen470(): Boolean {
+        if (sp.getBoolean("hydrogen_470", false)) return false
+        val ed = sp.edit().putBoolean("hydrogen_470", true)
+        var changed = false
+        val text = sp.getString("gemini_text_auto", null)?.takeIf { it.isNotBlank() }
+        if (text != null && !AiWire.isHydrogen(text)) { ed.putString("gemini_text_auto", AiWire.HYDROGEN); changed = true }
+        val stt = sp.getString("gemini_stt_auto", null)?.takeIf { it.isNotBlank() }
+        if (stt != null && GeminiVoice.deprecated(stt)) { ed.remove("gemini_stt_auto"); changed = true }
+        val tts = sp.getString("gemini_tts_auto", null)?.takeIf { it.isNotBlank() }
+        if (tts != null && GeminiVoice.deprecated(tts)) { ed.remove("gemini_tts_auto"); changed = true }
+        // Force a fresh model list: AiClient.refreshGeminiModels reads it again when this is 0.
+        if (sp.getLong("gemini_models_at", 0L) != 0L) { ed.putLong("gemini_models_at", 0L); changed = true }
+        ed.apply()
+        return changed
     }
 
     /** 4.2.1: when the "add a free Gemini key" prompt was last shown at app start (ms), 0 never. */

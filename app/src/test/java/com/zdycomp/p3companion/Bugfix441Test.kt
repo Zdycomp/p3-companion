@@ -87,8 +87,12 @@ class Bugfix441Test {
         val g3 = Thinking.config("gemini-3.8-flash-lite")
         assertEquals(SttPlan.maxOutputTokens(2_000) + SttPlan.THINKING_ROOM, SttPlan.transcriptCap(2_000, g3))
         // Gemini 2.5 Flash-Lite with thinking off: the words' cap only.
-        assertEquals(mapOf("thinkingBudget" to 0), Thinking.config(AiWire.TRANSCRIBE_MODEL))
-        assertEquals(SttPlan.maxOutputTokens(2_000), SttPlan.transcriptCap(2_000, Thinking.config(AiWire.TRANSCRIBE_MODEL)))
+        assertEquals(mapOf("thinkingBudget" to 0), Thinking.config("gemini-2.5-flash-lite"))
+        assertEquals(SttPlan.maxOutputTokens(2_000), SttPlan.transcriptCap(2_000, Thinking.config("gemini-2.5-flash-lite")))
+        // 4.7.0: the built-in transcription model is hydrogen, which thinks at "low": the larger room.
+        assertEquals(mapOf("thinkingLevel" to "low"), Thinking.config(AiWire.TRANSCRIBE_MODEL))
+        assertEquals(SttPlan.maxOutputTokens(2_000) + SttPlan.LOW_THINKING_ROOM,
+            SttPlan.transcriptCap(2_000, Thinking.config(AiWire.TRANSCRIBE_MODEL), AiWire.TRANSCRIBE_MODEL))
         // A model that refused the thinking setting (null) may think by default: room too.
         assertEquals(SttPlan.maxOutputTokens(0) + SttPlan.THINKING_ROOM, SttPlan.transcriptCap(0, null))
     }

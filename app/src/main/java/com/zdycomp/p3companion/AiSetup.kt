@@ -105,7 +105,8 @@ object AiSetup {
                 },
             ))
         }
-        // Model: for Gemini the app picks the newest Flash (and Flash-Lite for writing down speech) unless one is typed.
+        // Model: for Gemini the app picks gemini-4-hydrogen (4.7.0; the newest current Flash if the key lacks it, and Gemini's
+        // transcription model or a current Flash-Lite for writing down speech) unless one is typed.
         val auto = if (provider == AiProvider.GEMINI) p.geminiTextAuto else null
         val typed = p.aiModelTyped(provider)
         card.addView(ui.input(typed ?: "", "Model · " + (auto?.let { "automatic: $it" } ?: "default: ${provider.defaultModel}")) { t ->
@@ -239,7 +240,7 @@ object AiSetup {
         return g
     }
 
-    /** 4.0: a new Gemini key: read Google's model list for it at once (newest Flash for chat, the speech model). */
+    /** 4.0: a new Gemini key: read Google's model list for it at once (4.7.0: gemini-4-hydrogen for chat, the speech model). */
     private fun openKeyPage(a: MainActivity, provider: AiProvider) {
         runCatching {
             a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(if (provider == AiProvider.GEMINI) GEMINI_KEY_PAGE else CLAUDE_KEY_PAGE)))

@@ -229,19 +229,20 @@ object AiClient {
     }
 
     /**
-     * Reads the model list (at most once a week unless [force]) and keeps the newest Flash text model and
-     * the speech model in [prefs]. Returns a line for people. Blocking; never logs the key.
+     * Reads the model list (at most once a week unless [force]) and keeps the chat model (4.7.0: gemini-4-hydrogen when
+     * the key has it, else the newest current Flash) and the speech model in [prefs]. Returns a line for people.
+     * Blocking; never logs the key. 4.7.0: a saved automatic model that Google has deprecated is read again at once.
      */
     fun refreshGeminiModels(prefs: Prefs, force: Boolean = false): String? {
         val key = prefs.aiKey(AiProvider.GEMINI) ?: return null
         val now = System.currentTimeMillis()
-        if (!force && prefs.geminiTextAuto != null && prefs.geminiSttAuto != null && prefs.geminiTranscribeKnown &&
-            now - prefs.geminiModelsAt < MODELS_EVERY_MS) return prefs.geminiModelsReport
+        if (!force && !modelsStale(prefs.geminiTextAuto, prefs.geminiSttAuto, prefs.geminiTranscribeKnown, prefs.geminiModelsAt, now))
+            return prefs.geminiModelsReport
         return try {
             val models = listModels(key)
             val text = GeminiVoice.pickText(models)
             val tts = GeminiVoice.pickTts(models)
-            // 4.4.0: the fastest suitable model writes down speech (Flash-Lite when the key has one).
+            // 4.4.0: the fastest suitable model writes down speech (a current Flash-Lite when the key has one, else the chat model).
             val stt = GeminiVoice.pickLite(models) ?: text
             if (text != null) prefs.geminiTextAuto = text
             if (stt != null) prefs.geminiSttAuto = stt
@@ -250,7 +251,7 @@ object AiClient {
             val tr = GeminiVoice.pickTranscribe(models)
             prefs.geminiTranscribeAuto = tr
             prefs.geminiModelsAt = now
-            val line = "${models.size} models: chat ${text ?: "no Flash model found"}, writing down speech ${tr?.let { "$it, then " } ?: ""}${stt ?: "built-in"}, voice ${tts ?: "no speech model found"}"
+            val line = "${models.size} models: chat ${text ?: "no current chat model found (using ${AiProvider.GEMINI.defaultModel})"}, writing down speech ${tr?.let { "$it, then " } ?: ""}${stt ?: "built-in"}, voice ${tts ?: "no speech model found"}"
             prefs.geminiModelsReport = line
             line
         } catch (e: AiException) {
@@ -260,6 +261,14 @@ object AiClient {
     }
 
     private const val MODELS_EVERY_MS = 7L * 24 * 3600 * 1000
+
+    /**
+     * 4.7.0: whether the model list must be read again: never read, or read before 4.7.0's migration (time 0), a week
+     * old, or a saved automatic model (chat or writing down speech) that Google has deprecated. Pure; JVM-tested.
+     */
+    fun modelsStale(textAuto: String?, sttAuto: String?, transcribeKnown: Boolean, modelsAt: Long, now: Long): Boolean =
+        textAuto == null || sttAuto == null || !transcribeKnown || modelsAt <= 0L || now - modelsAt >= MODELS_EVERY_MS || now < modelsAt ||
+            GeminiVoice.deprecated(textAuto) || GeminiVoice.deprecated(sttAuto)
 
     /** A Gemini model that's gone (404) when the app picked it: read the list again and say whether a new one was found. */
     fun modelGone(e: Throwable, prefs: Prefs): Boolean {
@@ -368,7 +377,8 @@ object AiClient {
         // level the model takes, whatever Fine-tuning A5 says for answers.
         val thinking = thinkingAfterRefusal[model.lowercase()]?.let { if (it.isEmpty()) null else it } ?: Thinking.config(model)
         // 4.4.1: room for the model's thinking on top of the words when thinking can't be turned off ("MAX_TOKENS, 0 out").
-        val cap = SttPlan.transcriptCap(audioMs, thinking)
+        // 4.7.0: hydrogen's lowest level is "low", which gets more room than "minimal" (SttPlan.thinkingRoom).
+        val cap = SttPlan.transcriptCap(audioMs, thinking, model)
         val t0 = System.currentTimeMillis()
         val timing = Timing()
         val notes = ArrayList<String>()
@@ -384,7 +394,7 @@ object AiClient {
             val next = refusedThinking(model, thinking)
             val rest = left()
             if (timeoutMs > 0 && rest <= 0) throw tooSlow(AiProvider.GEMINI, timeoutMs)
-            val again = post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, next, SttPlan.transcriptCap(audioMs, next), vocabulary),
+            val again = post(AiWire.geminiTranscribe(apiKey, wav, languageName, model, mime, next, SttPlan.transcriptCap(audioMs, next, model), vocabulary),
                 AiProvider.GEMINI, apiKey, rest, timing)
             code = again.first; body = again.second
         }

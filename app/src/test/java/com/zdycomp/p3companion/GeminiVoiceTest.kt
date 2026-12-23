@@ -160,7 +160,8 @@ class GeminiVoiceTest {
         fun m(vararg ids: String) = ids.map { GeminiVoice.Model(it, listOf("generateContent")) }
         assertEquals("gemini-3.8-flash-lite-tts", GeminiVoice.pickTts(m("gemini-2.5-flash-preview-tts", "gemini-3.8-flash-lite-tts")))
         assertEquals("gemini-3.1-pro-tts", GeminiVoice.pickTts(m("gemini-2.5-flash-preview-tts", "gemini-3.1-pro-tts", "gemini-3.2-flash-lite-tts")))
-        assertEquals("gemini-2.5-flash-preview-tts", GeminiVoice.pickTts(m("gemini-2.5-flash-preview-tts", "gemini-3.5-flash")))
+        // 4.7.0: a deprecated speech model is never picked (the built-in 3.8 Flash speech model is used instead).
+        assertNull(GeminiVoice.pickTts(m("gemini-2.5-flash-preview-tts", "gemini-3.5-flash")))
         assertNull(GeminiVoice.pickTts(m("gemini-3.5-flash")))
     }
 

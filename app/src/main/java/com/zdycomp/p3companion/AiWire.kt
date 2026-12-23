@@ -10,9 +10,9 @@ import java.util.Locale
  */
 
 enum class AiProvider(val label: String, val defaultModel: String) {
-    // 4.5.0: gemini-2.5-flash is now answered by 3.5 Flash-Lite (Google, Dec 1, 2026); the built-in default (used only
-    // until the model list is read) is that model by its own name. Discovery picks the newest Flash for this key.
-    GEMINI("Google Gemini", "gemini-3.5-flash-lite"),
+    // 4.7.0: Gemini answers come from gemini-4-hydrogen (text out only; thinking "low" for voice turns). Discovery
+    // keeps hydrogen when the key's model list has it, else the newest current Flash.
+    GEMINI("Google Gemini", AiWire.HYDROGEN),
     // 4.4.0: Claude answers voice turns now, so the default is the fast current Haiku; a model saved in AI setup wins.
     CLAUDE("Anthropic Claude", "claude-haiku-5-5"),
 }
@@ -62,11 +62,13 @@ object Thinking {
      * - thinkingBudget only on ids that really are 2.5: 2.5 Flash-Lite (0) and 2.5 Pro (128). gemini-2.5-flash itself is
      *   answered by 3.5 Flash-Lite since Dec 1, 2026, where thinkingLevel replaces the budget, so it gets "minimal";
      * - never both fields (always 400), never a budget to a 3+ id (intermittent 400s).
+     * - 4.7.0: gemini-4-hydrogen takes low, medium, high or xhigh (no "minimal"): it always gets "low".
      * [choice] [LOW] sends "low" (a 2.5 budget of 1024); [MODEL_DEFAULT] sends nothing.
      */
     fun config(model: String, choice: Int = LOWEST): Map<String, Any?>? {
         val m = model.trim().lowercase(Locale.US).removePrefix("models/")
         if ("transcribe" in m) return null // the transcription models don't think at all
+        if (AiWire.isHydrogen(m)) return if (choice == MODEL_DEFAULT) null else mapOf("thinkingLevel" to "low")
         val v = VERSION.find(m) ?: return null
         val major = v.groupValues[1].toIntOrNull() ?: return null
         val minor = v.groupValues[2].toIntOrNull() ?: 0
@@ -368,11 +370,20 @@ object AiWire {
 
     // ---------------- 3.7: transcribing the glasses' own audio ----------------
 
+    /** 4.7.0: the Gemini text model the app uses (Rick's choice): text out only, thinking low/medium/high/xhigh. */
+    const val HYDROGEN = "gemini-4-hydrogen"
+
     /**
      * The model that transcribes the glasses' data-link audio (Claude doesn't take audio) when discovery found none.
-     * 4.4.0: Flash-Lite (transcription needs no reasoning; it answers sooner) instead of Flash.
+     * 4.7.0: gemini-2.5-flash-lite is retired; hydrogen (thinking "low") writes it down until discovery finds Gemini's
+     * transcription model or a current Flash-Lite.
      */
-    const val TRANSCRIBE_MODEL = "gemini-2.5-flash-lite"
+    const val TRANSCRIBE_MODEL = HYDROGEN
+
+    /** 4.7.0: [model] is gemini-4-hydrogen (any "models/" prefix, case or version suffix). */
+    fun isHydrogen(model: String?): Boolean =
+        model != null && model.trim().lowercase(Locale.US).removePrefix("models/").startsWith(HYDROGEN)
+
     /** What Gemini says when the clip has no speech in it. */
     const val NO_SPEECH = "(no speech)"
 
@@ -390,7 +401,7 @@ object AiWire {
      * sent only to 2.x models: Gemini 3 models are meant to run at their default temperature and can loop below it.
      */
     fun geminiTranscribe(apiKey: String, wav: ByteArray, languageName: String, model: String = TRANSCRIBE_MODEL, mime: String = "audio/wav",
-                         thinking: Map<String, Any?>? = Thinking.config(model), maxTokens: Int = SttPlan.maxOutputTokens(0),
+                         thinking: Map<String, Any?>? = Thinking.config(model), maxTokens: Int = SttPlan.transcriptCap(0, thinking, model),
                          vocabulary: List<String> = SttPlan.VOCABULARY): AiHttpRequest {
         val key = apiKey.trim()
         if (key.isEmpty()) throw AiException("Add your ${AiProvider.GEMINI.label} key first.")

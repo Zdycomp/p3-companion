@@ -590,9 +590,9 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 res.exceptionOrNull()?.let { e ->
                     val left = timeoutMs - (SystemClock.elapsedRealtime() - t)
                     val code = (e as? AiException)?.httpCode ?: 0
-                    // 4.5.0: Gemini's transcription model refused or gone: Flash-Lite for the rest of the run, at once.
+                    // 4.5.0: Gemini's transcription model refused or gone: the next model (4.7.0: a current Flash-Lite or hydrogen) for the rest of the run.
                     val brokeNow = SttPlan.isTranscribeModel(model) && SttPlan.transcribeFailed(code)
-                    if (brokeNow) { transcribeBroken = true; stages += "$model refused (HTTP $code): Flash-Lite writes it down from now on" }
+                    if (brokeNow) { transcribeBroken = true; stages += "$model refused (HTTP $code): ${sttModel()} writes it down from now on" }
                     if (left >= GeminiStt.minTry(Tuning.ms(Knob.A1)) && (brokeNow || AiClient.modelGone(e, prefs))) {
                         model = sttModel()
                         res = runCatching { AiClient.transcribe(key, bytes, lang, model, mime, left, audioMs) { stages += it } }
