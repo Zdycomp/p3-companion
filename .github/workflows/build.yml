@@ -12,6 +12,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Without this Gradle looks in the runner's XDG_CONFIG_HOME, ignores the restored key and signs with a new one each time.
+      ANDROID_USER_HOME: /home/runner/.android
     steps:
       - uses: actions/checkout@v4
 

@@ -15,7 +15,10 @@ Rick's ask (Dec 30): fix only errors, add nothing. App only; the glasses' protoc
   and choosing Talk turns it back on.
 - Names: "Glasses tab" and the title "Glasses" are "Home", as the tab says; "Reply language" is "Answer language".
 - Pure black is hidden while the theme is Light. Video lengths no longer follow the phone's number format.
-- The published build is not debuggable. The signing key and the update path are the same.
+- The published build is not debuggable.
+- Build: the signing key restored from `SIGNING_KEYSTORE_B64` was ignored (Gradle looked in `XDG_CONFIG_HOME`), so 4.6.0,
+  4.7.0 and 4.8.0 each had a different key and none could install over another. `ANDROID_USER_HOME` now points to it.
+  4.8.1 needs the old app uninstalled once; later versions install over it.
 
 ## 4.8.0 (versionCode 30)
 

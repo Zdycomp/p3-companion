@@ -16,7 +16,7 @@ android {
     }
 
     buildTypes {
-        // The published APK is this build: not debuggable, so a USB cable can't read the saved keys. Same signing key.
+        // The published APK is this build: not debuggable, so a USB cable can't read the saved keys.
         debug {
             isDebuggable = false
         }

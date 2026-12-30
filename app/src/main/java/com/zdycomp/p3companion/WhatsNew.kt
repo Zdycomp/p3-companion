@@ -18,7 +18,8 @@ object WhatsNew {
             "Settings › Advanced: five settings that were listed twice are listed once. Speaking speed is in Settings, in 0.1 steps.",
             "The separate \"Tap the glasses to talk\" switch is gone. Settings › Glasses buttons shows \"Nothing\" when tap to talk is off, and choosing Talk turns it on. The voice command still works.",
             "The first tab is called Home everywhere. Pure black is hidden in the light theme, where it did nothing.",
-            "The app is no longer a debuggable build, so the saved keys can't be read over USB. It installs over the old version.",
+            "The app is no longer a debuggable build, so the saved keys can't be read over USB.",
+            "Builds are now signed with the same saved key each time. Before, each had a new one, so this version needs the old app uninstalled first; later ones install over it.",
         ),
         "4.8.0" to listOf(
             "Wake word: when the glasses' own wake word fires, the app starts a voice question just like a tap (glasses' mic first, the phone's if it can't). Not during a question or voice chat, and only one question per wake.",
