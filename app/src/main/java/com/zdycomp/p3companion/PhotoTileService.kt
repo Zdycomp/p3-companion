@@ -10,7 +10,7 @@ import android.service.quicksettings.TileService
 
 /**
  * Quick Settings tile "Glasses photo" (OPTIONS-PLAN X2). Connected: one tap takes a photo through the
- * running link (no app needed). Not connected: opens the app on the Glasses tab, which connects and
+ * running link (no app needed). Not connected: opens the app on the Home tab, which connects and
  * then takes the photo. Uses the one [XkGlasses] instance, never a second one.
  */
 class PhotoTileService : TileService() {

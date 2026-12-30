@@ -61,7 +61,7 @@ class AdvancedScreen(private val a: MainActivity) : Screen {
             }
         }
 
-        // 4.5.0: the assistant options (tap to talk, the glasses' mic, voice commands, hold to talk, pitch, Gemini's
+        // 4.5.0: the assistant options (the glasses' mic, voice commands, hold to talk, pitch, Gemini's
         // speech model, quick photo questions) had no row in 4.4.1; they're here again.
         col.addView(ui.sectionLabel("Assistant options"))
         col.addView(AiSetup.optionsGroup(a))

@@ -29,7 +29,7 @@ import java.lang.ref.WeakReference
 /** Live control of the glasses: connect, battery, take photos, start and stop video, record audio, pair. */
 @SuppressLint("MissingPermission")
 class GlassesScreen(private val a: MainActivity) : Screen {
-    override val label = "Glasses"
+    override val label = "Home"
 
     private val listener = XkGlasses.Listener { if (visible && countdown == 0) a.refresh() }
     private val recorderListener: () -> Unit = { if (visible) a.refresh() }
@@ -128,7 +128,7 @@ class GlassesScreen(private val a: MainActivity) : Screen {
             if (connected) add(BarAction(R.drawable.ic_refresh, "Refresh battery") { g.refresh(); a.toast("Refreshing…") })
             add(BarAction(R.drawable.ic_settings, "Settings") { a.show(MainActivity.TAB_SETTINGS) })
         }
-        return ui.screen("Glasses", col, actions = actions)
+        return ui.screen("Home", col, actions = actions)
     }
 
     // ---------------- hero ----------------
@@ -419,6 +419,7 @@ class GlassesScreen(private val a: MainActivity) : Screen {
         steps.forEachIndexed { i, step ->
             card.addView(ui.row().apply {
                 gravity = Gravity.TOP
+                isBaselineAligned = false // aligning to the number's baseline pushed the last line out of the row
                 setPadding(0, ui.dp(10), 0, 0)
                 addView(ui.text("${i + 1}", Type.LABEL_LARGE, s.onPrimary).apply {
                     gravity = Gravity.CENTER

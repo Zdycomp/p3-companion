@@ -299,9 +299,8 @@ class WakeWord480Test {
     }
 
     @Test fun versionAndWhatsNew() {
-        assertEquals("4.8.0", WhatsNew.VERSION)
-        assertEquals("4.8.0", WhatsNew.details.first().first)
-        assertTrue(WhatsNew.headlines.any { "Wake word" in it })
-        assertNotNull(WhatsNew.details.first().second.firstOrNull { "W1" in it })
+        // 4.8.1 is on top now; 4.8.0's notes stay in the list.
+        assertEquals(WhatsNew.VERSION, WhatsNew.details.first().first)
+        assertNotNull(WhatsNew.details.first { it.first == "4.8.0" }.second.firstOrNull { "W1" in it })
     }
 }

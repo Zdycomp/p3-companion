@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.8.1 (versionCode 31)
+
+Rick's ask (Dec 30): fix only errors, add nothing. App only; the glasses' protocol and link code are unchanged.
+
+- Buttons: `StyledButton` set its padding before its background, and the `InsetDrawable` background replaced it with 0 at
+  the sides. The padding is now set after the background.
+- Assistant, both keys saved: "Answers in English" got 0 dp beside the two-line status chip and wrapped into 18 lines
+  (288 dp). It now sits under the chip.
+- Setup steps: the row was baseline-aligned to the number, which pushed the last line about 2 dp out of the row.
+- Settings › Advanced: removed the second copies of read aloud, Gemini's voice (switch, voice, retry), speed and message
+  history. The Speaking speed slider in Settings now moves in 0.1 steps, as the removed one did.
+- Tap to talk: the second switch is gone. A button mapped to Talk shows "Nothing" while tap to talk is off (voice command),
+  and choosing Talk turns it back on.
+- Names: "Glasses tab" and the title "Glasses" are "Home", as the tab says; "Reply language" is "Answer language".
+- Pure black is hidden while the theme is Light. Video lengths no longer follow the phone's number format.
+- The published build is not debuggable. The signing key and the update path are the same.
+
 ## 4.8.0 (versionCode 30)
 
 Rick's ask (Dec 30): "Build the wake word". From the LensMoo iOS log study (FINDINGS §1.4, R1).

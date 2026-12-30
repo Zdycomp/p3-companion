@@ -531,7 +531,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         if (d.bondState == BluetoothDevice.BOND_BONDED) return
         if (!manual) {
             throw LinkException(
-                "Your glasses aren't paired with this phone any more. Tap Pair new glasses on the Glasses tab.", retry = false
+                "Your glasses aren't paired with this phone any more. Tap Pair new glasses on the Home tab.", retry = false
             )
         }
         if (d.type == BluetoothDevice.DEVICE_TYPE_LE) {
@@ -928,7 +928,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         val addr = prefs.glassesAddress ?: return
         if (state != State.IDLE || prefs.userKey == null || !bluetoothOn()) return
         if (!isBonded(addr)) {
-            lastError = "Your glasses aren't paired with this phone any more. Tap Pair new glasses on the Glasses tab."
+            lastError = "Your glasses aren't paired with this phone any more. Tap Pair new glasses on the Home tab."
             changed(); return
         }
         connect(addr, prefs.glassesName, manual = false)
@@ -982,7 +982,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
 
     // ---------------- 3.9.1: after the glasses drop Bluetooth ----------------
 
-    /** For the Glasses tab: set while the app waits for the glasses to come back after a drop. */
+    /** For the Home tab: set while the app waits for the glasses to come back after a drop. */
     val dropWaitText: String?
         get() = if (recovery.dropped && recovery.settling && state == State.IDLE && wantsLink && prefs.autoReconnect) DropRecovery.WAIT_TEXT else null
 
@@ -1525,7 +1525,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 val r = request("57B0", Xk.ACTION_EXECUTE, ByteArray(0), 4_000)
                 r?.errCode?.takeIf { it != 0 }?.let {
                     throw LinkException(
-                        if (!signedIn) "the glasses need your key for photos (${Xk.errorText(it)}). Finish setup on the Glasses tab."
+                        if (!signedIn) "the glasses need your key for photos (${Xk.errorText(it)}). Finish setup on the Home tab."
                         else if (it == 1) "the glasses didn't accept your key (${Xk.errorText(it)}). Check it in Set up."
                         else "the camera is busy (${Xk.errorText(it)})."
                     )

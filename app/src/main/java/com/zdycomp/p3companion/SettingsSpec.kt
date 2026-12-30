@@ -112,6 +112,10 @@ object SettingsSpec {
     const val MEDIA_KEYS_ALWAYS = "media_keys_always"
     const val HIDE_KEYS = "hide_keys"
 
+    /** What a button really does: Talk does nothing while tap to talk is off ("turn off tap to talk"). */
+    private fun shownAction(p: Prefs, a: HwAction): HwAction =
+        if (a == HwAction.VOICE_TURN && !p.tapToTalk) HwAction.NOTHING else a
+
     private fun pct(v: Int) = if (v == 0) "Off" else "$v%"
     private fun speed(v: Float) = String.format(Locale.US, "%.2gx", v).replace(".0x", "x")
 
@@ -138,7 +142,7 @@ object SettingsSpec {
             )),
             SettingGroup("Glasses buttons", GestureMap.SETTINGS_ROWS.map { (g, name) ->
                 SettingRow.Choice(gestureId(g), name, null, GestureMap.CHOICES.map { SettingOption(it.name, actionLabel(it)) },
-                    GestureMap.actionFor(map, g).name, segmented = false)
+                    shownAction(p, GestureMap.actionFor(map, g)).name, segmented = false)
             } + listOf(
                 SettingRow.Link(PHOTO_BUTTON, "Photo button", "Takes a photo on the glasses by itself; the app saves it", Action.BUTTON_SHEET),
                 SettingRow.Choice(TAPS_CONTROL, "Taps control", null,
@@ -153,7 +157,7 @@ object SettingsSpec {
                     ?: "Not set: Gemini answers too", Action.CLAUDE_KEY),
                 SettingRow.Choice(ANSWER_LANGUAGE, "Answer language", null, Languages.all.map { SettingOption(it.name, it.name) }, p.replyLanguage, segmented = false),
                 SettingRow.Toggle(READ_ALOUD, "Read answers aloud", null, p.speakChatAnswers),
-                SettingRow.Slider(SPEED, "Speaking speed", speed(p.ttsRate), p.ttsRate.coerceIn(0.5f, 2f), 0.5f, 2f, steps = 5),
+                SettingRow.Slider(SPEED, "Speaking speed", speed(p.ttsRate), p.ttsRate.coerceIn(0.5f, 2f), 0.5f, 2f, steps = 14),
                 SettingRow.Choice(MICROPHONE, "Microphone", if (env.geminiKeyMasked == null) "The glasses' mic needs a Gemini key to write it down; until then the phone's mic listens"
                     else "Glasses: the glasses' own mic over the data link (call audio is never used); the phone's mic when it can't",
                     Prefs.MicChoice.values().map { SettingOption(it.name, it.label) }, p.micChoice.name, segmented = true),
@@ -179,7 +183,7 @@ object SettingsSpec {
                 SettingRow.Choice(THEME, "Theme", null, listOf(SettingOption("SYSTEM", "System"), SettingOption("LIGHT", "Light"), SettingOption("DARK", "Dark")),
                     p.theme.name, segmented = true),
                 if (env.dynamicAvailable) SettingRow.Toggle(DYNAMIC, "Colors from your wallpaper", null, p.dynamicColor) else null,
-                SettingRow.Toggle(PURE_BLACK, "Pure black", "In the dark theme", p.amoled),
+                if (p.theme != Prefs.Theme.LIGHT) SettingRow.Toggle(PURE_BLACK, "Pure black", "In the dark theme", p.amoled) else null,
             )),
             SettingGroup("Advanced", listOf(SettingRow.Link(ADVANCED, "Advanced", "Device check, test both keys, logs, experiments, Gemini's voice, answers from", Action.ADVANCED))),
             SettingGroup("About", listOf(SettingRow.Link(ABOUT, "About", "Version ${env.version} · what's new · firmware updates through LensMoo · licences", Action.ABOUT))),
@@ -259,7 +263,14 @@ object SettingsSpec {
     fun set(p: Prefs, id: String, value: String): Effect {
         GestureMap.SETTINGS_ROWS.firstOrNull { gestureId(it.first) == id }?.let { (g, _) ->
             val a = HwAction.values().firstOrNull { it.name == value } ?: return Effect.NONE
-            p.gestureMap = p.gestureMap.toMutableMap().apply { put(g, a) }
+            p.gestureMap = p.gestureMap.toMutableMap().apply {
+                // Choosing Talk turns tap to talk back on; the other rows keep the "Nothing" they showed.
+                if (a == HwAction.VOICE_TURN && !p.tapToTalk) {
+                    GestureMap.SETTINGS_ROWS.forEach { (o, _) -> put(o, shownAction(p, GestureMap.actionFor(this, o))) }
+                    p.tapToTalk = true
+                }
+                put(g, a)
+            }
             return Effect.GESTURES
         }
         Experiment.values().firstOrNull { experimentId(it) == id }?.let { e -> p.setExperiment(e, bool(value)); return Effect.REFRESH }

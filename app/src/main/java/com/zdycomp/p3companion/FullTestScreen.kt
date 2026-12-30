@@ -58,7 +58,7 @@ class FullTestScreen(private val a: MainActivity) : Screen {
             "the safe reads (1017, 5712, 5770, 1007, 2600, 4110), the 2B frames, Gemini and the glasses' own Opus, echo, and photo timing. " +
             "It takes about 4 minutes and ends with one report to share. Nothing that can change, erase or unpair the glasses is sent; the 2B frame is never answered.",
             muted = true, sizeSp = 13f))
-        if (!connected()) intro.addView(ui.banner("Connect the glasses first; only the 2B count runs without them.", Tone.WARN, "Glasses tab") { a.show(MainActivity.TAB_GLASSES) })
+        if (!connected()) intro.addView(ui.banner("Connect the glasses first; only the 2B count runs without them.", Tone.WARN, "Home tab") { a.show(MainActivity.TAB_GLASSES) })
         col.addView(intro)
 
         val opts = ui.card()

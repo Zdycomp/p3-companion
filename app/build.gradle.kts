@@ -11,11 +11,15 @@ android {
         applicationId = "com.zdycomp.p3companion"
         minSdk = 30
         targetSdk = 35
-        versionCode = 30
-        versionName = "4.8.0"
+        versionCode = 31
+        versionName = "4.8.1"
     }
 
     buildTypes {
+        // The published APK is this build: not debuggable, so a USB cable can't read the saved keys. Same signing key.
+        debug {
+            isDebuggable = false
+        }
         release {
             isMinifyEnabled = false
         }

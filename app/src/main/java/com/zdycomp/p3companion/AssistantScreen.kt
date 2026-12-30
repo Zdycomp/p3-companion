@@ -59,13 +59,14 @@ class AssistantScreen(private val a: MainActivity) : Screen {
             })
         } else {
             val provider = p.aiProvider
-            val summary = ui.row().apply { setPadding(ui.dp(4), 0, 0, ui.dp(4)) }
+            // One under the other: beside a two-line chip the language had no width left and wrapped letter by letter.
+            val summary = ui.column().apply { setPadding(ui.dp(4), 0, 0, ui.dp(4)) }
             // 4.4.0: who answers, and (with a Gemini key) who writes down the glasses' mic.
             summary.addView(ui.statusChip("${provider.label} · ${p.aiModel(provider)}" +
-                (if (provider == AiProvider.CLAUDE && p.aiKey(AiProvider.GEMINI) != null) " · Gemini hears the glasses" else ""), Tone.INFO))
+                (if (provider == AiProvider.CLAUDE && p.aiKey(AiProvider.GEMINI) != null) " · Gemini hears the glasses" else ""), Tone.INFO), LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
             summary.addView(ui.text("Answers in ${p.replyLanguage}", Type.BODY_SMALL, ui.s.onSurfaceVariant).apply {
-                setPadding(ui.dp(12), 0, 0, 0)
-            }, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+                setPadding(ui.dp(12), ui.dp(4), 0, 0)
+            }, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP))
             col.addView(summary)
             audioBox = ui.column().also { col.addView(it) }
         }
@@ -151,10 +152,10 @@ class AssistantScreen(private val a: MainActivity) : Screen {
             val ready = g.state == XkGlasses.State.READY
             card.addView(ui.body(
                 if (ready) "Each question below first takes a new photo with the glasses, then asks about it."
-                else "Connect the glasses on the Glasses tab to take a photo with them.",
+                else "Connect the glasses on the Home tab to take a photo with them.",
                 muted = true, sizeSp = 13f,
             ))
-            if (!ready) card.addView(ui.button("Go to the Glasses tab", Btn.TONAL, R.drawable.ic_glasses_tab) { a.show(MainActivity.TAB_GLASSES) })
+            if (!ready) card.addView(ui.button("Go to the Home tab", Btn.TONAL, R.drawable.ic_glasses_tab) { a.show(MainActivity.TAB_GLASSES) })
         } else {
             val row = ui.buttonRow(ui.button("Choose a photo", Btn.TONAL, R.drawable.ic_photo_library, full = false) { a.pickPhotoForAssistant() })
             val last = g.lastPhoto

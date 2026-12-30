@@ -322,8 +322,6 @@ class Ui(
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             style(this, Type.LABEL_LARGE)
-            val h = if (kind == Btn.TEXT) 12 else if (iconRes != null) 16 else 24
-            setPadding(dp(h), 0, dp(h), 0)
             styled = true
             restyle()
         }
@@ -353,6 +351,9 @@ class Ui(
                 InsetDrawable(shape, 0, inset, 0, inset),
                 InsetDrawable(rounded(Color.WHITE, 100), 0, inset, 0, inset),
             )
+            // After the background: an InsetDrawable's own padding (0 at the sides) replaces the view's.
+            val h = dp(if (kind == Btn.TEXT) 12 else if (iconRes != null) 16 else 24)
+            setPadding(h, inset, h, inset)
             setTextColor(fg)
             text = withIcon(label, iconRes, fg)
         }

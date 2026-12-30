@@ -227,6 +227,27 @@ class Next430Test {
         assertFalse(p.stayConnected)
     }
 
+    @Test fun talkRowsShowWhatATapReallyDoes() {
+        val p = Prefs(FakeSharedPreferences())
+        fun shown(g: Gesture) = (SettingsSpec.main(p, env()).flatMap { it.rows }.first { it.id == SettingsSpec.gestureId(g) } as SettingRow.Choice).selected
+        assertEquals("VOICE_TURN", shown(Gesture.MEDIA_PLAY_PAUSE))
+        p.tapToTalk = false // "turn off tap to talk"
+        assertEquals("NOTHING", shown(Gesture.MEDIA_PLAY_PAUSE))
+        assertEquals("NOTHING", shown(Gesture.GLASSES_VOICE_BUTTON))
+        // Talk on one button turns it on for that button; the other keeps the Nothing it showed.
+        SettingsSpec.set(p, SettingsSpec.gestureId(Gesture.MEDIA_PLAY_PAUSE), "VOICE_TURN")
+        assertTrue(p.tapToTalk)
+        assertEquals("VOICE_TURN", shown(Gesture.MEDIA_PLAY_PAUSE))
+        assertEquals("NOTHING", shown(Gesture.GLASSES_VOICE_BUTTON))
+    }
+
+    @Test fun pureBlackOnlyWhereItWorks() {
+        val p = Prefs(FakeSharedPreferences())
+        fun has() = SettingsSpec.main(p, env()).flatMap { it.rows }.any { it.id == SettingsSpec.PURE_BLACK }
+        p.theme = Prefs.Theme.SYSTEM; assertTrue(has())
+        p.theme = Prefs.Theme.LIGHT; assertFalse(has())
+    }
+
     // ---- §1 the phone's voice by default when Gemini's voice is refused ----
 
     @Test fun geminiVoiceIsOffByDefault() {

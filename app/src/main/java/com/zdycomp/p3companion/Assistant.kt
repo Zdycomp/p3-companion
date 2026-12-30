@@ -1717,7 +1717,7 @@ class Assistant private constructor(context: Context, private val prefs: Prefs) 
                 return
             }
             photoError = if (glasses.state == XkGlasses.State.BUSY) "The glasses are busy. Try again in a moment."
-            else "Connect the glasses on the Glasses tab first."
+            else "Connect the glasses on the Home tab first."
             changed(); if (voice) say(photoError!!); return
         }
         // 4.5.0 (Fine-tuning L12): with live view open, the live picture can answer at once (no 6 s photo). 4.6.0: a new

@@ -52,10 +52,10 @@ object AiSetup {
         })
         lastKeyTest?.let { card.addView(ui.mono(it).apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) }) }
 
-        // Reply language
-        card.addView(ui.listRow("Reply language", "${p.replyLanguage} · every answer is written and spoken in it", R.drawable.ic_translate,
+        // Answer language
+        card.addView(ui.listRow("Answer language", "${p.replyLanguage} · every answer is written and spoken in it", R.drawable.ic_translate,
             ui.icon(R.drawable.ic_chevron_right, ui.s.onSurfaceVariant)) {
-            pickLanguage(a, "Reply language", p.replyLanguage) { p.replyLanguage = it; a.refresh() }
+            pickLanguage(a, "Answer language", p.replyLanguage) { p.replyLanguage = it; a.refresh() }
         }.apply { setPadding(0, ui.dp(8), 0, ui.dp(8)) })
         return card
     }
@@ -152,11 +152,6 @@ object AiSetup {
         val p = a.prefs
         val g = ui.group()
         g.addView(ui.switchRow(
-            "Tap the glasses to talk",
-            "A tap on the glasses' touch pad asks a question while the app is open",
-            p.tapToTalk, R.drawable.ic_glasses_tab,
-        ) { p.tapToTalk = it })
-        g.addView(ui.switchRow(
             "Use the glasses' mic and speaker",
             "When the glasses are connected as your phone's Bluetooth headset",
             p.useGlassesAudio, R.drawable.ic_mic,
@@ -168,12 +163,9 @@ object AiSetup {
         ) { p.voiceCommands = it })
         g.addView(ui.listRow("What can I say?", "${VoiceCommands.rules.size} voice commands", R.drawable.ic_info,
             ui.icon(R.drawable.ic_chevron_right, ui.s.onSurfaceVariant)) { showCommands(a) })
-        g.addView(ui.switchRow("Speak voice chat answers", "Off shows the answer without reading it aloud", p.speakChatAnswers, R.drawable.ic_volume_up) {
-            p.speakChatAnswers = it
-        })
         g.addView(ui.switchRow("Read photo answers aloud", null, p.speakPhotoAnswers, R.drawable.ic_photo) { p.speakPhotoAnswers = it })
 
-        // Voice speed and pitch: 0.5 to 2.0 in 0.1 steps.
+        // Voice pitch: 0.5 to 2.0 in 0.1 steps.
         fun voiceSlider(title: String, value: Float, set: (Float) -> Unit) {
             val label = ui.text("", Type.BODY_MEDIUM, ui.s.onSurfaceVariant)
             fun show(step: Int) { label.text = "$title: " + String.format(java.util.Locale.US, "%.1f×", 0.5f + step / 10f) }
@@ -192,49 +184,19 @@ object AiSetup {
             "Hold the mic button while you speak and let go when you're done (otherwise a pause of about a second ends it)",
             p.holdToTalk, R.drawable.ic_mic,
         ) { p.holdToTalk = it; a.refresh() })
-        g.addView(ui.switchRow(
-            "Gemini's voice for replies",
-            if (gem) "Every spoken answer in Gemini's natural voice, on the glasses when they're connected. The phone's Google voice is the fallback"
-            else "Needs a Gemini key (AI setup). Until then the phone's Google voice reads answers",
-            p.geminiVoiceOn, R.drawable.ic_volume_up, enabled = gem,
-        ) { p.geminiVoiceOn = it; a.refresh() })
-        // 4.2.5: Gemini's voice was refused for billing: say so, and a button to try it again now.
-        if (gem && p.geminiVoiceOn && TtsBilling.blocked(TtsBilling.blockedThisRun, p.geminiVoiceRefusedKey, p.aiKey(AiProvider.GEMINI))) {
-            g.addView(padded(a, ui.row().apply {
-                addView(ui.banner(TtsBilling.SETUP_LINE, Tone.WARN, "Try Gemini voice again") {
-                    a.assistant.speech.retryGeminiVoice()
-                    a.refresh()
-                    previewVoice(a, p.geminiVoice)
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            }))
-        }
         if (gem && p.geminiVoiceOn) {
-            g.addView(ui.listRow("Gemini voice", "${p.geminiVoice} · tap to choose from ${GeminiVoice.VOICES.size}", R.drawable.ic_volume_up,
-                ui.button("Preview", Btn.TEXT, R.drawable.ic_play, full = false) { previewVoice(a, p.geminiVoice) }) {
-                a.ui.sheet("Gemini voice", GeminiVoice.VOICES.map { v ->
-                    SheetItem(v, selected = v == p.geminiVoice) { p.geminiVoice = v; a.refresh(); previewVoice(a, v) }
-                })
-            })
             g.addView(ui.text("Speech model", Type.BODY_MEDIUM, ui.s.onSurfaceVariant).apply { setPadding(ui.dp(56), ui.dp(4), ui.dp(16), 0) })
             g.addView(ui.input(p.geminiTtsTyped ?: "", "Automatic: ${p.geminiTtsAuto ?: GeminiVoice.TTS_FALLBACK_MODEL}") { t ->
                 p.geminiTtsTyped = t
                 a.refresh()
             }.apply { (layoutParams as? LinearLayout.LayoutParams)?.let { it.marginStart = ui.dp(56); it.marginEnd = ui.dp(16) } })
         }
-        g.addView(ui.listRow("Voice", "Speed and pitch of spoken answers" + (a.assistant.speech.lastVoice?.let { " · last: $it" } ?: ""), R.drawable.ic_volume_up,
+        g.addView(ui.listRow("Voice", "Pitch of spoken answers" + (a.assistant.speech.lastVoice?.let { " · last: $it" } ?: ""), R.drawable.ic_volume_up,
             ui.button("Play sample", Btn.TEXT, R.drawable.ic_play, full = false) {
                 a.assistant.readAloud("Hello! This is how the assistant's answers will sound.")
             }))
-        voiceSlider("Speed", p.ttsRate) { p.ttsRate = it }
         voiceSlider("Pitch", p.ttsPitch) { p.ttsPitch = it }
 
-        val hist = Prefs.HISTORY_STEPS
-        g.addView(padded(a, ui.choiceRow("Remember the last", hist.map { if (it == 0) "None" else "$it messages" }, hist.indexOf(p.historyLimit).coerceAtLeast(0)) {
-            p.historyLimit = hist[it]
-        }))
-        g.addView(ui.text("More messages make follow-up questions work better but send more text each time.", Type.BODY_SMALL, ui.s.onSurfaceVariant).apply {
-            setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(8))
-        })
         g.addView(ui.listRow("Quick photo questions", "${p.photoPresets.size} questions · edit, reorder or add your own", R.drawable.ic_edit,
             ui.icon(R.drawable.ic_chevron_right, ui.s.onSurfaceVariant)) { editPresets(a) })
         return g

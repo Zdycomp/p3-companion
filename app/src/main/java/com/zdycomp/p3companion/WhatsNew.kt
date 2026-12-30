@@ -2,15 +2,24 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.8.0"
+    const val VERSION = "4.8.1"
 
     val headlines = listOf(
-        "Wake word: the glasses' own wake word can start a question, no tap needed",
-        "Settings › Glasses › Wake word on the glasses: see it and switch it on or off",
-        "Device check W1 tests it and lists what the glasses send",
+        "Fixes only: squeezed buttons, the gap on the Assistant tab and cut-off setup steps",
+        "Settings: repeated rows are gone, and Tap shows what a tap really does",
+        "Your saved keys can't be read over a USB cable any more",
     )
 
     val details = listOf(
+        "4.8.1" to listOf(
+            "Buttons have their side space back, so the words no longer touch the edge.",
+            "Assistant: with both keys saved, a big empty gap pushed the talk button down. Fixed.",
+            "Setup: the last line of each step is no longer cut off.",
+            "Settings › Advanced: five settings that were listed twice are listed once. Speaking speed is in Settings, in 0.1 steps.",
+            "The separate \"Tap the glasses to talk\" switch is gone. Settings › Glasses buttons shows \"Nothing\" when tap to talk is off, and choosing Talk turns it on. The voice command still works.",
+            "The first tab is called Home everywhere. Pure black is hidden in the light theme, where it did nothing.",
+            "The app is no longer a debuggable build, so the saved keys can't be read over USB. It installs over the old version.",
+        ),
         "4.8.0" to listOf(
             "Wake word: when the glasses' own wake word fires, the app starts a voice question just like a tap (glasses' mic first, the phone's if it can't). Not during a question or voice chat, and only one question per wake.",
             "Settings › Glasses › Wake word on the glasses shows the switch as the glasses report it on connect. Flipping it tells the glasses and reads it back. The app never changes it by itself.",

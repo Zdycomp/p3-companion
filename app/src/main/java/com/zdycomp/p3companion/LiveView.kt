@@ -747,7 +747,7 @@ class LiveViewScreen(private val a: MainActivity) : Screen {
 
         if (g.state != XkGlasses.State.READY && g.state != XkGlasses.State.BUSY) {
             col.addView(ui.emptyState(R.drawable.ic_videocam, "Glasses not connected",
-                "Connect your glasses first, then open Live view again.", "Go to the Glasses tab") { a.show(MainActivity.TAB_GLASSES) })
+                "Connect your glasses first, then open Live view again.", "Go to the Home tab") { a.show(MainActivity.TAB_GLASSES) })
             return ui.screen("Live view", col, back = { a.goBack() })
         }
         noPictureSaid = false
