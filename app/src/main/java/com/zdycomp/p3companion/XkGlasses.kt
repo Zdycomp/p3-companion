@@ -737,6 +737,13 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
             flags7110 = hex(it.data.take(16).toByteArray())
             addLog("7110 flags: $flags7110")
         }
+        // 4.8.0: LensMoo's order goes on 7100, then C10A (the wake word switch; it answers in the setup order). 7100 is
+        // only logged (never used to turn a feature on or off); C10A's one byte shows in Settings › Glasses.
+        request("7100", Xk.ACTION_READ, ByteArray(0), 1_200)?.let { f ->
+            addLog("7100 capabilities: " + (f.errCode?.takeIf { it != 0 }?.let { "refused (${Xk.errorText(it)})" } ?: hex(f.data.take(24).toByteArray())))
+        }
+        wakeSwitch.read("on connect")
+        changed()
         val info = request("1001", Xk.ACTION_READ, ByteArray(0), 2_000)
         info?.let { applyInfo(it) }
         val batt = request("1003", Xk.ACTION_READ, ByteArray(0), 2_500)
@@ -851,6 +858,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
         busyText = null
         micStreaming = false
         micSink = null
+        wakeSwitch.forget()
         setPreviewOff()
         val now = SystemClock.elapsedRealtime()
         addLog(BtDiag.lostLine(reason, if (l.rxSeen) now - l.lastRxAt else -1, l.lastRequestNode,
@@ -1075,12 +1083,21 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                     if (micSource != "2B frames") addLog(Xk.customFrameLine(f.payload, false))
                     if (!micStreaming && !previewWanted) recordHw("2B " + hex(f.payload.take(32).toByteArray()))
                     if (sniffing) sniffLog("2B " + Xk.describeRaw(f.payload))
+                    wake.record("2B " + hex(f.payload.take(16).toByteArray()) + " (${f.payload.size} B)", SystemClock.elapsedRealtime())
                     if (previewWanted) liveElement(f.payload, "a 2B frame")
                 }
                 else -> {
                     otherFrames++
-                    // 4.1: mic audio the app didn't ask for (the glasses' own button or wake word): offered to voice chat.
-                    if (!micStreaming && f.head == MIC_HEAD && MicRecords.looksLike(f.payload)) { unsolicitedMic(f.payload); return }
+                    val now = SystemClock.elapsedRealtime()
+                    // 4.8.0: a 1F frame after 3 s of none is a stream starting (one already going on never is).
+                    val micStart = f.head == MIC_HEAD && now - lastMicHeadAt >= WakeRouter.AUDIO_GAP_MS
+                    if (f.head == MIC_HEAD) lastMicHeadAt = now
+                    if (!micStreaming) when {
+                        f.head != MIC_HEAD -> wake.record("frame head %02X cmd %04X, %d B".format(f.head, f.cmd, f.payload.size), now)
+                        micStart -> wake.record("1F mic audio starts (${f.payload.size} B)", now)
+                    }
+                    // 4.1: mic audio the app didn't ask for (the glasses' own button or wake word). 4.8.0: its start may be the wake word.
+                    if (!micStreaming && f.head == MIC_HEAD && MicRecords.looksLike(f.payload)) { unsolicitedMic(f.payload, micStart); return }
                     if (micStreaming) micBytes("head-%02X frames".format(f.head), f.payload)
                     sniffLog("frame with head %02X cmd %04X divide %04X, %d B: %s".format(
                         f.head, f.cmd, f.divide, f.payload.size, hex(f.payload.take(24).toByteArray())))
@@ -1148,6 +1165,7 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                 addLog("Touch push $node, ${data.size} B" + (if (data.isNotEmpty()) ": " + hex(data.take(64).toByteArray()) else "") +
                     (if (gap >= 0) ", $gap ms after the last" else ""))
                 recordHw("$node " + (if (data.isEmpty()) "(no data)" else hex(data.take(64).toByteArray())) + (if (gap >= 0) " +$gap ms" else ""))
+                wake.record("$node touch push" + if (data.isNotEmpty()) " " + hex(data.take(16).toByteArray()) else "", now)
                 // 4.2.1: the E13C-5 pushes C107 when its mic stream opens; that isn't a touch.
                 if (node == "C107" && micStreaming && now - micStartAt < MIC_START_TOUCH_MS) addLog("Touch push C107 at the mic stream's start: not a touch, ignored")
                 else {
@@ -1183,12 +1201,32 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
                     (since?.let { String.format(java.util.Locale.US, " (the app's last 5750 %.1f s before)", it / 1000.0) } ?: "") +
                     if (verdict == VoiceButton.Verdict.GESTURE) (if (onButtonPush == null) "; nothing set to run it now" else " → Glasses voice button") else "")
                 recordHw("5760 ${v ?: "-"} " + verdict.name.lowercase(java.util.Locale.US))
+                wake.record("5760 = ${v ?: "-"} (${verdict.note})", now)
+                // 4.8.0: 5760 = 1 with no app command may be the wake word: it runs the voice button's action (a voice turn
+                // by default), and the mic audio that follows it doesn't start a second one.
+                if (verdict == VoiceButton.Verdict.GESTURE && v == 1) {
+                    wake.noteStarted(now)
+                    addLog(WakeWord.LOG_MIC_STATE + " (the voice button, or the wake word): the voice button's action runs")
+                }
                 if (verdict == VoiceButton.Verdict.GESTURE) onButtonPush?.let { cb -> main.post { cb("5760", f.data.copyOf()) } }
             }
+            // 4.8.0: the wake word switch, sent by the glasses with no request waiting.
+            "C10A" -> { wake.record("C10A " + hex(f.data), SystemClock.elapsedRealtime()); wakeSwitch.pushed(f.data); changed() }
+            "C109" -> { wake.record("C109 " + hex(f.data), SystemClock.elapsedRealtime()); addLog("Wake word: a C109 answer with no change waiting (${hex(f.data)})") }
             // Video-preview state per the vendor SDK (0 off, 1 on). Recorded only; the live view decides by frames.
             "57A0" -> if (f.replyType == Xk.FMT_BIN && f.data.isNotEmpty()) {
                 previewState57A0 = f.data[0].toInt() and 0xFF
                 addLog("Video preview state (57A0): $previewState57A0")
+            }
+            // 4.8.0: a C1xx push the app has no meaning for: maybe the wake word firing.
+            else -> if (node.startsWith("C1")) {
+                val now = SystemClock.elapsedRealtime()
+                val d = f.data
+                val shown = if (d.isEmpty()) "(no data)" else hex(d.take(24).toByteArray())
+                addLog("Push $node $shown: not mapped")
+                recordHw("$node push $shown")
+                wake.record("$node push $shown", now)
+                wakeEvent(WakeRouter.Source.PUSH, "$node $shown", now)
             }
         }
         pushWaiters[node]?.offer(f)
@@ -2007,18 +2045,76 @@ class XkGlasses private constructor(context: Context, private val prefs: Prefs) 
     @Volatile private var micStartAt = 0L
     private var lastUnsolicitedAt = 0L
 
-    private fun unsolicitedMic(payload: ByteArray) {
+    private fun unsolicitedMic(payload: ByteArray, start: Boolean) {
         unsolicitedMicFrames++
         val now = SystemClock.elapsedRealtime()
         // The tail of a stream the app itself just stopped is not the glasses starting one.
         if (now - micStoppedAt < APP_STOP_QUIET_MS) return
         val fresh = now - lastUnsolicitedAt > 3_000
         lastUnsolicitedAt = now
-        // 4.3.0: logged only (the app no longer adopts a stream the glasses start; the 5760 voice button replaces it).
         if (fresh) {
-            addLog("Glasses mic: the glasses are streaming their mic by themselves (head-1F audio, ${payload.size} B frames); not used")
+            addLog("Glasses mic: the glasses are streaming their mic by themselves (head-1F audio, ${payload.size} B frames)")
             recordHw("1F mic audio started by the glasses")
         }
+        // 4.8.0: a stream starting after quiet may be the wake word: one voice turn (its own mic stream takes this audio).
+        if (start) wakeEvent(WakeRouter.Source.AUDIO, "", now)
+    }
+
+    // ---- 4.8.0: the glasses' wake word ----
+
+    /** Decides when a glasses event is the wake word, and keeps the W1 wake test's frames. */
+    val wake = WakeRouter()
+    /** Reads and sets the wake word switch (C10A / C109). C109 goes out only from [setWakeWord]. */
+    val wakeSwitch = WakeSwitch({ n, a, d, t -> request(n, a, d, t) }, { addLog(it) })
+    /** Main thread: the wake word fired; the screen starts a voice turn ([WakeWord.LOG_TURN]). Null in the background. */
+    @Volatile var onWake: ((String) -> Unit)? = null
+    /** Whether a voice turn, voice chat or memo is running (set by the screen; read on the reader thread). */
+    @Volatile var turnActive: (() -> Boolean)? = null
+    @Volatile private var lastMicHeadAt = 0L
+
+    private fun wakeEvent(source: WakeRouter.Source, detail: String, now: Long) {
+        val active = micStreaming || runCatching { turnActive?.invoke() == true }.getOrDefault(false)
+        val d = wake.on(source, detail, now, active, wakeSwitch.state)
+        addLog("Wake word: " + d.note)
+        if (!d.start) return
+        val cb = onWake
+        if (cb == null) addLog("Wake word: the app isn't on screen, so no voice turn")
+        else main.post { cb(source.label) }
+    }
+
+    /** The wake word switch as last read (null: not read on this link, or no answer). */
+    val wakeWordState: Boolean? get() = wakeSwitch.state
+
+    /** Reads the switch again (C10A only). [done] on the main thread with the state. */
+    fun readWakeWord(done: (Boolean?) -> Unit) {
+        if (state != State.READY && state != State.BUSY) { main.post { done(null) }; return }
+        io.execute {
+            val v = runCatching { wakeSwitch.read("read again") }.getOrNull()
+            changed()
+            main.post { done(v) }
+        }
+    }
+
+    /** Rick's switch in Settings › Glasses: C109 [01]/[00], then C10A read back. [done] on the main thread with one line. */
+    fun setWakeWord(on: Boolean, done: (String) -> Unit) {
+        if (state != State.READY && state != State.BUSY) { main.post { done("Connect the glasses first.") }; return }
+        io.execute {
+            val line = runCatching { wakeSwitch.userSet(on) }.getOrElse { "Couldn't change the wake word: ${it.message}" }
+            changed()
+            main.post { done(line) }
+        }
+    }
+
+    /** W1: listens [ms] for the wake word; every C1xx, 5760, 1F start, 2B and unknown frame is kept with its time. */
+    fun startWakeTest(ms: Long = WakeWord.TEST_MS) {
+        wake.startTest(SystemClock.elapsedRealtime(), ms)
+        startSniff("wake test")
+        addLog("Wake test: listening ${ms / 1000} s; the wake word reads ${WakeWord.label(wakeSwitch.state)}")
+    }
+
+    fun stopWakeTest() {
+        wake.stopTest()
+        if (!micStreaming && preview == Preview.OFF) stopSniff()
     }
 
 

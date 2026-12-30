@@ -135,8 +135,9 @@ class Next430Test {
 
     @Test fun deviceCheckPlanSkipsAndReport() {
         // 4.4.0: the keys and Rick's three items first.
-        assertEquals(listOf("K1", "V1", "V2", "V3", "H1") + (1..17).map { "P$it" }, DeviceCheck.STEPS.map { it.id })
-        assertEquals(22, DeviceCheck.plan(emptyMap()).size)
+        // 4.8.0: W1 (the wake word) after P3 (the voice button).
+        assertEquals(listOf("K1", "V1", "V2", "V3", "H1") + (1..3).map { "P$it" } + "W1" + (4..17).map { "P$it" }, DeviceCheck.STEPS.map { it.id })
+        assertEquals(23, DeviceCheck.plan(emptyMap()).size)
         val p17 = DeviceCheck.STEPS.last()
         val reason = DeviceCheck.skipReason(p17, connected = true, geminiVoiceReady = false, claudeKey = false)
         assertTrue(reason!!.startsWith("not set up"))
@@ -149,7 +150,7 @@ class Next430Test {
         val once = DeviceCheck.afterRun(emptyMap(), listOf(skipped, noLink))
         assertEquals(mapOf("P17" to 1), once)
         val twice = DeviceCheck.afterRun(once, listOf(skipped))
-        assertEquals(21, DeviceCheck.plan(twice).size)
+        assertEquals(22, DeviceCheck.plan(twice).size)
         assertEquals(1, DeviceCheck.leftOut(twice).size)
         assertEquals(emptyMap<String, Int>(), DeviceCheck.afterRun(twice, listOf(DeviceCheck.Result("P17", DeviceCheck.Verdict.PASS, "ok"))))
         // Evidence from the log.
@@ -183,9 +184,10 @@ class Next430Test {
         val groups = SettingsSpec.main(p, env())
         assertEquals(listOf("Glasses", "Glasses buttons", "Voice and assistant", "Photos and live view", "Privacy", "Appearance", "Advanced", "About"),
             groups.map { it.title })
-        assertEquals(29, SettingsSpec.count(groups))
+        // 4.8.0: + the wake word row.
+        assertEquals(30, SettingsSpec.count(groups))
         // Android 11: no wallpaper colors row.
-        assertEquals(28, SettingsSpec.count(SettingsSpec.main(p, env(dynamic = false))))
+        assertEquals(29, SettingsSpec.count(SettingsSpec.main(p, env(dynamic = false))))
         val ids = groups.flatMap { it.rows }.map { it.id }
         assertEquals(ids.size, ids.toSet().size)
         val theme = groups.flatMap { it.rows }.first { it.id == SettingsSpec.THEME } as SettingRow.Choice

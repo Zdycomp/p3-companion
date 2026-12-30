@@ -409,6 +409,9 @@ All arrive as `0x30` pushes. Ack each with `0004`.
 | `5760` `[1/0]` | **Double press** of the right-front button: voice memo start/stop (single press stops) | Gesture: OBSERVED (`L/docs/VIDEO-RESEARCH.md:25,31`). That it maps to 5760: INFERRED (4.3). |
 | `C101` | Touch strip / voice-assistant trigger. LensMoo starts an AI chat. | OBSERVED (`B/docs/PROTOCOL.md:280-285`; `B/python/xkglasses/client.py:116-119`). Data layout UNKNOWN. Log the raw bytes. |
 | `C107` | Second touch/button event. Ack it, meaning unknown. | OBSERVED, semantics UNKNOWN |
+| `C10A` | **Get wake-word switch.** Request: action 3, no data. Answer (push form, device-numbered): one byte, `01` on, `00` off. LensMoo sends it in its setup order right after `7100`. | SEEN on the E13C-5 (LensMoo iOS 1.2.0 log 2026-12-30, §1.4). `00` = off: INFERRED |
+| `C109` | **Set wake-word switch.** Request: action 3, data `[01]` on / `[00]` off. Answer (push form): `[00]` = OK. | `[01]`: SEEN (same log). `[00]` = off: INFERRED. The app sends it only from the Settings › Glasses switch |
+| Wake event | What the glasses send when the wake word fires. | UNKNOWN (no wake in the log). 4.8.0 treats `5760 = 1` with no app command, `0x1F` mic audio starting after 3 s of none, and any unmapped `C1xx` push as candidates; Device check W1 lists every frame seen |
 | Rear button | "A separate control" (`L/docs/VIDEO-RESEARCH.md:31`) | UNKNOWN. May surface as an AVRCP key. |
 | Long press about 3 s | Power on/off (sibling W600 manual) | UNKNOWN on P3 (`B/docs/VALIDATION.md:209-210`) |
 | AVRCP keys | When there is no SPP session, buttons can show up as `KEYCODE_CAMERA` / `HEADSETHOOK` to a `MediaSession` | INFERRED (`B/docs/HARDWARE.md:58`; `B/docs/REVERSE_ENGINEERING.md:67`) |
@@ -416,7 +419,12 @@ All arrive as `0x30` pushes. Ack each with `0004`.
 Notes:
 
 - Without an SPP session, the button plays "please connect to the app".
-- Sending `C101`/`C104`/`C107`/`C109`/`C10A` **as requests** returns INVALID_URN. Do not send them.
+- Sending `C101`/`C104`/`C107` **as requests** returns INVALID_URN. Do not send them.
+- 4.8.0 correction: `C10A` and `C109` **are valid with action 3 on the E13C-5** (wake-word get and set, above). The
+  earlier INVALID_URN for them came from another unit, most likely with action 1 or 2. The app reads `C10A` once per
+  connection (after `7100`) and in the Full glasses test; it sends `C109` only when Rick flips the switch.
+- Our request header `[len BE2][00]` is byte for byte LensMoo's `[format 00][len LE2]` for binary data under 256
+  bytes, so `C10A` (no data) and `C109` (1 byte) need no builder change.
 
 ---
 

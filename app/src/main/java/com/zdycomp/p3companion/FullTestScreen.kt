@@ -248,7 +248,12 @@ class FullTestScreen(private val a: MainActivity) : Screen {
         fun one(i: Int) {
             if (!running) return
             val n = nodes.getOrNull(i) ?: run {
-                done(FullTest.Result(FullStep.READS, FullTest.Status.INFO, lines.joinToString("; "))); return
+                // 4.8.0: the wake word switch, read in its own form (action 3, no data).
+                a.glasses.testRequest(WakeWord.READ_NODE, SafeNodes.EXECUTE, ByteArray(0), optedIn = false, timeoutMs = 2_000) { r ->
+                    lines += r.line()
+                    done(FullTest.Result(FullStep.READS, FullTest.Status.INFO, lines.joinToString("; ")))
+                }
+                return
             }
             a.glasses.testRequest(n, SafeNodes.READ, ByteArray(0), optedIn = false, timeoutMs = 2_000) { r -> lines += r.line(); main.postDelayed({ one(i + 1) }, 300) }
         }

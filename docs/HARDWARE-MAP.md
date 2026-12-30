@@ -588,6 +588,11 @@ Known nodes and paths that could carry a wake/offline-command event (none has ye
 | `0x2B` frames | SEEN once at sign-in only | The vendor cloud assistant runs here (DOC); a wake word in the vendor flow may produce one. GUESS |
 | `2410`/`2420` | SEEN reads | Language of prompts, maybe of the offline models. GUESS |
 
+4.8.0: the switch itself is known now: `C10A` action 3 reads it (`01` on), `C109` action 3 `[01]`/`[00]` sets it
+(LensMoo iOS log 2026-12-30; PROTOCOL-NOTES §5). The app reads it on every connect, shows it in Settings › Glasses,
+and before 4.8.0 head `0x1F` frames were only parsed while the sniffer ran, so an unasked stream could be missed;
+they are always parsed now. Device check W1 lists every frame seen while Rick says the phrase.
+
 ### 9.6 The `0x2B` frame
 
 `01 10 03 F0 60 00 00`: no ASCII, no `FGS`/`FND` text, and 7 bytes is too short for a key or token. SEEN. So it is

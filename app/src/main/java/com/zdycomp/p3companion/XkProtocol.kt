@@ -34,6 +34,12 @@ object Xk {
      * See [LiveStream].
      */
     const val HEAD_LIVE = 0x1E
+    /**
+     * The glasses' mic audio (cmd 0x8002, `02` + `[28][40 B]` Opus records). 4.8.0: always accepted, so mic audio the
+     * glasses start by themselves (the wake word?) is seen with no sniffer running; before, only the sniffer took it.
+     */
+    const val HEAD_MIC = 0x1F
+    const val CMD_MIC = 0x8002
 
     const val ACTION_READ = 1
     const val ACTION_WRITE = 2
@@ -424,7 +430,7 @@ object Xk {
             val cmd = u16(p + 2)
             if (buf[p + 8].toInt() or buf[p + 9].toInt() or buf[p + 10].toInt() or buf[p + 11].toInt() != 0) return -1
             val plen = u16(p + 6)
-            if (known && cmd in KNOWN_CMDS) {
+            if ((known && cmd in KNOWN_CMDS) || (head == HEAD_MIC && cmd == CMD_MIC)) {
                 if (head != HEAD_MEDIA && head != HEAD_LIVE && plen > maxControlPayload) return -1
                 return plen
             }

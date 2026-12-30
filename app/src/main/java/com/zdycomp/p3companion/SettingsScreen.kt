@@ -50,6 +50,8 @@ object SpecViews {
             version = a.appVersion(),
             geminiVoiceBlocked = gem != null && TtsBilling.blocked(TtsBilling.blockedThisRun, p.geminiVoiceRefusedKey, gem),
             modelLine = p.aiModel(p.aiProvider),
+            glassesConnected = g.state == XkGlasses.State.READY || g.state == XkGlasses.State.BUSY,
+            wakeWord = g.wakeWordState,
         )
     }
 
@@ -117,6 +119,11 @@ object SpecViews {
         if (id == SettingsSpec.LOW_BATTERY && value != "0") a.withNotifications {}
         when (effect) {
             SettingsSpec.Effect.NONE -> {}
+            // 4.8.0: only here does the app send C109 (your switch), then it reads the switch back.
+            SettingsSpec.Effect.WAKE_WORD -> {
+                a.snack("Wake word: telling the glasses…")
+                a.glasses.setWakeWord(value == "true") { line -> a.snack(line); a.refresh() }
+            }
             SettingsSpec.Effect.REFRESH, SettingsSpec.Effect.VOICE -> a.refresh()
             SettingsSpec.Effect.RECREATE -> a.recreate()
             SettingsSpec.Effect.SECURE_WINDOW -> { a.applySecureWindow(); a.refresh() }

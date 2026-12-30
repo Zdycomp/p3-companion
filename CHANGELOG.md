@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.8.0 (versionCode 30)
+
+Rick's ask (Dec 30): "Build the wake word". From the LensMoo iOS log study (FINDINGS §1.4, R1).
+
+- On connect the app reads the glasses' wake word switch (`C10A`, action 3) right after `7100`, as LensMoo does, and
+  logs it ("Wake word on the glasses: on/off").
+- Settings › Glasses › "Wake word on the glasses": shows the switch as read. Flipping it sends `C109` `[01]`/`[00]`
+  and reads `C10A` back; both are logged. Nothing else ever sends `C109`.
+- Wake handling: the wake event's frames aren't known, so the likely ones start one voice turn, like a tap (glasses'
+  mic first, phone fallback, Claude/Gemini as before): `0x1F` mic audio starting after 3 s of none, and any unmapped
+  `C1xx` push. `5760 = 1` with no app command keeps running the voice button's action and blocks a second turn. Never
+  during a turn, voice chat or memo; one turn per wake (10 s). Works with Tap to talk off; not in the background.
+- Head `0x1F` mic frames are parsed at all times (before, only while the sniffer ran, so an unasked stream was lost).
+- Device check W1 "Wake word": reads the switch, shows the phrase to try ("Hey NovaSight" is a guess; use LensMoo's
+  Voice Wake-up screen or the manual), listens 20 s. PASS when a voice turn starts from a glasses event; FAIL lists
+  every `C1xx`, `5760`, `1F` start, `2B` and unknown frame seen, with times.
+- Full glasses test reads `C10A` too (safe list); `C109` is on no list.
+- `0x2B` is still never answered or sent (the vendor cloud login is not implemented).
+- Request builder unchanged: `[len BE2][00]` equals LensMoo's `[format 00][len LE2]` for these nodes.
+- Docs: PROTOCOL-NOTES §5 (`C10A`/`C109` valid with action 3 on the E13C-5), HARDWARE-MAP §9.5.
+
 ## 4.7.0 (versionCode 29)
 
 Rick's ask (Dec 22): move the app to gemini-4-hydrogen. App only; the server is unchanged.

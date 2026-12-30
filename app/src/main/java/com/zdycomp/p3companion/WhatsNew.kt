@@ -2,15 +2,21 @@ package com.zdycomp.p3companion
 
 /** What's new in this version, shown once after an update and on the About screen. */
 object WhatsNew {
-    const val VERSION = "4.7.0"
+    const val VERSION = "4.8.0"
 
     val headlines = listOf(
-        "Gemini answers now come from gemini-4-hydrogen",
-        "Thinking is set to low for fast voice answers, and the retired Gemini 2.5 models are never used",
-        "Your Gemini voice (speech) stays the same",
+        "Wake word: the glasses' own wake word can start a question, no tap needed",
+        "Settings › Glasses › Wake word on the glasses: see it and switch it on or off",
+        "Device check W1 tests it and lists what the glasses send",
     )
 
     val details = listOf(
+        "4.8.0" to listOf(
+            "Wake word: when the glasses' own wake word fires, the app starts a voice question just like a tap (glasses' mic first, the phone's if it can't). Not during a question or voice chat, and only one question per wake.",
+            "Settings › Glasses › Wake word on the glasses shows the switch as the glasses report it on connect. Flipping it tells the glasses and reads it back. The app never changes it by itself.",
+            "The wake phrase isn't known yet. \"Hey NovaSight\" is a guess; LensMoo's Voice Wake-up screen or the manual has the real one.",
+            "Device check W1: say the phrase and it passes if a question starts by itself. If not, the report lists every signal the glasses sent, so the next version can use the right one.",
+        ),
         "4.7.0" to listOf(
             "Gemini answers use gemini-4-hydrogen. If your key's model list doesn't have it, the newest current Flash is used. A model you typed in AI setup stays as you typed it.",
             "Hydrogen thinks at \"low\" for voice turns and when writing down your words, so answers start fast.",

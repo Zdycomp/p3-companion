@@ -588,6 +588,9 @@ class MainActivity : Activity(), AppHost {
                 onGesture(Gesture.GLASSES_VOICE_BUTTON)
             }
         }
+        // 4.8.0: the glasses' wake word starts a voice turn, as a tap does (never during one).
+        glasses.turnActive = { assistant.phase != Assistant.Phase.IDLE || assistant.voiceChatOn || recorder.recording }
+        glasses.onWake = { source -> onGlassesWake(source) }
         glasses.onBattery = { level, charging, was ->
             if (was != null && was != charging) snack(if (charging) "Glasses charging ($level%)." else "Glasses off the charger ($level%).")
             else if (!charging && level < Tuning.now[Knob.V15] && assistant.voiceChatOn) snack("Glasses battery $level%: voice chat moves to the phone's mic.")
@@ -625,6 +628,8 @@ class MainActivity : Activity(), AppHost {
         glasses.onTouch = null
         glasses.onTouchEvent = null
         glasses.onButtonPush = null
+        glasses.onWake = null
+        glasses.turnActive = null
         glasses.onBattery = null
         HardwareKeys.onGesture = null
         // 4.2: with taps going to the app and the glasses kept connected in the background, the keys stay with the
@@ -851,8 +856,21 @@ class MainActivity : Activity(), AppHost {
         }
     }
 
-    private fun onGlassesTapped() {
-        if (!prefs.tapToTalk || lockCover != null) return
+    /** 4.8.0: the glasses' wake word fired ([XkGlasses.onWake]): a voice turn like a tap's, even with tap to talk off. */
+    private fun onGlassesWake(source: String) {
+        when {
+            lockCover != null -> glasses.addLog("Wake word: ignored, the app is locked")
+            assistant.phase != Assistant.Phase.IDLE || assistant.voiceChatOn || recorder.recording ->
+                glasses.addLog("Wake word: ignored, a voice turn, voice chat or memo is running")
+            else -> {
+                glasses.addLog("${WakeWord.LOG_TURN} $source")
+                onGlassesTapped(wake = true)
+            }
+        }
+    }
+
+    private fun onGlassesTapped(wake: Boolean = false) {
+        if ((!prefs.tapToTalk && !wake) || lockCover != null) return
         assistant.markKey()
         // A tap while a voice memo records stops the memo instead of starting a question.
         if (recorder.recording) { recorder.stop(); toast("Memo saved."); return }
@@ -864,7 +882,7 @@ class MainActivity : Activity(), AppHost {
             if (tapWaiting) return
             tapWaiting = true
             glasses.addLog("Tap-to-talk waits $wait ms for the link to settle")
-            main.postDelayed({ tapWaiting = false; if (glasses.state != XkGlasses.State.IDLE) onGlassesTapped() }, wait)
+            main.postDelayed({ tapWaiting = false; if (glasses.state != XkGlasses.State.IDLE) onGlassesTapped(wake) }, wait)
             return
         }
         val screen = screens[TAB_ASSISTANT] as? AssistantScreen

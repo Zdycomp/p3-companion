@@ -149,8 +149,7 @@ class Hydrogen470Test {
     }
 
     @Test fun whatsNewAndVersion() {
-        assertEquals("4.7.0", WhatsNew.VERSION)
-        assertEquals("4.7.0", WhatsNew.details.first().first)
-        assertTrue(WhatsNew.headlines.any { "hydrogen" in it })
+        // 4.8.0 is on top now; 4.7.0's notes stay in the list.
+        assertTrue(WhatsNew.details.first { it.first == "4.7.0" }.second.any { "hydrogen" in it })
     }
 }

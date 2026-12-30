@@ -46,7 +46,9 @@ object SettingsSpec {
     }
 
     /** What the screen does after a change. */
-    enum class Effect { NONE, REFRESH, RECREATE, GESTURES, SECURE_WINDOW, KEYS, VOICE }
+    enum class Effect { NONE, REFRESH, RECREATE, GESTURES, SECURE_WINDOW, KEYS, VOICE,
+        /** 4.8.0: send the wake word switch to the glasses (C109), then read it back. Only this row's change does. */
+        WAKE_WORD }
 
     /** What Settings shows about things outside Prefs. */
     data class Env(
@@ -59,6 +61,10 @@ object SettingsSpec {
         /** Gemini's voice is blocked for billing on this key ([TtsBilling]). */
         val geminiVoiceBlocked: Boolean = false,
         val modelLine: String? = null,
+        /** 4.8.0: the glasses are connected (the wake word row can read and change the switch). */
+        val glassesConnected: Boolean = false,
+        /** 4.8.0: the wake word switch as last read from the glasses (null: not read, or no answer). */
+        val wakeWord: Boolean? = null,
     )
 
     // ---------------- ids ----------------
@@ -66,6 +72,8 @@ object SettingsSpec {
     const val GLASSES = "glasses"
     const val STAY_CONNECTED = "stay_connected"
     const val LOW_BATTERY = "low_battery"
+    /** 4.8.0: the glasses' own wake word switch (lives on the glasses, not in Prefs). */
+    const val WAKE_WORD = "wake_word"
     fun gestureId(g: Gesture) = "gesture_" + g.name
     const val PHOTO_BUTTON = "photo_button"
     const val TAPS_CONTROL = "taps_control"
@@ -107,7 +115,15 @@ object SettingsSpec {
     private fun pct(v: Int) = if (v == 0) "Off" else "$v%"
     private fun speed(v: Float) = String.format(Locale.US, "%.2gx", v).replace(".0x", "x")
 
-    // ---------------- the main screen (8 groups, 28 rows) ----------------
+    /** 4.8.0: what the wake word row says, from the last read of the glasses. */
+    fun wakeSummary(env: Env): String = when {
+        !env.glassesConnected -> "Connect the glasses to read or change it"
+        env.wakeWord == true -> "On (read from the glasses): say the wake phrase to ask a question; the Device check's W1 tests it"
+        env.wakeWord == false -> "Off (read from the glasses)"
+        else -> "Not known: the glasses didn't answer the read. Switching it sends the change and reads it back"
+    }
+
+    // ---------------- the main screen (8 groups, 30 rows) ----------------
 
     fun main(p: Prefs, env: Env): List<SettingGroup> {
         val map = p.gestureMap
@@ -118,6 +134,7 @@ object SettingsSpec {
                     p.stayConnected),
                 SettingRow.Choice(LOW_BATTERY, "Warn when the battery is low", null,
                     Prefs.BATTERY_STEPS.map { SettingOption(it.toString(), pct(it)) }, p.lowBatteryAt.toString(), segmented = true),
+                SettingRow.Toggle(WAKE_WORD, "Wake word on the glasses", wakeSummary(env), env.wakeWord == true, enabled = env.glassesConnected),
             )),
             SettingGroup("Glasses buttons", GestureMap.SETTINGS_ROWS.map { (g, name) ->
                 SettingRow.Choice(gestureId(g), name, null, GestureMap.CHOICES.map { SettingOption(it.name, actionLabel(it)) },
@@ -247,6 +264,8 @@ object SettingsSpec {
         }
         Experiment.values().firstOrNull { experimentId(it) == id }?.let { e -> p.setExperiment(e, bool(value)); return Effect.REFRESH }
         when (id) {
+            // 4.8.0: nothing saved here; the screen sends it to the glasses.
+            WAKE_WORD -> return Effect.WAKE_WORD
             STAY_CONNECTED -> p.stayConnected = bool(value)
             LOW_BATTERY -> p.lowBatteryAt = value.toIntOrNull() ?: return Effect.NONE
             TAPS_CONTROL -> { p.tapsControl = TapsControl.values().firstOrNull { it.name == value } ?: return Effect.NONE; return Effect.KEYS }

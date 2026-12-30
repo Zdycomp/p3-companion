@@ -29,7 +29,9 @@ object DeviceCheck {
         /** 4.4.0: "Test both keys", voice chat, the voice assistant and the Claude link, each measured. */
         KEYS, VOICE_CHAT, VOICE_ASSISTANT, CLAUDE_LINK,
         /** 4.5.0: the steps that were marked by hand, now measured from the log (FEATURE-AUDIT F69). */
-        HOLD, PHOTO_LOOK, PHOTO_ASK, PHONE_CMDS, MEMORY_PLACES, LOG_BLUR, LOCK_ALERT }
+        HOLD, PHOTO_LOOK, PHOTO_ASK, PHONE_CMDS, MEMORY_PLACES, LOG_BLUR, LOCK_ALERT,
+        /** 4.8.0: W1, the glasses' wake word. */
+        WAKE }
 
     data class Step(
         val id: String,
@@ -70,6 +72,10 @@ object DeviceCheck {
         // 4.5.0: the photo button's double press is cut (nothing on these glasses sends it).
         Step("P3", "Voice button", "1.4", "Press the glasses' voice button once.",
             "One voice turn starts (not two)", Auto.VOICE_BUTTON),
+        // 4.8.0: the glasses' own wake word. The phrase isn't known; the step lists every frame the glasses send.
+        // The phrase is shown, never spoken: the phone's voice could wake the glasses itself.
+        Step("W1", "Wake word", "4.8.0", "Don't touch the glasses. When I stop talking, say the glasses' wake phrase shown on the screen. I listen for 20 seconds.",
+            "A voice turn starts from the glasses by itself; otherwise the frames they sent are listed for the next fix", Auto.WAKE),
         Step("P4", "Rear button repeat or stop", "1.4", "I'll read a long passage. Press the rear button while I speak, then press it again.",
             "Speech stops at once; the second press says the answer again", Auto.REAR_BUTTON),
         Step("P5", "Interrupt by talking", "1.4", "I start voice chat on the glasses' mic and read a long passage. Talk over me: say stop, what time is it.",
@@ -135,6 +141,7 @@ object DeviceCheck {
     fun waitMs(a: Auto, baseMs: Long = 120_000L): Long = when (a) {
         Auto.NONE, Auto.SETUP_ONLY, Auto.KEYS, Auto.CLAUDE_LINK, Auto.VOICE_ROUTES, Auto.LIVE_FPS -> 0L
         // 4.5.0: Fine-tuning G4 is the base; the reconnect gets 60 s more and voice chat 30 s more, as in 4.4.1.
+        Auto.WAKE -> WakeWord.TEST_MS
         Auto.RECONNECT -> baseMs + 60_000L
         Auto.VOICE_CHAT -> baseMs + 30_000L
         else -> baseMs
@@ -159,6 +166,7 @@ object DeviceCheck {
         Auto.MEMORY_PLACES -> "remember, recall, park and find"
         Auto.LOG_BLUR -> "an inspection log entry and a blurred face"
         Auto.LOCK_ALERT -> "the test alert and the app lock"
+        Auto.WAKE -> "a voice turn started by the glasses' wake word"
         else -> "its evidence"
     }
 
@@ -335,6 +343,33 @@ object DeviceCheck {
         if (notClaude.isNotEmpty()) return Result("V3", Verdict.FAIL, "Claude's key works, but ${notClaude.size} voice turn(s) were answered by Gemini", auto = true)
         val voice = answers.count { it.claude && !it.failed }
         return base.copy(note = base.note + if (voice > 0) "; $voice voice turn(s) answered by Claude" else "")
+    }
+
+    /**
+     * W1 (4.8.0): the wake word started a voice turn ([WakeWord.LOG_TURN], or `5760 = 1` running the voice button's
+     * action), then "Voice: mics to try". [seen]: the frames the wake test kept; [switchState]: the switch as read.
+     * Null while still waiting; when [final], a FAIL that lists every frame seen so the next fix can map them.
+     */
+    fun wakeTest(lines: List<String>, seen: List<String>, switchState: Boolean?, final: Boolean = false): Result? {
+        val sw = "the switch reads " + WakeWord.label(switchState)
+        val frames = if (seen.isEmpty()) "no C1xx, 5760, 1F, 2B or other frame came from the glasses"
+            else "frames seen: " + seen.joinToString("; ")
+        val at = lines.indexOfFirst { WakeWord.LOG_TURN in it || WakeWord.LOG_MIC_STATE in it }
+        if (at >= 0 && lines.drop(at).any { "Voice: mics to try" in it }) {
+            val how = if (WakeWord.LOG_TURN in lines[at]) "from " + lines[at].substringAfter(WakeWord.LOG_TURN).trim()
+                else "from 5760 = 1 (the voice button's path; a press of the voice button looks the same)"
+            return Result("W1", Verdict.PASS, "a voice turn started $how; $sw; $frames", auto = true)
+        }
+        if (!final) return null
+        val held = lines.lastOrNull { "Wake word:" in it && ("nothing started" in it || "ignored" in it || "no voice turn" in it) }
+            ?.substringAfter("Wake word: ")
+        val why = when {
+            held != null -> "a wake event came but no turn started ($held)"
+            at >= 0 -> "a wake event came but no voice turn followed"
+            else -> "no voice turn from the glasses in ${WakeWord.TEST_MS / 1000} s"
+        }
+        val off = if (switchState == false) " (turn it on in Settings › Glasses, then run W1 again)" else ""
+        return Result("W1", Verdict.FAIL, "$why; $sw$off; $frames", auto = true)
     }
 
     /** P4: the rear button arrived. */
@@ -694,6 +729,10 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
     private fun now() = SystemClock.elapsedRealtime()
 
     private fun restoreHold() { holdBefore?.let { prefs.holdToTalk = it }; holdBefore = null }
+
+    /** 4.8.0: W1's wake test is running. */
+    private var wakeOn = false
+    private fun stopWake() { if (wakeOn) { wakeOn = false; g.stopWakeTest() } }
     private fun changed() = onChange()
 
     /** 4.4.1: a new screen (after the activity was rebuilt) takes over this run. */
@@ -738,6 +777,7 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
         a.assistant.skipOfflineOnce = false
         a.assistant.forcedRoute = null
         restoreHold()
+        stopWake()
         index++
         val s = current ?: run { finish(); return }
         logMark = g.logCount
@@ -790,6 +830,18 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
                 val forced = if (connected() && prefs.aiKey(AiProvider.GEMINI) != null) MicRoute.GLASSES_SPP else null
                 a.withMic { a.assistant.startVoiceChat(forced) }
                 main.postDelayed({ if (token == stepToken) { notes += "Voice chat on the " + (a.assistant.voiceChatRoute?.label ?: "phone mic"); changed() } }, 3_000)
+                poll(s, token, since)
+            }
+            // 4.8.0: W1 reads the switch (C10A only; the app never changes it here) and listens 20 s.
+            DeviceCheck.Auto.WAKE -> {
+                wakeOn = true
+                // Only what happens from now counts (not a wake during the spoken intro).
+                logMark = g.logCount
+                g.startWakeTest(DeviceCheck.waitMs(s.auto))
+                notes += "Listening ${WakeWord.TEST_MS / 1000} s. Say: ${WakeWord.PHRASE_GUESS} (a guess). If nothing happens, use the phrase on " +
+                    "LensMoo's Voice Wake-up screen or in the manual, then run the check again."
+                changed()
+                g.readWakeWord { v -> if (token == stepToken) { notes += "Wake word on the glasses: " + WakeWord.label(v); changed() } }
                 poll(s, token, since)
             }
             DeviceCheck.Auto.HOLD -> { holdBefore = prefs.holdToTalk; prefs.holdToTalk = true; notes += "Hold to talk is on for this step."; changed(); poll(s, token, since) }
@@ -851,6 +903,7 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
         DeviceCheck.Auto.MEMORY_PLACES -> DeviceCheck.memoryPlaces(lines, final)
         DeviceCheck.Auto.LOG_BLUR -> DeviceCheck.logAndBlur(lines, final)
         DeviceCheck.Auto.LOCK_ALERT -> DeviceCheck.lockAlert(lines, final)
+        DeviceCheck.Auto.WAKE -> DeviceCheck.wakeTest(lines, g.wake.seen(), g.wakeWordState, final)
         else -> null
     }
 
@@ -1047,6 +1100,7 @@ class DeviceCheckRun(host: AppHost, onChange: () -> Unit) {
         index = steps.size
         a.assistant.forcedRoute = null
         restoreHold()
+        stopWake()
         stepLines()
         prefs.deviceCheckSkips = DeviceCheck.afterRun(prefs.deviceCheckSkips, results)
         val header = listOf(

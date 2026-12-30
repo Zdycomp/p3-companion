@@ -15,6 +15,11 @@ import java.util.Locale
 object SafeNodes {
     /** Read-only (action 1) requests from PROTOCOL-RESEARCH §4 R1-R3, plus the language list and battery. */
     val READS = linkedSetOf("1017", "5712", "5770", "1007", "2600", "4110", "2410", "2420", "1003")
+    /**
+     * 4.8.0: execute-form reads (action 3, no data): `C10A` reads the wake word switch (FINDINGS 2026-12-30 §1.4).
+     * Its setter `C109` is never on any list here: only Rick's switch in Settings › Glasses sends it.
+     */
+    val EXEC_READS = setOf("C10A")
     /** Reversible writes, each only after the owner says yes on the screen (W1, W2). */
     val OPT_IN = setOf("2420", "5110", "5120")
     /** Never, whatever the caller asks: unbind/power, dials (flash), media delete, OTA, unknown media control, raw sensors. */
@@ -32,7 +37,7 @@ object SafeNodes {
         return when (action) {
             READ -> n in READS
             WRITE -> optedIn && n == "2420"
-            EXECUTE -> optedIn && (n == "5110" || n == "5120")
+            EXECUTE -> n in EXEC_READS || (optedIn && (n == "5110" || n == "5120"))
             else -> false
         }
     }
@@ -60,7 +65,7 @@ enum class FullStep(val title: String, val prompt: String, val windowMs: Long) {
     PHOTO_BUTTON("Photo button", "Press the photo button once now.", 12_000),
     REAR_BUTTON("Rear button", "Press the rear button once now.", 7_000),
     MEDIA_KEYS("Media keys", "Tap the touch pad five times, slowly, about one tap a second. The step ends when five taps have arrived.", 20_000),
-    READS("Safe reads", "Reading 1017, 5712, 5770, 1007, 2600 and 4110 (read only).", 15_000),
+    READS("Safe reads", "Reading 1017, 5712, 5770, 1007, 2600 and 4110 (read only), and the wake word switch C10A.", 15_000),
     CUSTOM_2B("2B frames", "Counting the 2B frames and their command ids since the glasses connected (never answered).", 0),
     LANGUAGE("Prompt language round trip", "Reading the prompt language, setting it to the same or English, reading it back, and setting it back.", 12_000),
     FIND("Find device", "Asking the glasses to ring once for 3 seconds (5110), then stop (5120).", 8_000),
@@ -223,7 +228,7 @@ object FullTest {
             }
             append("\nPushes heard during the pass (listen only): ")
             append(SafeNodes.LISTEN.joinToString(", ") { "$it ×${pushCounts[it] ?: 0}" }).append("\n")
-            append("Sent nothing outside: reads of ${SafeNodes.READS.joinToString(", ")}; opt-in writes 2420, 5110/5120 only when chosen. 2B frames are never answered.\n")
+            append("Sent nothing outside: reads of ${SafeNodes.READS.joinToString(", ")} and ${SafeNodes.EXEC_READS.joinToString(", ")} (action 3, no data); opt-in writes 2420, 5110/5120 only when chosen. 2B frames are never answered.\n")
             if (logTail.isNotEmpty()) { append("\nConnection log (last ${logTail.size} lines):\n"); logTail.forEach { append(it).append('\n') } }
         }
         return redact(text, secrets)
